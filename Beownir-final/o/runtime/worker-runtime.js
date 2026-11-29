@@ -279,7 +279,12 @@ let outputStart=performance.now(), outputBytes=0, outputWarned=false;
 function emitOutput(type, value){const now=performance.now();if(now-outputStart>1000){outputStart=now;outputBytes=0;outputWarned=false;}const text=String(value).slice(0,32768);outputBytes+=text.length;if(outputBytes<131072)post({type,data:text});else if(!outputWarned){outputWarned=true;post({type:'stderr',data:'\n[output throttled: 128 KiB per second · pipe through head/tail or redirect with > file to keep the full output]\n'});}}
 let shellCapture=null; // set by the virtual shell while a pipeline stage is captured
 const out=s=>{const text=String(s);if(shellCapture&&shellCapture.captureStdout){shellCapture.stdout.push(text);return;}emitOutput('stdout',text);};
-const browserSubtle=(browserCrypto&&browserCrypto.subtle)||{async digest(algorithm,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name).toLowerCase().split('-').join('');const fn=BeownirHashes[name];if(!fn)throw new Error('Unsupported digest: '+name);const bytes=data instanceof ArrayBuffer?new Uint8Array(data):new Uint8Array(data.buffer,data.byteOffset,data.byteLength);return fn(bytes).buffer;}};
+const browserSubtle=(browserCrypto&&browserCrypto.subtle)||{async digest(algorithm,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name).toLowerCase().split('-').join('');const fn=BeownirHashes[name];if(!fn)throw new Error('Unsupported digest: '+name);const bytes=data instanceof ArrayBuffer?new Uint8Array(data):new Uint8Array(data.buffer,data.byteOffset,data.byteLength);return fn(bytes).buffer;},async generateKey(algorithm,extractable,usages){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();const len=Number(algorithm&&algorithm.length)||256;if(name==='aes-gcm'){const keyBytes=new Uint8Array(len/8);secureRandomBytes(keyBytes);return {__beownirKey:keyBytes,extractable:!!extractable,usages:usages||[]};}throw new Error('Unsupported generateKey algorithm: '+name);},async exportKey(format,key){if(format==='raw'&&key&&key.__beownirKey){const k=key.__beownirKey;return k.buffer.slice(k.byteOffset,k.byteOffset+k.byteLength);}throw new Error('Unsupported exportKey format: '+format);},async encrypt(){throw new Error('crypto.subtle.encrypt is unavailable without WebCrypto SubtleCrypto');},async decrypt(){throw new Error('crypto.subtle.decrypt is unavailable without WebCrypto SubtleCrypto');}};
+// The global `crypto` object exists but its `subtle` is undefined in workers
+// that don't inherit cross-origin isolation for SubtleCrypto. Next.js (and
+// other tools) call the global `crypto.subtle.generateKey`, so patch it to the
+// fallback SubtleCrypto when the native one is absent.
+if(browserCrypto&&typeof browserCrypto.subtle==='undefined'){try{Object.defineProperty(browserCrypto,'subtle',{value:browserSubtle,configurable:true,writable:true});}catch{}}
 function runtimeUUID(){
   // Session identifiers, not secrets: without a CSPRNG fall back to time and a
   // counter so a degraded worker still boots; crypto.randomUUID() is preferred.
@@ -1214,7 +1219,7 @@ function statL(p){
   }
   return statOf(target);
 }
-function mkdirp(p){ p=resolve(p); if(!FS['/']){ FS['/']={d:true,m:Date.now()}; } const parts=p.split('/').filter(Boolean); let cur=''; for(const s of parts){ cur+='/'+s; if(!FS[cur]){ FS[cur]={d:true,m:Date.now(),mode:0o755}; mark(cur);} } }
+function mkdirp(p){ p=resolve(p); if(!FS['/']){ FS['/']={d:true,m:Date.now()}; } const parts=p.split('/').filter(Boolean); let cur=''; for(const s of parts){ cur+='/'+s; if(!FS[cur]){ FS[cur]={d:true,m:Date.now(),mode:0o755}; if(!cur.startsWith('/.beownir/')) wsEntries++; mark(cur);} } }
 function readFileSync(p, opt){
   // Node exposes the standard streams as descriptors: `readFileSync(0)` is the
   // canonical way a CLI reads piped stdin.
@@ -1290,10 +1295,24 @@ function workspaceBudgetFromQuota(quota) {
 }
 // One accounting routine for the write path, statfs and `df`: the source tree
 // only, excluding /.beownir runtime internals, in UTF-8 bytes.
+// The FS can hold tens of thousands of entries (a Next.js install writes ~30k
+// files), so re-walking it on every writeFileSync would be O(n^2) and turn a
+// 30s install into tens of minutes. We keep running byte/entry counters that
+// the mutation primitives update incrementally; wsDirty is set by bulk
+// operations (seed, sync apply, transaction rollback) that bypass the
+// primitives, and the next workspaceUsage() recomputes once and clears it.
+let wsBytes = 0, wsEntries = 0, wsDirty = true;
+function syncWsUsage() {
+  if (wsDirty) {
+    let bytes = 0, entries = 0;
+    for (const key of Object.keys(FS)) { if (key.startsWith('/.beownir/')) continue; bytes += contentSize(FS[key]); entries++; }
+    wsBytes = bytes; wsEntries = entries; wsDirty = false;
+  }
+}
+function invalidateWsUsage() { wsDirty = true; }
 function workspaceUsage() {
-  let bytes = 0, entries = 0;
-  for (const key of Object.keys(FS)) { if (key.startsWith('/.beownir/')) continue; bytes += contentSize(FS[key]); entries++; }
-  return { bytes, entries };
+  syncWsUsage();
+  return { bytes: wsBytes, entries: wsEntries };
 }
 function applyWorkspaceBudget(quota) {
   Object.assign(LIMITS, workspaceBudgetFromQuota(quota));
@@ -1354,7 +1373,14 @@ function writeFileSync(p,data,options){
       throw e;
     }
   }
+  const prev = FS[p];
   FS[p]=entry;mark(p);
+  if(!p.startsWith('/.beownir/')){
+    // Maintain the incremental accounting cache (see workspaceUsage).
+    if(prev){ wsBytes += size - contentSize(prev); }
+    else { wsBytes += size; wsEntries++; }
+    wsDirty = false;
+  }
 }
 function readdirSync(p,opt){
   p=resolve(p);if(!FS[p])throw fsError('ENOENT','scandir',p);if(!FS[p].d)throw fsError('ENOTDIR','scandir',p);
@@ -1390,10 +1416,10 @@ function readdirSync(p,opt){
   });
   return names;
 }
-function rmrf(p){p=resolve(p);for(const k of Object.keys(FS))if(k===p||k.startsWith(p+'/')){delete FS[k];mark(k);}}
-function mkdirSync(p,opt={}){p=resolve(p);if(FS[p]){if(opt&&opt.recursive&&FS[p].d)return undefined;throw fsError('EEXIST','mkdir',p);}const par=dirname(p);if(!FS[par]||!FS[par].d){if(opt&&opt.recursive){/* Node returns the first directory it had to create, undefined if none. */const missing=[];let cur='';for(const part of p.split('/').filter(Boolean)){cur+='/'+part;if(!FS[cur])missing.push(cur);}mkdirp(p);return missing[0];}throw fsError(FS[par]?'ENOTDIR':'ENOENT','mkdir',p);}FS[p]={d:true,m:Date.now(),mode:0o755};mark(p);return undefined;}
-function unlinkSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','unlink',p);if(FS[p].d&&typeof FS[p].link!=='string')throw fsError('EISDIR','unlink',p);delete FS[p];mark(p);}
-function rmdirSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','rmdir',p);if(!FS[p].d)throw fsError('ENOTDIR','rmdir',p);if(readdirSync(p).length)throw fsError('ENOTEMPTY','rmdir',p);delete FS[p];mark(p);}
+function rmrf(p){p=resolve(p);for(const k of Object.keys(FS))if(k===p||k.startsWith(p+'/')){delete FS[k];mark(k);}invalidateWsUsage();}
+function mkdirSync(p,opt={}){p=resolve(p);if(FS[p]){if(opt&&opt.recursive&&FS[p].d)return undefined;throw fsError('EEXIST','mkdir',p);}const par=dirname(p);if(!FS[par]||!FS[par].d){if(opt&&opt.recursive){/* Node returns the first directory it had to create, undefined if none. */const missing=[];let cur='';for(const part of p.split('/').filter(Boolean)){cur+='/'+part;if(!FS[cur])missing.push(cur);}mkdirp(p);return missing[0];}throw fsError(FS[par]?'ENOTDIR':'ENOENT','mkdir',p);}FS[p]={d:true,m:Date.now(),mode:0o755};mark(p);if(!p.startsWith('/.beownir/'))wsEntries++;return undefined;}
+function unlinkSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','unlink',p);if(FS[p].d&&typeof FS[p].link!=='string')throw fsError('EISDIR','unlink',p);delete FS[p];mark(p);invalidateWsUsage();}
+function rmdirSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','rmdir',p);if(!FS[p].d)throw fsError('ENOTDIR','rmdir',p);if(readdirSync(p).length)throw fsError('ENOTEMPTY','rmdir',p);delete FS[p];mark(p);invalidateWsUsage();}
 function rmSync(p,opt={}){p=resolve(p);if(!FS[p]){if(opt.force)return;throw fsError('ENOENT','rm',p);}if(FS[p].d&&typeof FS[p].link!=='string'&&readdirSync(p).length&&!opt.recursive)throw fsError('ENOTEMPTY','rm',p);rmrf(p);}
 const realpathSyncFn=p=>{
   const start=resolve(p);
@@ -1412,7 +1438,7 @@ const FSMOD = {
   statSync:(p,o)=>statOrUndefined(statOf,p,o), lstatSync:(p,o)=>statOrUndefined(statL,p,o), unlinkSync, rmSync, rmdirSync,
   appendFileSync:(p,d)=>{const old=FSMOD.existsSync(p)?readFileSync(p):'';if(ArrayBuffer.isView(old)||ArrayBuffer.isView(d))writeFileSync(p,Buffer.concat([Buffer.from(old),Buffer.from(d)]));else writeFileSync(p,String(old)+String(d));},
   copyFileSync:(a,b)=>{writeFileSync(b, readFileSync(a));const src=FS[resolve(a)],dst=FS[resolve(b)];if(src&&dst&&typeof src.mode==='number')dst.mode=src.mode;},
-  renameSync:(a,b)=>{a=resolve(a);b=resolve(b);if(a===b)return;if(!FS[a])throw fsError('ENOENT','rename',a);if(a==='/project'||b.startsWith(a+'/'))throw new Error('Invalid rename target.');if(FS[b])throw fsError('EEXIST','rename',b);if(!FS[dirname(b)]?.d)throw fsError('ENOENT','rename',b);const entries=Object.keys(FS).filter(p=>p===a||p.startsWith(a+'/'));for(const p of entries){const q=b+p.slice(a.length);FS[q]=FS[p];mark(q);}for(const p of entries){delete FS[p];mark(p);}},
+  renameSync:(a,b)=>{a=resolve(a);b=resolve(b);if(a===b)return;if(!FS[a])throw fsError('ENOENT','rename',a);if(a==='/project'||b.startsWith(a+'/'))throw new Error('Invalid rename target.');if(FS[b])throw fsError('EEXIST','rename',b);if(!FS[dirname(b)]?.d)throw fsError('ENOENT','rename',b);const entries=Object.keys(FS).filter(p=>p===a||p.startsWith(a+'/'));for(const p of entries){const q=b+p.slice(a.length);FS[q]=FS[p];mark(q);}for(const p of entries){delete FS[p];mark(p);}invalidateWsUsage();},
   realpathSync:Object.assign(realpathSyncFn,{native:realpathSyncFn}),
   /* accessSync checked existence only and threw a bare Error: the caller got
    * code 'ENOENT' with no errno/syscall/path, so `util.getSystemErrorName(-2)`
@@ -12864,12 +12890,12 @@ const INSTALL_BUDGET = Object.freeze({
   graphDepth: 64,
   idleTimeoutMs: 120000,                 // no-progress tolerance; 45s aborted large downloads on slow registry connections
   attempts: 3,
-  segments: 4,                            // byte ranges fetched in parallel ("packets")
-  segmentBytes: 4 * 1024 * 1024,          // bytes per range request
-  concurrency: 3,                         // ranges in flight at once per large package
-  resolveConcurrency: 4,                   // concurrent packument lookups during BFS (metadata only)
-  installConcurrency: 8,                   // tarballs downloaded & unpacked in parallel
-  sabBatchSize: 8,                         // packages per SAB kernel batch
+  segments: 8,                            // byte ranges fetched in parallel ("packets")
+  segmentBytes: 2 * 1024 * 1024,          // bytes per range request
+  concurrency: 8,                         // ranges in flight at once per large package
+  resolveConcurrency: 16,                  // concurrent packument lookups during BFS (metadata only)
+  installConcurrency: 16,                  // tarballs downloaded & unpacked in parallel
+  sabBatchSize: 16,                        // packages per SAB kernel batch
   sabMaxUnpackedBytes: 16 * 1024 * 1024,  // larger packages use segmented range streaming
   extractCacheMaxBytes: 48 * 1024 * 1024, // verified decompressed file cache cap
   packumentCacheTtlMs: 15 * 60 * 1000     // Cache API packument TTL (15 min)
@@ -13805,6 +13831,7 @@ async function installTransaction(task) {
     dirty.clear();
     for (const p of oldDirty) dirty.add(p);
     if (typeof nodeModulesDirtyVersion === 'number') nodeModulesDirtyVersion++;
+    invalidateWsUsage();
     throw e;
   }
   finally { holdSync--; syncBack(); }
@@ -14109,7 +14136,7 @@ self.onmessage=async ev=>{
       FS['/.beownir/runtime/rollup/wasm-node/bindings_wasm.js']={c:ROLLUP_BINDINGS_SOURCE,m:Date.now()};
       // Boot must not depend on the optional Rollup build: without it only Rollup-based tools fail.
       try { FS['/.beownir/runtime/rollup/wasm-node/bindings_wasm_bg.wasm']={c:Buffer.from(pakoApi().ungzip(Buffer.from(ROLLUP_WASM_GZ_B64,'base64'))),m:Date.now()}; } catch {}
-      dirty.clear();holdSync--;
+      dirty.clear();holdSync--;invalidateWsUsage();
       if(m.limits)applyWorkspaceLimits(m.limits);
       if(m.deps){const incoming=m.deps;try{await restoreDependencyCheckpoint(incoming);}catch(e){post({type:'deps-state',state:'error',message:'Dependency restore failed: '+(e?.message||e)});}}
       post({type:'ready'});
@@ -14119,7 +14146,7 @@ self.onmessage=async ev=>{
       void (m.limits?Promise.resolve(LIMITS):refreshWorkspaceBudget()).then(limits=>post({type:'storage',report:{limits:{...limits}}}));
       return;
     }
-    if(m.type==='setfiles'){for(const [path,value]of Object.entries(m.files||{})){if(!path.startsWith('/project/')&&path!=='/project'&&!path.startsWith('/tmp/')&&path!=='/tmp')continue;if(value===null)delete FS[path];else FS[path]=value.d?{d:true,m:Date.now()}:{c:unpackFileData(value.c),m:Date.now()};baseRevisions[path]=m.versions?.[path]||0;delete cache[path];}return;}
+    if(m.type==='setfiles'){for(const [path,value]of Object.entries(m.files||{})){if(!path.startsWith('/project/')&&path!=='/project'&&!path.startsWith('/tmp/')&&path!=='/tmp')continue;if(value===null)delete FS[path];else FS[path]=value.d?{d:true,m:Date.now()}:{c:unpackFileData(value.c),m:Date.now()};baseRevisions[path]=m.versions?.[path]||0;delete cache[path];}invalidateWsUsage();return;}
     if(m.type==='cmd'){commandQueue=commandQueue.then(()=>runCommand(m.line,m.id));return;}
     if(m.type==='api'){handleApiMessage(m);return;}
     if(m.type==='ws'){handleWsMessage(m);return;}
@@ -16602,6 +16629,7 @@ function applyKernelFiles(incoming, incomingVersions = {}, replace = false) {
     if (entry) { if (changed) FS[path] = entry; } else delete FS[path]; baseRevisions[path] = revision; dirty.delete(path);
     if (changed) { delete cache[path]; notifyFilesystem(path); }
   }
+  invalidateWsUsage();
 }
 async function kernelRefresh(force = true) {
   if (holdSync) throw virtualError('EBUSY', 'A filesystem transaction is in progress; wait for it before flushing.');
@@ -17115,7 +17143,7 @@ self.onmessage = async event => {
         FS['/.beownir/runtime/rollup/native.js'] = { c: ROLLUP_NATIVE_SOURCE, m: Date.now() };
         FS['/.beownir/runtime/rollup/wasm-node/bindings_wasm.js'] = { c: ROLLUP_BINDINGS_SOURCE, m: Date.now() };
         try { FS['/.beownir/runtime/rollup/wasm-node/bindings_wasm_bg.wasm'] = { c: Buffer.from(pakoApi().ungzip(Buffer.from(ROLLUP_WASM_GZ_B64, 'base64'))), m: Date.now() }; } catch {}
-        dirty.clear(); holdSync--;
+        dirty.clear(); holdSync--; invalidateWsUsage();
         if (message.deps) { try { await restoreDependencyCheckpoint(message.deps); } catch {} }
         post({ type: 'ready' });
         post({ type: 'thread-online' });

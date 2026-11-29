@@ -30,7 +30,9 @@ export function loadRuntime(options = {}) {
   };
   self.self = self;
   self.globalThis = self;
-  self.window = self;
+  /* No `window`: a Web Worker global is `self`, not `window`. Defining it
+   * made environment detection like Next's `typeof window !== 'undefined'`
+   * take the browser branch and hit `document`, which a worker does not have. */
   self.fetch = () => Promise.reject(new Error('offline test'));
   const sandbox = {
     ...self,
@@ -57,7 +59,6 @@ export function loadRuntime(options = {}) {
   // `self.console = mkConsole()` must land on the context, not on a copy.
   // The runtime does exactly that to install its terminal-backed console.
   sandbox.self = sandbox;
-  sandbox.window = sandbox;
   sandbox.__hostTextEncoder = new TextEncoder();
   if (options.mutate) options.mutate(sandbox);
   for (const [name, value] of Object.entries(options.globals || {})) {

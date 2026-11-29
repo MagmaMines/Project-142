@@ -438,8 +438,8 @@ self.onmessage = async ev => {
           idleTimeoutMs: Math.max(5000, Math.min(120000, Number(job.idleTimeoutMs) || 45000)),
         };
       });
-      const hw = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
-      const workerCount = Math.min(cleanJobs.length, Math.max(2, Math.min(6, hw)));
+      const hw = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 8;
+      const workerCount = Math.min(cleanJobs.length, Math.max(8, Math.min(32, hw * 4)));
       const sab = typeof SharedArrayBuffer === 'function' ? new SharedArrayBuffer(16) : null;
       const url = getNpmWorkerURL();
       const pool = [];
@@ -786,7 +786,7 @@ self.onmessage = async ev => {
         const command = message.command.split('/').pop();
         if (!['node', 'nodejs', 'npm', 'pnpm', 'yarn', 'bun', 'bunx', 'npx', 'esbuild', 'sh'].includes(command)) throw error('ENOENT', 'spawnSync ' + message.command + ' ENOENT');
         if (!validPath(message.cwd) || !files[message.cwd]?.d) throw error('ENOENT', 'spawnSync ' + message.command + ' ENOENT');
-        if (JSON.stringify(message.env || {}).length > 65536 || !Array.isArray(message.prepared || []) || JSON.stringify(message.prepared || []).length > 16 * 1024 * 1024) throw error('EFBIG', 'Process environment or prepared module graph exceeds limit.');
+        if (JSON.stringify(message.env || {}).length > 65536 || !Array.isArray(message.prepared || []) || JSON.stringify(message.prepared || []).length > 512 * 1024 * 1024) throw error('EFBIG', 'Process environment or prepared module graph exceeds limit.');
         if (message.deps instanceof ArrayBuffer) assets.deps = new Uint8Array(message.deps).slice();
         else if (ArrayBuffer.isView(message.deps)) assets.deps = new Uint8Array(message.deps.buffer, message.deps.byteOffset, message.deps.byteLength).slice();
         const child = startWorker(nextPID++, actor.isThread ? 1 : actor.pid, {
@@ -927,7 +927,7 @@ self.onmessage = async ev => {
           const command = data.command.split('/').pop();
           if (!['node', 'nodejs', 'npm', 'pnpm', 'yarn', 'bun', 'bunx', 'npx', 'esbuild', 'sh'].includes(command)) throw error('ENOENT', 'No browser executable named ' + command + '. Native OS binaries cannot be spawned.');
           if (!validPath(data.cwd) || !files[data.cwd]?.d) throw error('ENOENT', 'Child working directory does not exist.');
-          if (JSON.stringify(data.env || {}).length > 65536 || !Array.isArray(data.prepared) || JSON.stringify(data.prepared).length > 16 * 1024 * 1024) throw error('EFBIG', 'Process environment or prepared module graph exceeds limit.');
+          if (JSON.stringify(data.env || {}).length > 65536 || !Array.isArray(data.prepared) || JSON.stringify(data.prepared).length > 512 * 1024 * 1024) throw error('EFBIG', 'Process environment or prepared module graph exceeds limit.');
           if (data.deps instanceof ArrayBuffer) assets.deps = new Uint8Array(data.deps).slice();
           else if (ArrayBuffer.isView(data.deps)) assets.deps = new Uint8Array(data.deps.buffer, data.deps.byteOffset, data.deps.byteLength).slice();
           const child = startWorker(nextPID++, actor.isThread ? 1 : actor.pid, { ...data, command });
