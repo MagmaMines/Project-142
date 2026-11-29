@@ -1118,7 +1118,7 @@ function wasmCompanion(p){if(String(p).endsWith('.node')){for(const q of [p+'.wa
  * package, never a silent no-op. Hosts can map their own pairs through
  * BEOWNIR_NATIVE_FALLBACK='{"native-pkg":"js-pkg"}'. */
 const NATIVE_FALLBACK_RULES=[
-  // Next.js installs @next/swc-<platform>-<arch> per target; @next/swc-wasm-nodejs is the same binding compiled to WASM.
+  // Next.js installs @next/swc-<platform>-<arch> per target; @next/swc-wasm-nodejs is the same binding compiled to WASM. The wasm build lacks the native-only lockfile API, which the module loader stubs with a no-op when the twin loads (see loadFile), so `next build` can run through the native wrapper.
   [/^@next\/swc-(?!wasm)/,'@next/swc-wasm-nodejs'],
   // @swc/core's optional per-platform bindings; @swc/wasm serves the same API.
   [/^@swc\/core-(?!wasm)/,'@swc/wasm'],
@@ -1146,7 +1146,17 @@ function loadNativeFallback(file){
   if(fallback){
     let resolved=null;
     try{resolved=resolveModule(fallback,file);}catch(e){resolved=null;}
-    if(resolved&&resolved.file){try{return loadFile(resolved.file);}catch(e){return null;}}
+    if(resolved&&resolved.file){try{
+      const js=loadFile(resolved.file);
+      /* A WASM build of a native binding does not implement the native-only
+       * lockfile API, but Next's native wrapper calls lockfileTryAcquireSync
+       * during `next build`. Provide a no-op lock — the wasm bindings skip
+       * locking anyway — so the wasm build can serve the native path. */
+      if(js&&typeof js==='object'&&/^@next\/swc-/.test(String(owner||''))&&typeof js.lockfileTryAcquireSync!=='function'){
+        return Object.assign(Object.create(js),{lockfileTryAcquireSync:()=>({unlockSync(){}})});
+      }
+      return js;
+    }catch(e){return null;}}
     return null;
   }
   // Auto-probe installed -wasm32-wasi or -wasm platform sibling only when present in VFS.
@@ -1256,17 +1266,21 @@ function contentSize(entry){return !entry||entry.d?0:typeof entry.c==='string'?t
  * are checked against each other by the test suite.
  */
 const WORKSPACE_QUOTA = Object.freeze({
-  floorBytes: 64 * 1024 * 1024,          // never less than the old fixed cap
+  /* The floor is the budget a workspace gets when the host reports no origin
+   * quota. It must fit the shipped framework templates: a Next.js or Nuxt
+   * install (plus their build output) needs far more than the old 64 MiB cap,
+   * so the guaranteed minimum is raised to 512 MiB. */
+  floorBytes: 512 * 1024 * 1024,
   ceilingBytes: 20 * 1024 * 1024 * 1024, // 20 GiB, the size asked for
   share: 0.5,                            // half of the origin quota
-  entries: 20000,                        // path count, unchanged
+  entries: 40000,                        // path count, raised for framework installs
   // A single file is also a single JavaScript string once it is read, and V8
   // tops out around 512 MiB of characters (1 GiB of UTF-16), so the per-file
   // cap is clamped well under that no matter how large the quota is.
   perFileCeiling: 256 * 1024 * 1024,
   perFileShare: 0.25,
 });
-const LIMITS = { bytes: WORKSPACE_QUOTA.floorBytes, perFile: 16 * 1024 * 1024, entries: WORKSPACE_QUOTA.entries, quota: 0, source: 'floor' };
+const LIMITS = { bytes: WORKSPACE_QUOTA.floorBytes, perFile: Math.floor(Math.max(16 * 1024 * 1024, WORKSPACE_QUOTA.floorBytes * WORKSPACE_QUOTA.perFileShare)), entries: WORKSPACE_QUOTA.entries, quota: 0, source: 'floor' };
 function workspaceBudgetFromQuota(quota) {
   const reported = Number(quota);
   const usable = Number.isFinite(reported) && reported > 0 ? reported * WORKSPACE_QUOTA.share : 0;
@@ -1334,7 +1348,8 @@ function writeFileSync(p,data,options){
   if(!p.startsWith('/.beownir/')){
     const used=workspaceUsage(),total=used.bytes-contentSize(FS[p]),count=used.entries;
     if(total+size>LIMITS.bytes||count>LIMITS.entries){
-      const e=new Error(quotaMessage('Virtual filesystem quota exceeded')+'. Generated output such as .next, dist or .cache does not belong in the source tree: remove it with rm -rf, or raise the budget by freeing origin storage (storage gc) and reloading.');
+      const tooManyFiles=count>LIMITS.entries;
+      const e=new Error(quotaMessage(tooManyFiles?'Virtual filesystem entry limit exceeded':'Virtual filesystem quota exceeded')+'. Generated output such as .next, dist or .cache does not belong in the source tree: remove it with rm -rf, or raise the budget by freeing origin storage (storage gc) and reloading.');
       e.code='ENOSPC';e.errno=-28;e.syscall='write';e.path=p;e.bytes=total-contentSize(FS[p])+size;e.limit=LIMITS.bytes;
       throw e;
     }
@@ -4267,11 +4282,39 @@ class VirtualNodeWorker extends EventEmitter {
     this._terminateWaiters = [];
     this._timers = new Set();
     this._domListeners = new Map();
+    this._rpcWaiters = new Map();
+    this._rpcSeq = 0;
+    const exposedMethods = Array.isArray(options.exposedMethods) ? options.exposedMethods : null;
+    if (exposedMethods && exposedMethods.length) {
+      for (const methodName of exposedMethods) {
+        Object.defineProperty(this, methodName, {
+          enumerable: false, configurable: true, writable: true,
+          value: (...args) => {
+            if (this._exited) return Promise.reject(Object.assign(new Error('Worker has exited'), { code: 'ERR_WORKER_OUT_OF_MEMORY' }));
+            const id = ++this._rpcSeq;
+            return new Promise((resolve, reject) => {
+              this._rpcWaiters.set(id, { resolve, reject });
+              try { this._port.postMessage({ __rpc: true, id, method: methodName, args }); }
+              catch (e) { this._rpcWaiters.delete(id); reject(e); }
+            });
+          }
+        });
+      }
+    }
     const ch = new NodeMessageChannel();
     this._port = ch.port1;
     const childPort = ch.port2;
     this._port.start();
     this._port.on('message', msg => {
+      if (msg && typeof msg === 'object' && msg.__rpc === true && typeof msg.id === 'number') {
+        const waiter = this._rpcWaiters.get(msg.id);
+        if (waiter) {
+          this._rpcWaiters.delete(msg.id);
+          if (msg.error) waiter.reject(msg.error);
+          else waiter.resolve(msg.result);
+        }
+        return;
+      }
       if (typeof this.onmessage === 'function' && this.listenerCount('message') === 0) { try { this.onmessage({ data: msg }); } catch (e) { this.emit('error', e); } }
       this.emit('message', msg);
     });
@@ -4343,7 +4386,8 @@ class VirtualNodeWorker extends EventEmitter {
             const err = Object.assign(new Error("Cannot find module '" + resolved + "'"), { code: 'MODULE_NOT_FOUND' });
             throw err;
           }
-          await importEsmAsync(file, '/project/index.js', childCache);
+          const ns = await importEsmAsync(file, '/project/index.js', childCache);
+          worker._workerExports = ns && (ns.__esModule ? ns : (ns.default || ns));
         }
       } catch (error) {
         if (error && error.__exit !== undefined && !(error instanceof Error)) {
@@ -4360,6 +4404,26 @@ class VirtualNodeWorker extends EventEmitter {
       CHILD_MODULE_CACHE = savedChildCache;
       for (const [k, v] of Object.entries(envBackup)) { if (v === undefined) delete processObj.env[k]; else processObj.env[k] = v; }
       this._loaded = true;
+      // Set up exposedMethods RPC: listen on childPort for __rpc requests,
+      // call the corresponding exported function, and post back the result.
+      const exposedMethods = options.exposedMethods;
+      if (Array.isArray(exposedMethods) && exposedMethods.length) {
+        const workerExports = worker._workerExports || {};
+        childPort.on('message', async (msg) => {
+          if (!msg || typeof msg !== 'object' || msg.__rpc !== true) return;
+          const fn = workerExports[msg.method];
+          if (typeof fn !== 'function') {
+            try { childPort.postMessage({ __rpc: true, id: msg.id, error: Object.assign(new Error('Method ' + msg.method + ' is not a function'), { code: 'ERR_WORKER_OUT_OF_MEMORY' }) }); } catch {}
+            return;
+          }
+          try {
+            const result = await fn(...(Array.isArray(msg.args) ? msg.args : []));
+            try { childPort.postMessage({ __rpc: true, id: msg.id, result }); } catch {}
+          } catch (e) {
+            try { childPort.postMessage({ __rpc: true, id: msg.id, error: e }); } catch {}
+          }
+        });
+      }
       // Stay alive while worker timers or childPort message listeners are active until clear/close/terminate
       const scheduleSettle = delay => {
         if (worker._exited) return;
@@ -4423,6 +4487,12 @@ class VirtualNodeWorker extends EventEmitter {
 
 function NodeWorker(filename, options = {}) {
   if (!(this instanceof NodeWorker)) return new NodeWorker(filename, options);
+  /* exposedMethods RPC is implemented in VirtualNodeWorker only. When a
+   * caller requests exposedMethods (Next.js build does), always use the
+   * virtual worker so the RPC bridge is available regardless of whether
+   * kernel threads are active. */
+  const wantsExposedMethods = Array.isArray(options.exposedMethods) && options.exposedMethods.length > 0;
+  if (wantsExposedMethods) return new VirtualNodeWorker(filename, options);
   return (kernelInfo && kernelInfo.threads)
     ? new KernelThreadWorker(filename, options)
     : new VirtualNodeWorker(filename, options);
@@ -5497,11 +5567,22 @@ let pendingQuestion = null;
   FSMOD.Stats = FSMOD.Stats || Stats;
   class ReadStream extends Readable { constructor(path, options = {}) { super(options); this.path = String(path); this.bytesRead = 0; } }
   class WriteStream extends Writable { constructor(path, options = {}) { super(options); this.path = String(path); this.bytesWritten = 0; } }
-  FSMOD.ReadStream = FSMOD.ReadStream || ReadStream;
-  FSMOD.WriteStream = FSMOD.WriteStream || WriteStream;
-  FSMOD.FileReadStream = FSMOD.FileReadStream || ReadStream;
-  FSMOD.FileWriteStream = FSMOD.WriteStream || WriteStream;
-  FSMOD.FileWriteStream = FSMOD.FileWriteStream || WriteStream;
+  /* Node's fs.ReadStream/fs.WriteStream are plain constructor functions that
+   * work when invoked without `new`. Frameworks serialise these classes into
+   * caches (webpack's pack cache revives them by calling them as functions),
+   * so export callable wrappers. The wrapper source references the top-level
+   * classes by name — they are global lexical bindings of this script, so a
+   * serialised-and-restored copy still resolves them — and the prototype is
+   * linked so `instanceof` keeps working for both call styles. */
+  FSMOD.ReadStream = FSMOD.ReadStream || function (path, options) { return new ReadStream(path, options); };
+  FSMOD.ReadStream.prototype = ReadStream.prototype;
+  Object.setPrototypeOf(FSMOD.ReadStream, ReadStream);
+  FSMOD.WriteStream = FSMOD.WriteStream || function (path, options) { return new WriteStream(path, options); };
+  FSMOD.WriteStream.prototype = WriteStream.prototype;
+  Object.setPrototypeOf(FSMOD.WriteStream, WriteStream);
+  FSMOD.FileReadStream = FSMOD.FileReadStream || FSMOD.ReadStream;
+  FSMOD.FileWriteStream = FSMOD.FileWriteStream || FSMOD.WriteStream;
+  FSMOD.FileWriteStream = FSMOD.FileWriteStream || FSMOD.WriteStream;
   FSMOD._toUnixTimestamp = FSMOD._toUnixTimestamp || (time => (time instanceof Date ? time.getTime() / 1000 : Number(time) || 0));
   FSMOD.unwatchFile = FSMOD.unwatchFile || (() => {});
   FSMOD.lchmod = FSMOD.lchmod || FSMOD.chmod;
@@ -11342,6 +11423,28 @@ function loadFile(file, parent){
   try { fn.call(mod.exports, mod.exports, makeRequire(file, ownerCache), mod, file, dirname(file), h, Frag, spec => dynamicImportEsm(spec, file, ownerCache), importMetaFor(file)); }
   catch(e){ delete ownerCache[file]; throw e; }
   mod.loaded = true;
+  /* @next/swc-wasm-nodejs is the WASM twin of Next's native @next/swc-<platform>
+   * binding. When Next's native loader resolves the missing native package to
+   * this twin (see NATIVE_FALLBACK_RULES in resolveModule), it wraps the module
+   * as a native binding and calls the native-only lockfileTryAcquireSync during
+   * `next build`. The wasm build has no locking; provide a no-op so the build
+   * runs — the wasm bindings skip locking by design.
+   *
+   * The wasm build of SWC also has a broken minifier: its minify/minifySync
+   * panic inside wasm ("called Option::unwrap_throw() on a None value"). The
+   * panic is thrown from a wasm-bindgen-futures queue closure as an uncaught
+   * exception, so no JS try/catch can intercept it and it aborts `next build`.
+   * Short-circuit both to return the source unchanged (unminified) in the
+   * { code, map } result shape Next's minify-webpack-plugin expects —
+   * minification is optional for a working build, and the native binding does
+   * the real work when present. */
+  if (/\/node_modules\/@next\/swc-wasm-nodejs\/wasm\.js$/.test(file) && typeof mod.exports.lockfileTryAcquireSync !== 'function') {
+    mod.exports = Object.assign(Object.create(mod.exports), {
+      lockfileTryAcquireSync: () => ({ unlockSync() {} }),
+      minify: (src) => Promise.resolve({ code: String(src), map: undefined }),
+      minifySync: (src) => ({ code: String(src), map: undefined }),
+    });
+  }
   return mod.exports;
 }
 function tryReact(file){ try { const r = resolveModule('react', file); return r.file? loadFile(r.file) : null; } catch(e){ return null; } }
@@ -12415,7 +12518,7 @@ self.onunhandledrejection = (ev)=>{ errOut(PRESENT.error('UnhandledPromiseReject
     if (!fetchImpl) throw new Error('fetch is unavailable');
     const origin = options.origin || 'https://registry.npmjs.org';
     const maxBytes = options.maxBytes || 96 * MIB;
-    const idleTimeoutMs = options.idleTimeoutMs || 45000;
+    const idleTimeoutMs = options.idleTimeoutMs || 120000;
     const attempts = Math.max(1, options.attempts || 3);
     const onChunk = options.onChunk;
     const onProgress = options.onProgress;
@@ -12474,7 +12577,7 @@ self.onunhandledrejection = (ev)=>{ errOut(PRESENT.error('UnhandledPromiseReject
     const cached = rangeSupportCache.get(target.origin);
     if (cached && !options.refresh) return cached;
     const fetchImpl = options.fetch;
-    const idleTimeoutMs = options.idleTimeoutMs || 45000;
+    const idleTimeoutMs = options.idleTimeoutMs || 120000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('Registry range probe stalled')), idleTimeoutMs);
     try {
@@ -12510,7 +12613,7 @@ self.onunhandledrejection = (ev)=>{ errOut(PRESENT.error('UnhandledPromiseReject
     if (!fetchImpl) throw new Error('fetch is unavailable');
     const origin = options.origin || 'https://registry.npmjs.org';
     const maxBytes = options.maxBytes || 96 * MIB;
-    const idleTimeoutMs = options.idleTimeoutMs || 45000;
+    const idleTimeoutMs = options.idleTimeoutMs || 120000;
     const attempts = Math.max(1, options.attempts || 3);
     const segmentBytes = Math.min(32 * MIB, Math.max(256 * 1024, options.segmentBytes || 4 * MIB));
     const concurrency = Math.min(6, Math.max(1, options.concurrency || 3));
@@ -12759,14 +12862,14 @@ const INSTALL_BUDGET = Object.freeze({
   filesPerPackage: 20000,
   packagesPerInstall: 2048,
   graphDepth: 64,
-  idleTimeoutMs: 45000,
+  idleTimeoutMs: 120000,                 // no-progress tolerance; 45s aborted large downloads on slow registry connections
   attempts: 3,
   segments: 4,                            // byte ranges fetched in parallel ("packets")
   segmentBytes: 4 * 1024 * 1024,          // bytes per range request
   concurrency: 3,                         // ranges in flight at once per large package
-  resolveConcurrency: 12,                 // concurrent packument lookups during BFS
-  installConcurrency: 6,                  // concurrent tarball downloads in non-SAB fallback
-  sabBatchSize: 24,                       // packages dispatched per SAB kernel batch
+  resolveConcurrency: 4,                   // concurrent packument lookups during BFS (metadata only)
+  installConcurrency: 8,                   // tarballs downloaded & unpacked in parallel
+  sabBatchSize: 8,                         // packages per SAB kernel batch
   sabMaxUnpackedBytes: 16 * 1024 * 1024,  // larger packages use segmented range streaming
   extractCacheMaxBytes: 48 * 1024 * 1024, // verified decompressed file cache cap
   packumentCacheTtlMs: 15 * 60 * 1000     // Cache API packument TTL (15 min)
@@ -14316,7 +14419,7 @@ const USAGE = {
   source: 'source <script>', which: 'which <command>', curl: 'curl [-I] [-s] [-f] [-i] [-X METHOD] [-H header] [-d data] [-o file] <url>',
   wget: 'wget [-q] [-O file] <url>', node: 'node <file> | node -e "code" | node -p "expression"',
   npm: 'npm install|ci|run <script>|ls|init', pnpm: 'pnpm install|add|run <script>|dlx|exec', yarn: 'yarn [install|add|remove|run <script>|dlx|exec]', bun: 'bun [install|add|remove|run <script|file>|x <pkg>]', bunx: 'bunx <tool> [arguments…]', npx: 'npx <tool> [arguments…]', esbuild: 'esbuild <entry> --bundle --outfile=<file>',
-  ps: 'ps', kill: 'kill [-SIGNAL] <pid>', ports: 'ports', open: 'open <port|url>', 'close-port': 'close-port <port>',
+  ps: 'ps', kill: 'kill [-SIGNAL] <pid>', ports: 'ports', open: 'open <port|url>', 'close-port': 'close-port <port>', reset: 'reset',
   history: 'history', test: 'test <expression>', time: 'time <command…>', offline: 'offline [status|clear]',
 };
 function shellHelpText() {
@@ -15439,6 +15542,25 @@ async function executeCommand(input) {
       server.close();
       return 0;
     }
+    case 'reset': {
+      // Fully reset this shell's runtime state so the next command starts
+      // clean. Long-running servers (vite dev, next dev, ...) leave timers,
+      // virtual HTTP servers, and — critically — cached modules holding a live
+      // wasm SWC binding after their command times out. A later command (e.g.
+      // `next build`) that re-requires `next` then reuses the stale wasm
+      // externref table left by the interrupted dev compilation and fails
+      // ("Reflect.get called on non-object"). Clearing the whole module cache
+      // forces the next command to reload `next` and its swc binding fresh.
+      let servers = 0, timers = 0, modules = 0;
+      for (const server of SERVERS.values()) { try { server.close(); servers++; } catch {} }
+      for (const handle of [...kernelTimers.values()]) { try { self.clearTimeout(handle); timers++; } catch {} }
+      const modCache = activeModuleCache();
+      modules = Object.keys(modCache).length;
+      for (const key of Object.keys(modCache)) { try { delete modCache[key]; } catch {} }
+      kernelMaybeIdle();
+      out(`reset: closed ${servers} virtual server(s), cleared ${timers} timer(s), dropped ${modules} cached module(s).\n`);
+      return 0;
+    }
     case 'open': {
       const raw = String(args[0] || '');
       const portMatch = /:(\d{1,5})(?:\/|$)/.exec(raw);
@@ -15956,12 +16078,32 @@ async function runNpm(args) {
     if (!script) { out('Scripts:\n' + Object.entries(pkg.scripts || {}).map(([n, s]) => '  ' + n + ' → ' + s).join('\n') + '\n'); return 0; }
     if (typeof pkg.scripts?.[script] !== 'string') throw new Error('No package script named ' + script);
     const rawExtra = args.slice(isExplicit ? 2 : 1);
+    /* `npm start dev` is the common shorthand for "start in dev mode". npm
+     * would append the bare "dev" word to the start command, which preview
+     * launchers (vite preview, serve) reject as an unexpected root argument.
+     * When the project defines a dev script, route that exact bare word to
+     * it; every other argument is still forwarded to the script unchanged. */
+    let effectiveScript = script;
+    let effectiveExtra = rawExtra;
+    if (sub === 'start' && !isExplicit && rawExtra[0] === 'dev') {
+      if (typeof pkg.scripts?.dev === 'string') {
+        effectiveScript = 'dev';
+        effectiveExtra = rawExtra.slice(1);
+      } else {
+        /* No dev script: `npm start dev` is the common shorthand for "start
+         * the app". npm would append the bare "dev" word to the start command,
+         * which preview launchers (serve, vite preview) reject as an unexpected
+         * root argument. Run the start script and say the word was ignored. */
+        out('npm start: no "dev" script defined; starting the "start" script (argument "dev" ignored).\n');
+        effectiveExtra = rawExtra.slice(1);
+      }
+    }
     /* A leading "--" is the npm separator; every other token — including a
      * "--" that appears later — is an argument of the script itself. */
-    const extraArgs = (rawExtra[0] === '--' ? rawExtra.slice(1) : rawExtra).map(shellQuote).join(' ');
+    const extraArgs = (effectiveExtra[0] === '--' ? effectiveExtra.slice(1) : effectiveExtra).map(shellQuote).join(' ');
     if (Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some(n => !packageRecord('/project/node_modules/' + n))) { out('Installing missing declared dependencies…\n'); await npmInstall([]); }
-    for (const name of ['pre' + script, script, 'post' + script]) if (pkg.scripts?.[name]) {
-      const cmd = name === script && extraArgs ? pkg.scripts[name] + ' ' + extraArgs : pkg.scripts[name];
+    for (const name of ['pre' + effectiveScript, effectiveScript, 'post' + effectiveScript]) if (pkg.scripts?.[name]) {
+      const cmd = name === effectiveScript && extraArgs ? pkg.scripts[name] + ' ' + extraArgs : pkg.scripts[name];
       out(PRESENT.cmd(cmd) + '\n');
       const code = await runCommandInline(cmd);
       if (code) return code;
@@ -16077,10 +16219,11 @@ async function runBun(args) {
 async function runViteCLI(args) {
   const vite = makeRequire(CWD + '/package.json')('vite');
   if (args.includes('--version') || args.includes('-v')) { out('vite/' + vite.version + '\n'); return 0; }
-  if (args.includes('--help') || args.includes('-h')) { out('vite [dev|serve] [root] [--port N] [--host [HOST]] | vite build [root] [--outDir DIR] [--base PATH] [--mode MODE] [--minify] [--sourcemap]\n'); return 0; }
+  if (args.includes('--help') || args.includes('-h')) { out('vite [dev|serve|preview] [root] [--port N] [--host [HOST]] | vite build [root] [--outDir DIR] [--base PATH] [--mode MODE] [--minify] [--sourcemap]\n'); return 0; }
   let action = 'serve', startIndex = 0;
   if (args[0] === 'build') { action = 'build'; startIndex = 1; }
   else if (args[0] === 'dev' || args[0] === 'serve') { action = 'serve'; startIndex = 1; }
+  else if (args[0] === 'preview') { action = 'preview'; startIndex = 1; }
   let root = CWD, configFile, base, mode, port = 5173, host = '127.0.0.1', strictPort = false;
   const build = {};
   const valueOptions = new Map([['--config', 'config'], ['-c', 'config'], ['--base', 'base'], ['--mode', 'mode'], ['-m', 'mode'], ['--port', 'port'], ['-p', 'port'], ['--host', 'host'], ['--outDir', 'outDir']]);
@@ -16131,6 +16274,15 @@ async function runViteCLI(args) {
     const result = await vite.build({ root, configFile, base, mode, logLevel: 'silent', build });
     const output = Array.isArray(result) ? result.flatMap(item => item.output || []) : result?.output || [];
     out('vite ' + vite.version + ' built ' + output.length + ' output bundle item(s) from ' + root + '\n');
+    return 0;
+  }
+  if (action === 'preview') {
+    /* vite preview serves the production build output. The runtime has a
+     * single project root, so the output directory resolves against it and
+     * must already exist — real Vite refuses to preview a missing build too. */
+    const outDirPath = build.outDir ? resolve(build.outDir) : resolve(CWD, 'dist');
+    if (!FS[outDirPath]?.d) throw new Error('vite preview: no build output at ' + outDirPath + '. Run \"npm run build\" (or \"vite build\") first.');
+    devServer('vite-preview', [outDirPath, '--port', String(port)]);
     return 0;
   }
   const server = await vite.createServer({ root, configFile, base, mode, logLevel: 'info', server: { host, port, strictPort } });
@@ -16217,6 +16369,10 @@ function makeVfsEsbuildPlugin(loaders={}){return{name:'beownir-virtual-fs',setup
 }};}
 async function buildPreviewModule(file){const esbuild=await getEsbuildApi(),result=await esbuild.build({absWorkingDir:'/project',entryPoints:[file],bundle:true,write:false,format:'esm',platform:'browser',jsx:tryFiles('/project/node_modules/react')?'automatic':'transform',outfile:'/project/.beownir-preview/app.js',target:['es2020'],packages:'bundle',define:{'process.env.NODE_ENV':'"development"'},loader:{'.svg':'dataurl','.png':'dataurl','.jpg':'dataurl','.jpeg':'dataurl','.webp':'dataurl','.wasm':'binary'},plugins:[makeVfsEsbuildPlugin()],logLevel:'silent'});const js=(result.outputFiles||[]).find(x=>!x.path.endsWith('.css')),css=(result.outputFiles||[]).find(x=>x.path.endsWith('.css'));if(!js)throw new Error('esbuild produced no JavaScript output: '+JSON.stringify((result.outputFiles||[]).map(x=>x.path)));return(css?'(()=>{const s=document.createElement("style");s.textContent='+JSON.stringify(css.text)+';document.head.appendChild(s)})();\n':'')+js.text;}
 async function runEsbuild(args){
+  if (args.includes('--help') || args.includes('-h')) {
+    out('Usage: esbuild <entry...> [--bundle] [--outfile=<file>|--outdir=<dir>] [--minify] [--sourcemap] [--format=esm|cjs|iife] [--platform=browser|node] [--target=<target>] [--loader:<ext>=<loader>] [--define:KEY=value] [--external:<pkg>]\n');
+    return;
+  }
   const entries=[], options={absWorkingDir:'/project', bundle:false, write:false, plugins:[]};
   let outfile=null, outdir=null;
   const loaders={};
@@ -16261,6 +16417,9 @@ async function runEsbuild(args){
   for(const w of (result.warnings||[])) errOut('esbuild warning: '+(w.text||fmt(w))+'\n');
   for(const file of result.outputFiles||[]){
     const p=normalize(file.path);
+    /* Real esbuild creates the output directory (outdir/outfile parent)
+     * automatically; the virtual write path requires it to exist first. */
+    mkdirSync(dirname(p),{recursive:true});
     writeFileSync(p,file.contents);
     out('  '+p.replace('/project/','')+'\n');
   }
@@ -16297,6 +16456,7 @@ function devServer(kind,args){
   const actualPort=addr&&typeof addr==='object'&&addr.port?addr.port:port;
   const rootLabel=customRoots?customRoots[0]:CWD;
   if(kind==='vite') out('Serving '+rootLabel+' on http://127.0.0.1:'+actualPort+'/ (live-reload preview; install vite for full Vite HMR)\n');
+  else if(kind==='vite-preview') out('Serving '+rootLabel+' on http://127.0.0.1:'+actualPort+'/ (vite preview: production build output)\n');
   else out('Serving '+rootLabel+' on http://127.0.0.1:'+actualPort+'/ (live reload enabled)\n');
  });
 }

@@ -1,0 +1,15 @@
+$ npm start
+[2m> next start --hostname 0.0.0.0 --port 3300[0m
+[1m[38;2;173;127;168m▲ Next.js 16.4.3[39m[22m
+- Local:         http://0.0.0.0:3300
+- Network:       http://0.0.0.0:3300
+[32m[1m✓[22m[39m Ready in 94ms
+[32m[1m✓[22m[39m Running next.config.mjs took 8ms
+[33m[33m[1m⚠[22m[39m You are using a non-standard "NODE_ENV" value in your environment. This creates inconsistencies in the project and is strongly advised against. Read more: https://nextjs.org/docs/messages/non-standard-node-env[0m
+[31mError: Could not find a production build in the '.next' directory. Try building your app with 'next build' before starting the production server. https://nextjs.org/docs/messages/production-start-no-build-id
+    at setupFsCheck (/project/node_modules/next/dist/server/lib/router-utils/filesystem.js:260:19)
+    at runNextTicks (node:internal/process/task_queues:64:5)
+    at listOnTimeout (node:internal/timers:547:9)
+    at process.processTimers (node:internal/timers:521:7)
+    at async initialize (/project/node_modules/next/dist/server/lib/router-server.js:146:23)
+    at async Server.eval (/project/node_modules/next/dist/server/lib/start-server.js:382:36)[0m
