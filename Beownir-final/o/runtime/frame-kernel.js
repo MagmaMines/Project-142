@@ -104,15 +104,15 @@ function checkArchivePath(name) {
   }
   const parts = name.split('/');
   for (let i = 0; i < parts.length; i++) {
-    if (parts[i] === '..' || parts[i] === '.') throw new Error('Unsafe archive path: ' + name);
+    if (parts[i] === '..') throw new Error('Unsafe archive path: ' + name);
   }
-  return name;
+  return parts.filter(p => p !== '' && p !== '.').join('/');
 }
 function isSafeRel(rel) {
   if (!rel || typeof rel !== 'string' || rel.length > 768 || rel.startsWith('/') || /[\\\\\\x00-\\x1f:]/.test(rel)) return false;
   const parts = rel.split('/');
   for (let i = 0; i < parts.length; i++) {
-    if (!parts[i] || parts[i] === '.' || parts[i] === '..') return false;
+    if (!parts[i] || parts[i] === '..') return false;
   }
   return true;
 }
@@ -314,7 +314,8 @@ function parseTarPack(tarBytes, maxEntries, maxEntryBytes) {
         const rel = fullName.split('/').slice(1).join('/');
         if (rel) {
           if (!isSafeRel(rel)) throw new Error('Unsafe archive path: ' + rel);
-          const relBytes = TE.encode(rel);
+          const normRel = rel.split('/').filter(p => p !== '' && p !== '.').join('/');
+          const relBytes = TE.encode(normRel);
           const isText = (TEXT_RE.test(rel) || DOC_RE.test(rel)) ? 1 : 0;
           entries.push({ relBytes, isText, data });
           if (entries.length > maxEntries) throw new Error('Too many files in package.');

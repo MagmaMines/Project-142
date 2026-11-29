@@ -12340,8 +12340,9 @@ self.onunhandledrejection = (ev)=>{ errOut(PRESENT.error('UnhandledPromiseReject
   function safeRelativePath(name) {
     if (typeof name !== 'string' || !name || name.length > 1024) throw new Error('Unsafe archive path');
     if (name.startsWith('/') || name.includes('\\') || /[\x00-\x1f:]/.test(name)) throw new Error('Unsafe archive path: ' + name);
-    if (name.split('/').some(part => part === '..' || part === '.')) throw new Error('Unsafe archive path: ' + name);
-    return name;
+    const parts = name.split('/').filter(part => part !== '' && part !== '.');
+    if (parts.some(part => part === '..')) throw new Error('Unsafe archive path: ' + name);
+    return parts.join('/');
   }
 
   function createTarParser(options = {}) {
@@ -13128,8 +13129,8 @@ function gunzipLimited(compressed, limit = INSTALL_BUDGET.packageBytes) {
   return Buffer.concat(chunks, total);
 }
 function archivePath(name) {
-  if (typeof name !== 'string' || name.length > 768 || name.startsWith('/') || /[\\\x00-\x1f:]/.test(name) || name.split('/').some(s => s === '..' || s === '.')) throw new Error('Unsafe archive path: ' + name);
-  return name;
+  if (typeof name !== 'string' || name.length > 768 || name.startsWith('/') || /[\\\x00-\x1f:]/.test(name) || name.split('/').some(s => s === '..')) throw new Error('Unsafe archive path: ' + name);
+  return name.split('/').filter(s => s !== '' && s !== '.').join('/');
 }
 const TEXT_FILE = /\.(?:[cm]?js|json|jsx|tsx?|md|txt|map|css|html?|ya?ml|flow|svg|scss|less)$/i;
 function untar(buf) {

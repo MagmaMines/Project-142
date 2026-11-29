@@ -286,8 +286,11 @@
   function safeRelativePath(name) {
     if (typeof name !== 'string' || !name || name.length > 1024) throw new Error('Unsafe archive path');
     if (name.startsWith('/') || name.includes('\\') || /[\x00-\x1f:]/.test(name)) throw new Error('Unsafe archive path: ' + name);
-    if (name.split('/').some(part => part === '..' || part === '.')) throw new Error('Unsafe archive path: ' + name);
-    return name;
+    // Normalize: drop '.' components (safe, common in tarballs like package/./dist/...)
+    // but reject '..' which escapes the install directory.
+    const parts = name.split('/').filter(part => part !== '' && part !== '.');
+    if (parts.some(part => part === '..')) throw new Error('Unsafe archive path: ' + name);
+    return parts.join('/');
   }
 
   function createTarParser(options = {}) {
