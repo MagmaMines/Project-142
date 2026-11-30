@@ -205,15 +205,40 @@ async function runTemplate(def, create, isNative) {
   for (const script of scripts) {
     if (script === 'start' && scripts.includes('build')) {
       const build = await run(rt, 'npm run build', BUILD_TIMEOUT);
-      if (build.code !== 0) {
-        record(group, def.id, 'npm run build (before start)', 'fail', (build.error ? build.error + ' | ' : '') + (build.output.trim() || '(no output)'));
+      // A build that exits 0 but produces no .next/ output is a silent hang
+      // (webpack/Turbopack compilation never completes in the WASM runtime).
+      const nextCheck = build.code === 0
+        ? await run(rt, 'find /project/.next -type f 2>/dev/null | wc -l', 5000)
+        : null;
+      const fc = parseInt(nextCheck.output.trim(), 10);
+      if (build.code !== 0 || !nextCheck || nextCheck.code !== 0 || !fc || fc < 50) {
+        record(group, def.id, 'npm run build (before start)', 'fail',
+          (build.error ? build.error + ' | ' : '') + (build.output.trim() || '(no output)') +
+          (nextCheck && nextCheck.code === 0 && (!fc || fc < 50) ? ' | .next/ has only ' + (fc || 0) + ' files (silent build hang)' : ''));
         await closePorts(rt);
         continue;
       }
     }
     const line = script === 'start' ? 'npm start' : `npm run ${script}`;
     const r = await run(rt, line, script === 'build' ? BUILD_TIMEOUT : TIMEOUT);
-    const { outcome, detail } = classify(r, line);
+    let outcome = 'pass', detail = '';
+    if (script === 'build' && r.code === 0) {
+      // A build that exits 0 but produces no compiled output is a silent hang.
+      // BUILD_ID is written early; a real build produces hundreds of files.
+      // Check for compiled output beyond just BUILD_ID.
+      const nextCheck = await run(rt, 'find /project/.next -type f 2>/dev/null | wc -l', 5000);
+      const fileCount = parseInt(nextCheck.output.trim(), 10);
+      // A real Next.js build produces hundreds of files; a silent hang produces
+      // only metadata files (BUILD_ID, manifests) written before compilation stalls.
+      if (!nextCheck || nextCheck.code !== 0 || !fileCount || fileCount < 50) {
+        outcome = 'fail';
+        detail = '.next/ has only ' + (fileCount || 0) + ' files (silent build hang) | ' + (r.output.trim() || '(no output)');
+      }
+    } else {
+      const classified = classify(r, line);
+      outcome = classified.outcome;
+      detail = classified.detail;
+    }
     record(group, def.id, line, outcome, detail);
     await closePorts(rt);
     /* A running server leaves the SWC WASM bindings in a state that corrupts
@@ -225,8 +250,14 @@ async function runTemplate(def, create, isNative) {
   {
     if (scripts.includes('build')) {
       const build = await run(rt, 'npm run build', BUILD_TIMEOUT);
-      if (build.code !== 0) {
-        record(group, def.id, 'npm start dev (pre-build failed)', 'fail', (build.error ? build.error + ' | ' : '') + (build.output.trim() || '(no output)'));
+      const nextCheck = build.code === 0
+        ? await run(rt, 'find /project/.next -type f 2>/dev/null | wc -l', 5000)
+        : null;
+      const fc = parseInt(nextCheck.output.trim(), 10);
+      if (build.code !== 0 || !nextCheck || nextCheck.code !== 0 || !fc || fc < 50) {
+        record(group, def.id, 'npm start dev (pre-build failed)', 'fail',
+          (build.error ? build.error + ' | ' : '') + (build.output.trim() || '(no output)') +
+          (nextCheck && nextCheck.code === 0 && (!fc || fc < 50) ? ' | .next/ has only ' + (fc || 0) + ' files (silent build hang)' : ''));
       }
     }
     const r = await run(rt, 'npm start dev', 30000);
@@ -241,8 +272,14 @@ async function runTemplate(def, create, isNative) {
   for (const line of EXTRAS[def.id] || []) {
     if (/preview/.test(line) && scripts.includes('build')) {
       const build = await run(rt, 'npm run build', BUILD_TIMEOUT);
-      if (build.code !== 0) {
-        record(group, def.id, line + ' (pre-build failed)', 'fail', (build.error ? build.error + ' | ' : '') + (build.output.trim() || '(no output)'));
+      const nextCheck = build.code === 0
+        ? await run(rt, 'find /project/.next -type f 2>/dev/null | wc -l', 5000)
+        : null;
+      const fc = parseInt(nextCheck.output.trim(), 10);
+      if (build.code !== 0 || !nextCheck || nextCheck.code !== 0 || !fc || fc < 50) {
+        record(group, def.id, line + ' (pre-build failed)', 'fail',
+          (build.error ? build.error + ' | ' : '') + (build.output.trim() || '(no output)') +
+          (nextCheck && nextCheck.code === 0 && (!fc || fc < 50) ? ' | .next/ has only ' + (fc || 0) + ' files (silent build hang)' : ''));
         continue;
       }
     }
