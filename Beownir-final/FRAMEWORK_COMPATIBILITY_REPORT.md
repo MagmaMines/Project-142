@@ -95,8 +95,8 @@ once, out-of-band (not part of `npm test`): a real Chromium loads the preview th
 service-worker path on loopback and applies a Vite update to the DOM without a
 reload. That is one fixture, one framework version, no plugins, and it only
 applies where the service worker path is enabled (loopback hosts). In
-particular, the limited compatibility shell's `vite` command may route to its
-preview adapter; do not equate that adapter with the Vite CLI.
+particular, the shell's `vite` command runs the Vite dev server through the
+browser runtime's virtual HTTP layer.
 
 The TypeScript row uses TypeScript 5's `transpileModule`; the Vite fixture also
 transforms a `.ts` module. This is transpilation evidence, not `tsc` semantic

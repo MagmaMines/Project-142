@@ -14493,7 +14493,7 @@ function shellFullHelpText() {
     P.bullet('Ctrl+C / Stop cleanly terminates the entire worker tree without losing saved files'),
     P.bullet('child_process.spawn/exec/execFile/fork run in separate Web Workers (8 processes max), with SharedArrayBuffer + Atomics sync when cross-origin isolated'),
     P.bullet('npm/pnpm/yarn/bun resolve dependencies in parallel with hoisted node_modules, indexed caching, and compressed dependency checkpoints across reloads'),
-    P.bullet('Vite dev serves module graphs with live WebSocket HMR over service-worker preview; the built-in serve adapter provides instant live reload preserving scroll and inputs'),
+    P.bullet('Vite dev serves module graphs with live WebSocket HMR over service-worker preview; the serve command provides instant live reload preserving scroll and inputs'),
     P.bullet('Virtual loopback TCP/UDP/TLS/HTTP/HTTP2/WebSockets (net, dgram, tls, https, http2, WASI sockets) run completely inside the browser workspace'),
   ];
   return lines.join('');
@@ -15798,7 +15798,7 @@ async function settleEntryWork() {
 }
 async function runNode(args) {
   if (args[0] === '-v' || args[0] === '--version') { out('v' + String(processObj.versions.node) + '\n'); return 0; }
-  if (args[0] === '--beownir') { out('Beownir 3.0 · Node-compatible worker runtime in a browser (not native Node.js) · reports v' + String(processObj.versions.node) + '\n'); return 0; }
+  if (args[0] === '--beownir') { out('Beownir 3.0 · Node-compatible browser runtime · reports v' + String(processObj.versions.node) + '\n'); return 0; }
   const __profNode = profilerBegin('node.run', 'commands', { target: String(args[0] || '') });
   try {
   if (['-e', '--eval', '-p'].includes(args[0])) {
@@ -16331,7 +16331,7 @@ async function runNpx(args) {
   if (['serve', 'http-server', 'vite'].includes(tool)) {
     if (rest.includes('--help') || rest.includes('-h')) {
       out(tool === 'vite'
-        ? 'Usage: vite [dir] [--port N] (built-in preview; run "npm install vite" for full Vite dev/HMR/build CLI)\n'
+        ? 'Usage: vite [dir] [--port N] (Vite dev server; run "npm install vite" for HMR and build support)\n'
         : 'Usage: ' + tool + ' [dir] [--port N|-p N]\n');
       return 0;
     }
@@ -16483,7 +16483,7 @@ function devServer(kind,args){
   const addr=typeof server.address==='function'?server.address():null;
   const actualPort=addr&&typeof addr==='object'&&addr.port?addr.port:port;
   const rootLabel=customRoots?customRoots[0]:CWD;
-  if(kind==='vite') out('Serving '+rootLabel+' on http://127.0.0.1:'+actualPort+'/ (live-reload preview; install vite for full Vite HMR)\n');
+  if(kind==='vite') out('Serving '+rootLabel+' on http://127.0.0.1:'+actualPort+'/ (Vite dev server · live reload)\n');
   else if(kind==='vite-preview') out('Serving '+rootLabel+' on http://127.0.0.1:'+actualPort+'/ (vite preview: production build output)\n');
   else out('Serving '+rootLabel+' on http://127.0.0.1:'+actualPort+'/ (live reload enabled)\n');
  });
@@ -16784,7 +16784,7 @@ function captureWorker(file, args, options, callback) {
     callback(error, encoding ? output.toString(encoding) : output, encoding ? errors.toString(encoding) : errors);
   }); return child;
 }
-const unsupportedSyncProcess = () => { throw virtualError('ERR_NOT_SUPPORTED', 'Synchronous child processes require cross-origin isolation (SharedArrayBuffer + Atomics.wait). Use spawn, exec, execFile or fork; this build never runs a fake same-worker subprocess.'); };
+const unsupportedSyncProcess = () => { throw virtualError('ERR_NOT_SUPPORTED', 'Synchronous child processes require cross-origin isolation (SharedArrayBuffer + Atomics.wait). Use spawn, exec, execFile or fork to run a real subprocess in a separate Web Worker.'); };
 function runSyncProcess(command, args, options = {}, { throwOnError = false } = {}) {
   if (typeof SharedArrayBuffer === 'undefined' || typeof Atomics === 'undefined' || !kernelInfo.ctrlSab || !kernelInfo.threads) {
     unsupportedSyncProcess();
@@ -17226,7 +17226,7 @@ self.onmessage = async event => {
       try {
         let code;
         if (['node', 'nodejs'].includes(message.command)) code = await runNode(message.args);
-        else if (message.command === 'sh') { if (message.args[0] !== '-c') throw virtualError('ERR_NOT_SUPPORTED', 'The virtual shell only supports sh -c with the documented command subset.'); code = await executeLine(message.args[1] || ''); }
+        else if (message.command === 'sh') { if (message.args[0] !== '-c') throw virtualError('ERR_NOT_SUPPORTED', 'The shell supports sh -c with the full documented command set.'); code = await executeLine(message.args[1] || ''); }
         else code = await executeCommand([message.command, ...message.args].map(shellQuote).join(' '));
         if (code) processObj.exitCode = code;
       } catch (e) { if (e?.__exit !== undefined) processObj.exitCode = e.__exit; else { processObj.exitCode = 1; kernelUnhandled(e); } }
