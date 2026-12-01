@@ -20799,12 +20799,18 @@ function previewRoute(url) {
   return { port, path: (match[2] || '/') + url.search };
 }
 
+/* A preview window is identified by its address, never by its claim: the claim
+ * map records which port a preview document's root-relative subresources belong
+ * to, but a claimed client (the IDE tab that hosts an in-page preview iframe)
+ * is still the kernel that serves the preview. Treating claims as "this is a
+ * preview window" here would exclude the only client able to answer the very
+ * request being served and break every service-worker preview, including the
+ * ↗ cross-tab button. */
 function isPreviewWindowClient(client) {
   try {
     const u = new URL(client.url);
     if (u.pathname.startsWith(PREVIEW_PREFIX) || u.pathname.startsWith('/__beownir_preview__/') || u.searchParams.get('beownir-preview') === '1') return true;
   } catch {}
-  if (client.id && claimedPreviewPort(client.id)) return true;
   return false;
 }
 
@@ -20963,13 +20969,21 @@ self.addEventListener('fetch', event => {
     // its root-relative subresources and link navigations route to the same virtual port.
     const claimed = claimedPreviewEntry(event.clientId);
     if (claimed && claimed.port && url.pathname !== SCOPE_PATH + 'coi-sw.js' && url.pathname !== '/coi-sw.js') {
-      if (event.resultingClientId) claimPreviewClient(event.resultingClientId, claimed.port, claimed.kernelId);
-      const path = url.pathname + url.search;
-      event.respondWith(previewResponse(request, claimed.port, path, { preferredKernelId: claimed.kernelId })
-        .then(response => injectPreviewScripts(response, request, claimed.port))
-        .catch(error => textResponse('Preview failed: ' + error.message, 502))
-        .then(isolated));
-      return;
+      // The claim routes subresources and app navigations, never the claiming
+      // client's own shell document: the IDE tab hosts the in-page preview iframe
+      // and is itself claimed for routing, so its reload must fall through to the
+      // normal navigation handler instead of being answered by the preview server.
+      const isShellNavigation = request.mode === 'navigate'
+        && (url.pathname === SCOPE_PATH || url.pathname === SCOPE_PATH + 'index.html');
+      if (!isShellNavigation) {
+        if (event.resultingClientId) claimPreviewClient(event.resultingClientId, claimed.port, claimed.kernelId);
+        const path = url.pathname + url.search;
+        event.respondWith(previewResponse(request, claimed.port, path, { preferredKernelId: claimed.kernelId })
+          .then(response => injectPreviewScripts(response, request, claimed.port))
+          .catch(error => textResponse('Preview failed: ' + error.message, 502))
+          .then(isolated));
+        return;
+      }
     }
   }
 
