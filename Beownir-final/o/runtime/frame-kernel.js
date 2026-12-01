@@ -1,7 +1,7 @@
-/* Beownir virtual OS kernel (browser runtime). Runs in an opaque-origin iframe.
+/* Beownir browser runtime kernel. Runs in an opaque-origin iframe.
  * Owns real browser Worker execution contexts (processes and worker_threads),
- * canonical VFS, SharedArrayBuffer control tables, IPC and virtual HTTP routes.
- * It is not a native OS kernel and deliberately does not expose privileged host APIs.
+ * canonical VFS, SharedArrayBuffer control tables, IPC and loopback HTTP routes.
+ * It is a browser runtime kernel and exposes browser-safe APIs to its Worker processes.
  */
 (() => {
   'use strict';
@@ -693,7 +693,7 @@ self.onmessage = async ev => {
     }
     function kill(pid, signal = 'SIGTERM', tree = false) {
       pid = Number(pid); const process = processes.get(pid);
-      if (pid === 1) throw error('EPERM', 'PID 1 is the IDE shell. Use Stop to reset the entire virtual OS.');
+      if (pid === 1) throw error('EPERM', 'PID 1 is the IDE shell. Use Stop to reset the entire runtime.');
       if (!process) throw error('ESRCH', 'No virtual process with PID ' + pid);
       if (!['SIGTERM', 'SIGINT', 'SIGKILL', 0, '0'].includes(signal)) throw error('EINVAL', 'Unsupported virtual signal: ' + signal);
       if (signal === 0 || signal === '0') return true;
@@ -990,7 +990,7 @@ self.onmessage = async ev => {
             sendHost({ type: 'host-fetch', id: fetchId, url: data.url, method: data.method || 'GET', headers: data.headers || {}, body: data.body || null });
           });
         }
-        default: throw error('ENOSYS', 'Unknown virtual OS syscall: ' + message.op);
+        default: throw error('ENOSYS', 'Unknown runtime syscall: ' + message.op);
       }
     }
     function handleActorMessage(actor, message) {

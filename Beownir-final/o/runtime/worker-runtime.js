@@ -277,7 +277,7 @@ async function runtimeFetch(input, init = {}, options = {}) {
 self.fetch = (input, init = {}) => runtimeFetch(input, init, { allowKernelHttp: false });
 let outputStart=performance.now(), outputBytes=0, outputWarned=false;
 function emitOutput(type, value){const now=performance.now();if(now-outputStart>1000){outputStart=now;outputBytes=0;outputWarned=false;}const text=String(value).slice(0,32768);outputBytes+=text.length;if(outputBytes<131072)post({type,data:text});else if(!outputWarned){outputWarned=true;post({type:'stderr',data:'\n[output throttled: 128 KiB per second · pipe through head/tail or redirect with > file to keep the full output]\n'});}}
-let shellCapture=null; // set by the virtual shell while a pipeline stage is captured
+let shellCapture=null; // set by the shell while a pipeline stage is captured
 const out=s=>{const text=String(s);if(shellCapture&&shellCapture.captureStdout){shellCapture.stdout.push(text);return;}emitOutput('stdout',text);};
 const browserSubtle=(browserCrypto&&browserCrypto.subtle)||{async digest(algorithm,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name).toLowerCase().split('-').join('');const fn=BeownirHashes[name];if(!fn)throw new Error('Unsupported digest: '+name);const bytes=data instanceof ArrayBuffer?new Uint8Array(data):new Uint8Array(data.buffer,data.byteOffset,data.byteLength);return fn(bytes).buffer;},async generateKey(algorithm,extractable,usages){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();const len=Number(algorithm&&algorithm.length)||256;if(name==='aes-gcm'){const keyBytes=new Uint8Array(len/8);secureRandomBytes(keyBytes);return {__beownirKey:keyBytes,extractable:!!extractable,usages:usages||[]};}throw new Error('Unsupported generateKey algorithm: '+name);},async exportKey(format,key){if(format==='raw'&&key&&key.__beownirKey){const k=key.__beownirKey;return k.buffer.slice(k.byteOffset,k.byteOffset+k.byteLength);}throw new Error('Unsupported exportKey format: '+format);},async encrypt(){throw new Error('crypto.subtle.encrypt is unavailable without WebCrypto SubtleCrypto');},async decrypt(){throw new Error('crypto.subtle.decrypt is unavailable without WebCrypto SubtleCrypto');}};
 // The global `crypto` object exists but its `subtle` is undefined in workers
@@ -3594,7 +3594,7 @@ const CHILD_PROCESS = {};
 function shellQuote(value){return "'"+String(value).split("'").join("'\\''")+"'";}
 
 /* worker_threads subsystem:
- * - When kernelInfo.threads is true (cross-origin isolated virtual OS), Worker
+ * - When kernelInfo.threads is true (cross-origin isolated browser runtime), Worker
  *   spawns a real sibling Web Worker owned by frame-kernel.js with parallel
  *   SharedArrayBuffer memory, Atomics.wait/notify, SPSC+MessagePort channels,
  *   BroadcastChannel, shared EnvironmentData, and postMessageToThread.
@@ -14190,8 +14190,8 @@ for (const [name, value] of Object.entries({
   try { if (typeof globalThis[name] === 'undefined') globalThis[name] = value; } catch { /* frozen global */ }
 }
 
-/* ---------- virtual shell ----------
- * POSIX-flavoured shell for the browser runtime. Supports quoting, parameter
+/* ---------- shell ----------
+ * POSIX-style shell for the browser runtime. Supports quoting, parameter
  * expansion, pipelines, per-stage redirections, globbing, and real exit codes. */
 const SHELL = { stdin: '', history: [], lastCode: 0, lastStorage: null, prevCwd: null };
 
