@@ -16586,23 +16586,39 @@ function kernelUnhandled(e) {
     if (!processObj.exitCode) processObj.exitCode = 1;
   }
 }
+function makeTimerHandle(id, track) {
+  return { _id: id, _referenced: true, ref() { this._referenced = true; return this; }, unref() { this._referenced = false; kernelMaybeIdle(); return this; }, hasRef() { return this._referenced; }, close() { self.clearTimeout(this); return this; }, [Symbol.toPrimitive]() { return id; } };
+}
 function timerFunction(fn, repeating) {
   return function(callback, delay = 0, ...args) {
     if (typeof callback !== 'function') throw new TypeError('Timer callback must be a function.');
     // Inside the IDE shell (pid 1) there is no child process to kill, but an
     // exception in a timer still belongs in the terminal instead of escaping to
     // the page's error handler (it used to abort the whole worker).
-    if (kernelInternalDepth) return fn(callback, delay, ...args);
-    if (kernelInfo.pid === 1 && !kernelInfo.isThread) return fn((...args_) => { try { callback(...args_); } catch (e) { kernelUnhandled(e); } }, delay, ...args);
-    let handle;
-    const id = fn(() => {
-      if (!repeating) kernelTimers.delete(id);
-      const previousDepth = kernelInternalDepth; kernelInternalDepth = 0;
-      try { callback(...args); } catch (e) { kernelUnhandled(e); }
-      finally { kernelInternalDepth = previousDepth; kernelMaybeIdle(); }
-    }, Math.max(0, Number(delay) || 0));
-    handle = { _id: id, _referenced: true, ref() { this._referenced = true; return this; }, unref() { this._referenced = false; kernelMaybeIdle(); return this; }, hasRef() { return this._referenced; }, close() { self.clearTimeout(this); return this; }, [Symbol.toPrimitive]() { return id; } };
-    kernelTimers.set(id, handle); beforeExitSent = false; return handle;
+    // Every path returns a handle with ref()/unref()/hasRef(): webpack's
+    // AsyncHook calls .unref() on the returned timer, and the raw browser
+    // timer (a number) has no such method. Only the normal path tracks the
+    // handle in kernelTimers (so it can block exit while referenced); the
+    // early-return paths fire-and-forget and must not block exit, matching
+    // the behavior they had before the handle wrapper was added.
+    const ms = Math.max(0, Number(delay) || 0);
+    let id, track;
+    if (kernelInternalDepth) {
+      id = fn(callback, ms, ...args); track = false;
+    } else if (kernelInfo.pid === 1 && !kernelInfo.isThread) {
+      id = fn((...args_) => { try { callback(...args_); } catch (e) { kernelUnhandled(e); } }, ms, ...args); track = false;
+    } else {
+      id = fn(() => {
+        if (!repeating) kernelTimers.delete(id);
+        const previousDepth = kernelInternalDepth; kernelInternalDepth = 0;
+        try { callback(...args); } catch (e) { kernelUnhandled(e); }
+        finally { kernelInternalDepth = previousDepth; kernelMaybeIdle(); }
+      }, ms);
+      track = true;
+    }
+    const handle = makeTimerHandle(id, track);
+    if (track) { kernelTimers.set(id, handle); beforeExitSent = false; }
+    return handle;
   };
 }
 self.setTimeout = timerFunction(runtimeNativeSetTimeout, false);
