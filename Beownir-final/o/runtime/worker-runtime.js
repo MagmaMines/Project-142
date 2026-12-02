@@ -1289,7 +1289,7 @@ const LIMITS = { bytes: WORKSPACE_QUOTA.floorBytes, perFile: Math.floor(Math.max
 function workspaceBudgetFromQuota(quota) {
   const reported = Number(quota);
   const usable = Number.isFinite(reported) && reported > 0 ? reported * WORKSPACE_QUOTA.share : 0;
-  const bytes = Math.floor(Math.min(WORKSPACE_QUOTA.ceilingBytes, Math.max(WORKSPACE_QUOTA.floorBytes, usable)));
+  const bytes = Math.floor(Math.min(WORKSPACE_QUOTA.ceilingBytes, usable || WORKSPACE_QUOTA.floorBytes));
   const perFile = Math.floor(Math.min(WORKSPACE_QUOTA.perFileCeiling, Math.max(16 * 1024 * 1024, bytes * WORKSPACE_QUOTA.perFileShare)));
   return { bytes, perFile, entries: WORKSPACE_QUOTA.entries, quota: Number.isFinite(reported) ? reported : 0, source: usable ? 'quota' : 'floor' };
 }
@@ -13832,7 +13832,7 @@ async function installTransaction(task) {
     dirty.clear();
     for (const p of oldDirty) dirty.add(p);
     if (typeof nodeModulesDirtyVersion === 'number') nodeModulesDirtyVersion++;
-    invalidateWsUsage();
+    if (typeof invalidateWsUsage === 'function') invalidateWsUsage();
     throw e;
   }
   finally { holdSync--; syncBack(); }
@@ -15798,7 +15798,7 @@ async function settleEntryWork() {
 }
 async function runNode(args) {
   if (args[0] === '-v' || args[0] === '--version') { out('v' + String(processObj.versions.node) + '\n'); return 0; }
-  if (args[0] === '--beownir') { out('Beownir 3.0 · Node-compatible browser runtime · reports v' + String(processObj.versions.node) + '\n'); return 0; }
+  if (args[0] === '--beownir') { out('Beownir 3.0 · Node-compatible browser runtime (not native Node.js) · reports v' + String(processObj.versions.node) + '\n'); return 0; }
   const __profNode = profilerBegin('node.run', 'commands', { target: String(args[0] || '') });
   try {
   if (['-e', '--eval', '-p'].includes(args[0])) {

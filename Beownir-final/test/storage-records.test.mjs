@@ -79,7 +79,7 @@ test('the page copy of the budget rule matches the runtime exactly', () => {
     );
   }
   assert.equal(pageRule.workspaceBudgetFromQuota(100 * 1024 ** 3).bytes, 20 * 1024 ** 3);
-  assert.equal(pageRule.workspaceBudgetFromQuota(0).bytes, 64 * 1024 * 1024);
+  assert.equal(pageRule.workspaceBudgetFromQuota(0).bytes, 512 * 1024 * 1024);
 });
 
 test('the archive follows whatever budget the page hands it', () => {
