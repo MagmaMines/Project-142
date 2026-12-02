@@ -277,9 +277,14 @@ async function runtimeFetch(input, init = {}, options = {}) {
 self.fetch = (input, init = {}) => runtimeFetch(input, init, { allowKernelHttp: false });
 let outputStart=performance.now(), outputBytes=0, outputWarned=false;
 function emitOutput(type, value){const now=performance.now();if(now-outputStart>1000){outputStart=now;outputBytes=0;outputWarned=false;}const text=String(value).slice(0,32768);outputBytes+=text.length;if(outputBytes<131072)post({type,data:text});else if(!outputWarned){outputWarned=true;post({type:'stderr',data:'\n[output throttled: 128 KiB per second · pipe through head/tail or redirect with > file to keep the full output]\n'});}}
-let shellCapture=null; // set by the virtual shell while a pipeline stage is captured
+let shellCapture=null; // set by the shell while a pipeline stage is captured
 const out=s=>{const text=String(s);if(shellCapture&&shellCapture.captureStdout){shellCapture.stdout.push(text);return;}emitOutput('stdout',text);};
-const browserSubtle=(browserCrypto&&browserCrypto.subtle)||{async digest(algorithm,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name).toLowerCase().split('-').join('');const fn=BeownirHashes[name];if(!fn)throw new Error('Unsupported digest: '+name);const bytes=data instanceof ArrayBuffer?new Uint8Array(data):new Uint8Array(data.buffer,data.byteOffset,data.byteLength);return fn(bytes).buffer;}};
+const browserSubtle=(browserCrypto&&browserCrypto.subtle)||{async digest(algorithm,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name).toLowerCase().split('-').join('');const fn=BeownirHashes[name];if(!fn)throw new Error('Unsupported digest: '+name);const bytes=data instanceof ArrayBuffer?new Uint8Array(data):new Uint8Array(data.buffer,data.byteOffset,data.byteLength);return fn(bytes).buffer;},async generateKey(algorithm,extractable,usages){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();const len=Number(algorithm&&algorithm.length)||256;if(name==='aes-gcm'){const keyBytes=new Uint8Array(len/8);secureRandomBytes(keyBytes);return {__beownirKey:keyBytes,extractable:!!extractable,usages:usages||[]};}throw new Error('Unsupported generateKey algorithm: '+name);},async exportKey(format,key){if(format==='raw'&&key&&key.__beownirKey){const k=key.__beownirKey;return k.buffer.slice(k.byteOffset,k.byteOffset+k.byteLength);}throw new Error('Unsupported exportKey format: '+format);},async encrypt(){throw new Error('crypto.subtle.encrypt is unavailable without WebCrypto SubtleCrypto');},async decrypt(){throw new Error('crypto.subtle.decrypt is unavailable without WebCrypto SubtleCrypto');}};
+// The global `crypto` object exists but its `subtle` is undefined in workers
+// that don't inherit cross-origin isolation for SubtleCrypto. Next.js (and
+// other tools) call the global `crypto.subtle.generateKey`, so patch it to the
+// fallback SubtleCrypto when the native one is absent.
+if(browserCrypto&&typeof browserCrypto.subtle==='undefined'){try{Object.defineProperty(browserCrypto,'subtle',{value:browserSubtle,configurable:true,writable:true});}catch{}}
 function runtimeUUID(){
   // Session identifiers, not secrets: without a CSPRNG fall back to time and a
   // counter so a degraded worker still boots; crypto.randomUUID() is preferred.
@@ -1118,7 +1123,7 @@ function wasmCompanion(p){if(String(p).endsWith('.node')){for(const q of [p+'.wa
  * package, never a silent no-op. Hosts can map their own pairs through
  * BEOWNIR_NATIVE_FALLBACK='{"native-pkg":"js-pkg"}'. */
 const NATIVE_FALLBACK_RULES=[
-  // Next.js installs @next/swc-<platform>-<arch> per target; @next/swc-wasm-nodejs is the same binding compiled to WASM.
+  // Next.js installs @next/swc-<platform>-<arch> per target; @next/swc-wasm-nodejs is the same binding compiled to WASM. The wasm build lacks the native-only lockfile API, which the module loader stubs with a no-op when the twin loads (see loadFile), so `next build` can run through the native wrapper.
   [/^@next\/swc-(?!wasm)/,'@next/swc-wasm-nodejs'],
   // @swc/core's optional per-platform bindings; @swc/wasm serves the same API.
   [/^@swc\/core-(?!wasm)/,'@swc/wasm'],
@@ -1146,7 +1151,17 @@ function loadNativeFallback(file){
   if(fallback){
     let resolved=null;
     try{resolved=resolveModule(fallback,file);}catch(e){resolved=null;}
-    if(resolved&&resolved.file){try{return loadFile(resolved.file);}catch(e){return null;}}
+    if(resolved&&resolved.file){try{
+      const js=loadFile(resolved.file);
+      /* A WASM build of a native binding does not implement the native-only
+       * lockfile API, but Next's native wrapper calls lockfileTryAcquireSync
+       * during `next build`. Provide a no-op lock — the wasm bindings skip
+       * locking anyway — so the wasm build can serve the native path. */
+      if(js&&typeof js==='object'&&/^@next\/swc-/.test(String(owner||''))&&typeof js.lockfileTryAcquireSync!=='function'){
+        return Object.assign(Object.create(js),{lockfileTryAcquireSync:()=>({unlockSync(){}})});
+      }
+      return js;
+    }catch(e){return null;}}
     return null;
   }
   // Auto-probe installed -wasm32-wasi or -wasm platform sibling only when present in VFS.
@@ -1204,7 +1219,7 @@ function statL(p){
   }
   return statOf(target);
 }
-function mkdirp(p){ p=resolve(p); if(!FS['/']){ FS['/']={d:true,m:Date.now()}; } const parts=p.split('/').filter(Boolean); let cur=''; for(const s of parts){ cur+='/'+s; if(!FS[cur]){ FS[cur]={d:true,m:Date.now(),mode:0o755}; mark(cur);} } }
+function mkdirp(p){ p=resolve(p); if(!FS['/']){ FS['/']={d:true,m:Date.now()}; } const parts=p.split('/').filter(Boolean); let cur=''; for(const s of parts){ cur+='/'+s; if(!FS[cur]){ FS[cur]={d:true,m:Date.now(),mode:0o755}; if(!cur.startsWith('/.beownir/')) wsEntries++; mark(cur);} } }
 function readFileSync(p, opt){
   // Node exposes the standard streams as descriptors: `readFileSync(0)` is the
   // canonical way a CLI reads piped stdin.
@@ -1256,30 +1271,48 @@ function contentSize(entry){return !entry||entry.d?0:typeof entry.c==='string'?t
  * are checked against each other by the test suite.
  */
 const WORKSPACE_QUOTA = Object.freeze({
-  floorBytes: 64 * 1024 * 1024,          // never less than the old fixed cap
+  /* The floor is the budget a workspace gets when the host reports no origin
+   * quota. It must fit the shipped framework templates: a Next.js or Nuxt
+   * install (plus their build output) needs far more than the old 64 MiB cap,
+   * so the guaranteed minimum is raised to 512 MiB. */
+  floorBytes: 512 * 1024 * 1024,
   ceilingBytes: 20 * 1024 * 1024 * 1024, // 20 GiB, the size asked for
   share: 0.5,                            // half of the origin quota
-  entries: 20000,                        // path count, unchanged
+  entries: 40000,                        // path count, raised for framework installs
   // A single file is also a single JavaScript string once it is read, and V8
   // tops out around 512 MiB of characters (1 GiB of UTF-16), so the per-file
   // cap is clamped well under that no matter how large the quota is.
   perFileCeiling: 256 * 1024 * 1024,
   perFileShare: 0.25,
 });
-const LIMITS = { bytes: WORKSPACE_QUOTA.floorBytes, perFile: 16 * 1024 * 1024, entries: WORKSPACE_QUOTA.entries, quota: 0, source: 'floor' };
+const LIMITS = { bytes: WORKSPACE_QUOTA.floorBytes, perFile: Math.floor(Math.max(16 * 1024 * 1024, WORKSPACE_QUOTA.floorBytes * WORKSPACE_QUOTA.perFileShare)), entries: WORKSPACE_QUOTA.entries, quota: 0, source: 'floor' };
 function workspaceBudgetFromQuota(quota) {
   const reported = Number(quota);
   const usable = Number.isFinite(reported) && reported > 0 ? reported * WORKSPACE_QUOTA.share : 0;
-  const bytes = Math.floor(Math.min(WORKSPACE_QUOTA.ceilingBytes, Math.max(WORKSPACE_QUOTA.floorBytes, usable)));
+  const bytes = Math.floor(Math.min(WORKSPACE_QUOTA.ceilingBytes, usable || WORKSPACE_QUOTA.floorBytes));
   const perFile = Math.floor(Math.min(WORKSPACE_QUOTA.perFileCeiling, Math.max(16 * 1024 * 1024, bytes * WORKSPACE_QUOTA.perFileShare)));
   return { bytes, perFile, entries: WORKSPACE_QUOTA.entries, quota: Number.isFinite(reported) ? reported : 0, source: usable ? 'quota' : 'floor' };
 }
 // One accounting routine for the write path, statfs and `df`: the source tree
 // only, excluding /.beownir runtime internals, in UTF-8 bytes.
+// The FS can hold tens of thousands of entries (a Next.js install writes ~30k
+// files), so re-walking it on every writeFileSync would be O(n^2) and turn a
+// 30s install into tens of minutes. We keep running byte/entry counters that
+// the mutation primitives update incrementally; wsDirty is set by bulk
+// operations (seed, sync apply, transaction rollback) that bypass the
+// primitives, and the next workspaceUsage() recomputes once and clears it.
+let wsBytes = 0, wsEntries = 0, wsDirty = true;
+function syncWsUsage() {
+  if (wsDirty) {
+    let bytes = 0, entries = 0;
+    for (const key of Object.keys(FS)) { if (key.startsWith('/.beownir/')) continue; bytes += contentSize(FS[key]); entries++; }
+    wsBytes = bytes; wsEntries = entries; wsDirty = false;
+  }
+}
+function invalidateWsUsage() { wsDirty = true; }
 function workspaceUsage() {
-  let bytes = 0, entries = 0;
-  for (const key of Object.keys(FS)) { if (key.startsWith('/.beownir/')) continue; bytes += contentSize(FS[key]); entries++; }
-  return { bytes, entries };
+  syncWsUsage();
+  return { bytes: wsBytes, entries: wsEntries };
 }
 function applyWorkspaceBudget(quota) {
   Object.assign(LIMITS, workspaceBudgetFromQuota(quota));
@@ -1334,12 +1367,20 @@ function writeFileSync(p,data,options){
   if(!p.startsWith('/.beownir/')){
     const used=workspaceUsage(),total=used.bytes-contentSize(FS[p]),count=used.entries;
     if(total+size>LIMITS.bytes||count>LIMITS.entries){
-      const e=new Error(quotaMessage('Virtual filesystem quota exceeded')+'. Generated output such as .next, dist or .cache does not belong in the source tree: remove it with rm -rf, or raise the budget by freeing origin storage (storage gc) and reloading.');
+      const tooManyFiles=count>LIMITS.entries;
+      const e=new Error(quotaMessage(tooManyFiles?'Virtual filesystem entry limit exceeded':'Virtual filesystem quota exceeded')+'. Generated output such as .next, dist or .cache does not belong in the source tree: remove it with rm -rf, or raise the budget by freeing origin storage (storage gc) and reloading.');
       e.code='ENOSPC';e.errno=-28;e.syscall='write';e.path=p;e.bytes=total-contentSize(FS[p])+size;e.limit=LIMITS.bytes;
       throw e;
     }
   }
+  const prev = FS[p];
   FS[p]=entry;mark(p);
+  if(!p.startsWith('/.beownir/')){
+    // Maintain the incremental accounting cache (see workspaceUsage).
+    if(prev){ wsBytes += size - contentSize(prev); }
+    else { wsBytes += size; wsEntries++; }
+    wsDirty = false;
+  }
 }
 function readdirSync(p,opt){
   p=resolve(p);if(!FS[p])throw fsError('ENOENT','scandir',p);if(!FS[p].d)throw fsError('ENOTDIR','scandir',p);
@@ -1375,10 +1416,10 @@ function readdirSync(p,opt){
   });
   return names;
 }
-function rmrf(p){p=resolve(p);for(const k of Object.keys(FS))if(k===p||k.startsWith(p+'/')){delete FS[k];mark(k);}}
-function mkdirSync(p,opt={}){p=resolve(p);if(FS[p]){if(opt&&opt.recursive&&FS[p].d)return undefined;throw fsError('EEXIST','mkdir',p);}const par=dirname(p);if(!FS[par]||!FS[par].d){if(opt&&opt.recursive){/* Node returns the first directory it had to create, undefined if none. */const missing=[];let cur='';for(const part of p.split('/').filter(Boolean)){cur+='/'+part;if(!FS[cur])missing.push(cur);}mkdirp(p);return missing[0];}throw fsError(FS[par]?'ENOTDIR':'ENOENT','mkdir',p);}FS[p]={d:true,m:Date.now(),mode:0o755};mark(p);return undefined;}
-function unlinkSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','unlink',p);if(FS[p].d&&typeof FS[p].link!=='string')throw fsError('EISDIR','unlink',p);delete FS[p];mark(p);}
-function rmdirSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','rmdir',p);if(!FS[p].d)throw fsError('ENOTDIR','rmdir',p);if(readdirSync(p).length)throw fsError('ENOTEMPTY','rmdir',p);delete FS[p];mark(p);}
+function rmrf(p){p=resolve(p);for(const k of Object.keys(FS))if(k===p||k.startsWith(p+'/')){delete FS[k];mark(k);}invalidateWsUsage();}
+function mkdirSync(p,opt={}){p=resolve(p);if(FS[p]){if(opt&&opt.recursive&&FS[p].d)return undefined;throw fsError('EEXIST','mkdir',p);}const par=dirname(p);if(!FS[par]||!FS[par].d){if(opt&&opt.recursive){/* Node returns the first directory it had to create, undefined if none. */const missing=[];let cur='';for(const part of p.split('/').filter(Boolean)){cur+='/'+part;if(!FS[cur])missing.push(cur);}mkdirp(p);return missing[0];}throw fsError(FS[par]?'ENOTDIR':'ENOENT','mkdir',p);}FS[p]={d:true,m:Date.now(),mode:0o755};mark(p);if(!p.startsWith('/.beownir/'))wsEntries++;return undefined;}
+function unlinkSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','unlink',p);if(FS[p].d&&typeof FS[p].link!=='string')throw fsError('EISDIR','unlink',p);delete FS[p];mark(p);invalidateWsUsage();}
+function rmdirSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','rmdir',p);if(!FS[p].d)throw fsError('ENOTDIR','rmdir',p);if(readdirSync(p).length)throw fsError('ENOTEMPTY','rmdir',p);delete FS[p];mark(p);invalidateWsUsage();}
 function rmSync(p,opt={}){p=resolve(p);if(!FS[p]){if(opt.force)return;throw fsError('ENOENT','rm',p);}if(FS[p].d&&typeof FS[p].link!=='string'&&readdirSync(p).length&&!opt.recursive)throw fsError('ENOTEMPTY','rm',p);rmrf(p);}
 const realpathSyncFn=p=>{
   const start=resolve(p);
@@ -1397,7 +1438,7 @@ const FSMOD = {
   statSync:(p,o)=>statOrUndefined(statOf,p,o), lstatSync:(p,o)=>statOrUndefined(statL,p,o), unlinkSync, rmSync, rmdirSync,
   appendFileSync:(p,d)=>{const old=FSMOD.existsSync(p)?readFileSync(p):'';if(ArrayBuffer.isView(old)||ArrayBuffer.isView(d))writeFileSync(p,Buffer.concat([Buffer.from(old),Buffer.from(d)]));else writeFileSync(p,String(old)+String(d));},
   copyFileSync:(a,b)=>{writeFileSync(b, readFileSync(a));const src=FS[resolve(a)],dst=FS[resolve(b)];if(src&&dst&&typeof src.mode==='number')dst.mode=src.mode;},
-  renameSync:(a,b)=>{a=resolve(a);b=resolve(b);if(a===b)return;if(!FS[a])throw fsError('ENOENT','rename',a);if(a==='/project'||b.startsWith(a+'/'))throw new Error('Invalid rename target.');if(FS[b])throw fsError('EEXIST','rename',b);if(!FS[dirname(b)]?.d)throw fsError('ENOENT','rename',b);const entries=Object.keys(FS).filter(p=>p===a||p.startsWith(a+'/'));for(const p of entries){const q=b+p.slice(a.length);FS[q]=FS[p];mark(q);}for(const p of entries){delete FS[p];mark(p);}},
+  renameSync:(a,b)=>{a=resolve(a);b=resolve(b);if(a===b)return;if(!FS[a])throw fsError('ENOENT','rename',a);if(a==='/project'||b.startsWith(a+'/'))throw new Error('Invalid rename target.');if(FS[b])throw fsError('EEXIST','rename',b);if(!FS[dirname(b)]?.d)throw fsError('ENOENT','rename',b);const entries=Object.keys(FS).filter(p=>p===a||p.startsWith(a+'/'));for(const p of entries){const q=b+p.slice(a.length);FS[q]=FS[p];mark(q);}for(const p of entries){delete FS[p];mark(p);}invalidateWsUsage();},
   realpathSync:Object.assign(realpathSyncFn,{native:realpathSyncFn}),
   /* accessSync checked existence only and threw a bare Error: the caller got
    * code 'ENOENT' with no errno/syscall/path, so `util.getSystemErrorName(-2)`
@@ -1589,7 +1630,7 @@ class Server extends EventEmitter {
     SERVERS.set(this.port, this);
     post({type:'listen', port:this.port});
     const scheme = (this._isHttps || this._isHttp2Secure) ? 'https' : 'http';
-    out('\x1b[32m✔\x1b[0m server listening on \x1b[36m'+scheme+'://localhost:'+this.port+'\x1b[0m\n');
+    out(PRESENT.success('server listening on ' + PRESENT.paint(scheme+'://localhost:'+this.port, 'cyan')));
     if (cb) setTimeout(cb,0);
     this.emit('listening');
     return this;
@@ -3553,7 +3594,7 @@ const CHILD_PROCESS = {};
 function shellQuote(value){return "'"+String(value).split("'").join("'\\''")+"'";}
 
 /* worker_threads subsystem:
- * - When kernelInfo.threads is true (cross-origin isolated virtual OS), Worker
+ * - When kernelInfo.threads is true (cross-origin isolated browser runtime), Worker
  *   spawns a real sibling Web Worker owned by frame-kernel.js with parallel
  *   SharedArrayBuffer memory, Atomics.wait/notify, SPSC+MessagePort channels,
  *   BroadcastChannel, shared EnvironmentData, and postMessageToThread.
@@ -4267,11 +4308,39 @@ class VirtualNodeWorker extends EventEmitter {
     this._terminateWaiters = [];
     this._timers = new Set();
     this._domListeners = new Map();
+    this._rpcWaiters = new Map();
+    this._rpcSeq = 0;
+    const exposedMethods = Array.isArray(options.exposedMethods) ? options.exposedMethods : null;
+    if (exposedMethods && exposedMethods.length) {
+      for (const methodName of exposedMethods) {
+        Object.defineProperty(this, methodName, {
+          enumerable: false, configurable: true, writable: true,
+          value: (...args) => {
+            if (this._exited) return Promise.reject(Object.assign(new Error('Worker has exited'), { code: 'ERR_WORKER_OUT_OF_MEMORY' }));
+            const id = ++this._rpcSeq;
+            return new Promise((resolve, reject) => {
+              this._rpcWaiters.set(id, { resolve, reject });
+              try { this._port.postMessage({ __rpc: true, id, method: methodName, args }); }
+              catch (e) { this._rpcWaiters.delete(id); reject(e); }
+            });
+          }
+        });
+      }
+    }
     const ch = new NodeMessageChannel();
     this._port = ch.port1;
     const childPort = ch.port2;
     this._port.start();
     this._port.on('message', msg => {
+      if (msg && typeof msg === 'object' && msg.__rpc === true && typeof msg.id === 'number') {
+        const waiter = this._rpcWaiters.get(msg.id);
+        if (waiter) {
+          this._rpcWaiters.delete(msg.id);
+          if (msg.error) waiter.reject(msg.error);
+          else waiter.resolve(msg.result);
+        }
+        return;
+      }
       if (typeof this.onmessage === 'function' && this.listenerCount('message') === 0) { try { this.onmessage({ data: msg }); } catch (e) { this.emit('error', e); } }
       this.emit('message', msg);
     });
@@ -4343,7 +4412,8 @@ class VirtualNodeWorker extends EventEmitter {
             const err = Object.assign(new Error("Cannot find module '" + resolved + "'"), { code: 'MODULE_NOT_FOUND' });
             throw err;
           }
-          await importEsmAsync(file, '/project/index.js', childCache);
+          const ns = await importEsmAsync(file, '/project/index.js', childCache);
+          worker._workerExports = ns && (ns.__esModule ? ns : (ns.default || ns));
         }
       } catch (error) {
         if (error && error.__exit !== undefined && !(error instanceof Error)) {
@@ -4360,6 +4430,26 @@ class VirtualNodeWorker extends EventEmitter {
       CHILD_MODULE_CACHE = savedChildCache;
       for (const [k, v] of Object.entries(envBackup)) { if (v === undefined) delete processObj.env[k]; else processObj.env[k] = v; }
       this._loaded = true;
+      // Set up exposedMethods RPC: listen on childPort for __rpc requests,
+      // call the corresponding exported function, and post back the result.
+      const exposedMethods = options.exposedMethods;
+      if (Array.isArray(exposedMethods) && exposedMethods.length) {
+        const workerExports = worker._workerExports || {};
+        childPort.on('message', async (msg) => {
+          if (!msg || typeof msg !== 'object' || msg.__rpc !== true) return;
+          const fn = workerExports[msg.method];
+          if (typeof fn !== 'function') {
+            try { childPort.postMessage({ __rpc: true, id: msg.id, error: Object.assign(new Error('Method ' + msg.method + ' is not a function'), { code: 'ERR_WORKER_OUT_OF_MEMORY' }) }); } catch {}
+            return;
+          }
+          try {
+            const result = await fn(...(Array.isArray(msg.args) ? msg.args : []));
+            try { childPort.postMessage({ __rpc: true, id: msg.id, result }); } catch {}
+          } catch (e) {
+            try { childPort.postMessage({ __rpc: true, id: msg.id, error: e }); } catch {}
+          }
+        });
+      }
       // Stay alive while worker timers or childPort message listeners are active until clear/close/terminate
       const scheduleSettle = delay => {
         if (worker._exited) return;
@@ -4423,6 +4513,12 @@ class VirtualNodeWorker extends EventEmitter {
 
 function NodeWorker(filename, options = {}) {
   if (!(this instanceof NodeWorker)) return new NodeWorker(filename, options);
+  /* exposedMethods RPC is implemented in VirtualNodeWorker only. When a
+   * caller requests exposedMethods (Next.js build does), always use the
+   * virtual worker so the RPC bridge is available regardless of whether
+   * kernel threads are active. */
+  const wantsExposedMethods = Array.isArray(options.exposedMethods) && options.exposedMethods.length > 0;
+  if (wantsExposedMethods) return new VirtualNodeWorker(filename, options);
   return (kernelInfo && kernelInfo.threads)
     ? new KernelThreadWorker(filename, options)
     : new VirtualNodeWorker(filename, options);
@@ -5497,11 +5593,22 @@ let pendingQuestion = null;
   FSMOD.Stats = FSMOD.Stats || Stats;
   class ReadStream extends Readable { constructor(path, options = {}) { super(options); this.path = String(path); this.bytesRead = 0; } }
   class WriteStream extends Writable { constructor(path, options = {}) { super(options); this.path = String(path); this.bytesWritten = 0; } }
-  FSMOD.ReadStream = FSMOD.ReadStream || ReadStream;
-  FSMOD.WriteStream = FSMOD.WriteStream || WriteStream;
-  FSMOD.FileReadStream = FSMOD.FileReadStream || ReadStream;
-  FSMOD.FileWriteStream = FSMOD.WriteStream || WriteStream;
-  FSMOD.FileWriteStream = FSMOD.FileWriteStream || WriteStream;
+  /* Node's fs.ReadStream/fs.WriteStream are plain constructor functions that
+   * work when invoked without `new`. Frameworks serialise these classes into
+   * caches (webpack's pack cache revives them by calling them as functions),
+   * so export callable wrappers. The wrapper source references the top-level
+   * classes by name — they are global lexical bindings of this script, so a
+   * serialised-and-restored copy still resolves them — and the prototype is
+   * linked so `instanceof` keeps working for both call styles. */
+  FSMOD.ReadStream = FSMOD.ReadStream || function (path, options) { return new ReadStream(path, options); };
+  FSMOD.ReadStream.prototype = ReadStream.prototype;
+  Object.setPrototypeOf(FSMOD.ReadStream, ReadStream);
+  FSMOD.WriteStream = FSMOD.WriteStream || function (path, options) { return new WriteStream(path, options); };
+  FSMOD.WriteStream.prototype = WriteStream.prototype;
+  Object.setPrototypeOf(FSMOD.WriteStream, WriteStream);
+  FSMOD.FileReadStream = FSMOD.FileReadStream || FSMOD.ReadStream;
+  FSMOD.FileWriteStream = FSMOD.FileWriteStream || FSMOD.WriteStream;
+  FSMOD.FileWriteStream = FSMOD.FileWriteStream || FSMOD.WriteStream;
   FSMOD._toUnixTimestamp = FSMOD._toUnixTimestamp || (time => (time instanceof Date ? time.getTime() / 1000 : Number(time) || 0));
   FSMOD.unwatchFile = FSMOD.unwatchFile || (() => {});
   FSMOD.lchmod = FSMOD.lchmod || FSMOD.chmod;
@@ -11342,12 +11449,138 @@ function loadFile(file, parent){
   try { fn.call(mod.exports, mod.exports, makeRequire(file, ownerCache), mod, file, dirname(file), h, Frag, spec => dynamicImportEsm(spec, file, ownerCache), importMetaFor(file)); }
   catch(e){ delete ownerCache[file]; throw e; }
   mod.loaded = true;
+  /* @next/swc-wasm-nodejs is the WASM twin of Next's native @next/swc-<platform>
+   * binding. When Next's native loader resolves the missing native package to
+   * this twin (see NATIVE_FALLBACK_RULES in resolveModule), it wraps the module
+   * as a native binding and calls the native-only lockfileTryAcquireSync during
+   * `next build`. The wasm build has no locking; provide a no-op so the build
+   * runs — the wasm bindings skip locking by design.
+   *
+   * The wasm build of SWC also has a broken minifier: its minify/minifySync
+   * panic inside wasm ("called Option::unwrap_throw() on a None value"). The
+   * panic is thrown from a wasm-bindgen-futures queue closure as an uncaught
+   * exception, so no JS try/catch can intercept it and it aborts `next build`.
+   * Short-circuit both to return the source unchanged (unminified) in the
+   * { code, map } result shape Next's minify-webpack-plugin expects —
+   * minification is optional for a working build, and the native binding does
+   * the real work when present. */
+  if (/\/node_modules\/@next\/swc-wasm-nodejs\/wasm\.js$/.test(file) && typeof mod.exports.lockfileTryAcquireSync !== 'function') {
+    mod.exports = Object.assign(Object.create(mod.exports), {
+      lockfileTryAcquireSync: () => ({ unlockSync() {} }),
+      minify: (src) => Promise.resolve({ code: String(src), map: undefined }),
+      minifySync: (src) => ({ code: String(src), map: undefined }),
+    });
+  }
   return mod.exports;
 }
 function tryReact(file){ try { const r = resolveModule('react', file); return r.file? loadFile(r.file) : null; } catch(e){ return null; } }
 
+/* @beownir-present-start (generated from o/runtime/present.js by tools/sync-embedded.mjs) */
+/* @beownir-present-end */
+
+/* @beownir-api-start (generated from o/runtime/api.js by tools/sync-embedded.mjs) */
+/* @beownir-api-end */
+
+/* ---------- presentation & public API ----------
+ * The present kit is the single source of every ANSI string this runtime
+ * emits, so the shell, the package-manager helpers and any other web page that
+ * renders this text through its own text API share one colour policy: auto by
+ * default (follows the stream's isTTY), with 'always'/'never' overrides and a
+ * strip() for plain contexts. The public API system wraps the runtime's real
+ * process, filesystem, npm and HTTP machinery behind a stable contract, so an
+ * editor built in plain HTML/CSS/JS can drive the whole IDE from its own page. */
+const PRESENT = self.BeownirPresent;
+if (PRESENT) { PRESENT.setColorMode('auto'); PRESENT.setTty(processObj.stdout); }
+const COLOR_NAME = { log: null, info: 'cyan', warn: 'yellow', error: 'red', debug: 'gray' };
+
+/* The production API instance. Created lazily on first use so every internal
+ * it wraps (spawn, capture, npm, fs, http) is already defined when it runs. */
+let runtimeAPI = null;
+/** Builds a URL string from an http.request options object (url, or host/port/path parts). */
+function buildHttpUrl(opts) {
+  if (opts.url) return String(opts.url);
+  if (opts.href) return String(opts.href);
+  const host = opts.host || opts.hostname || 'localhost';
+  const port = opts.port ? ':' + opts.port : '';
+  const path = opts.path || '/';
+  const protocol = opts.protocol || 'http:';
+  return protocol + '//' + host + port + path;
+}
+function getRuntimeAPI() {
+  if (runtimeAPI) return runtimeAPI;
+  const capture = (argv, options) => new Promise((resolve, reject) => {
+    captureWorker(argv[0], argv.slice(1), options, (error, stdout, stderr) => {
+      /* A non-zero exit is a result, not a failure: only spawn-level errors
+       * (string codes like ENOENT) reject, so exec() mirrors bash semantics. */
+      if (error && typeof error.code === 'string') reject(error);
+      else resolve({ code: Number(error?.code) || 0, stdout: String(stdout), stderr: String(stderr) });
+    });
+  });
+  runtimeAPI = BeownirAPI.create({
+    spawn: (argv, options) => spawnWorker(argv[0], argv.slice(1), options),
+    capture,
+    shell: line => executeLine(line),
+    npm: {
+      install: opts => npmInstall(opts?.args || []),
+      run: argv => runNpm(['run', ...argv]).then(code => ({ code })),
+      view: name => fetchMeta(name).then(meta => ({ name: meta.name, latest: meta['dist-tags']?.latest, description: meta.description })),
+      ls: () => Promise.resolve(collectDependencyList()).then(list => ({ declared: Object.keys(list.declared), rows: list.rows })),
+      uninstall: names => runNpm(['uninstall', ...names]).then(code => ({ code })),
+      exec: argv => runCommandInline(argv.map(shellQuote).join(' ')).then(code => ({ code })),
+    },
+    fs: {
+      readFile: (path, opts) => CORE['fs/promises'].readFile(path, opts),
+      writeFile: (path, data, opts) => CORE['fs/promises'].writeFile(path, data, opts),
+      readdir: (path, opts) => CORE['fs/promises'].readdir(path, opts),
+      stat: (path, opts) => CORE['fs/promises'].stat(path, opts),
+      exists: async path => { try { await CORE['fs/promises'].stat(path); return true; } catch { return false; } },
+      remove: (path, opts) => CORE['fs/promises'].rm(path, opts),
+      mkdir: (path, opts) => CORE['fs/promises'].mkdir(path, opts),
+      watch: (path, handler) => CORE.fs.watch(path, handler),
+    },
+    http: {
+      request: async opts => {
+        const url = typeof opts === 'string' ? opts : buildHttpUrl(opts);
+        const init = { method: opts.method || 'GET', headers: opts.headers || {} };
+        if (opts.body !== undefined && opts.body !== null) init.body = opts.body;
+        const response = await self.fetch(url, init);
+        const body = await response.arrayBuffer();
+        return { status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(body) };
+      },
+      serve: (handler, opts = {}) => new Promise((resolve, reject) => {
+        const server = CORE.http.createServer(handler);
+        server.once('error', reject);
+        server.listen(opts.port || 0, () => {
+          const port = server.port;
+          resolve({ port, url: 'http://localhost:' + port, close: () => new Promise(r => server.close(() => r())) });
+        });
+      }),
+    },
+    present: PRESENT,
+    runtimeVersion: processObj.versions.node,
+  });
+  return runtimeAPI;
+}
+/** Answers a host-page API call: { type:'api', id, method, args } -> { type:'api-reply', id, result|error }. */
+function handleApiMessage(m) {
+  const id = m.id, method = m.method, args = m.args || [];
+  Promise.resolve().then(() => {
+    const api = getRuntimeAPI();
+    const fn = api[method];
+    if (typeof fn !== 'function') throw BeownirAPI.BeownirAPIError('Unknown API method: ' + method, { code: 'ERR_API_UNSUPPORTED' });
+    return fn.apply(api, args);
+  }).then(result => {
+    let payload;
+    try { payload = JSON.parse(JSON.stringify(result === undefined ? null : result)); }
+    catch { payload = { note: 'The result is not JSON-serializable; use exec/shell for captured output.' }; }
+    post({ type: 'api-reply', id, result: payload });
+  }, error => {
+    post({ type: 'api-reply', id, error: { name: error?.name || 'Error', code: error?.code || 'ERR_API_ERROR', message: String(error?.message || error) } });
+  });
+}
+self.beownirAPI = getRuntimeAPI;
+
 /* ---------- console ---------- */
-const COLOR = {log:'', info:'\x1b[36m', warn:'\x1b[33m', error:'\x1b[31m', debug:'\x1b[90m'};
   /* ----- console, sys, dgram, repl, trace_events, wasi -----
    * These six are real Node builtins that were missing from CORE entirely: a
    * `require('dgram')` failed with MODULE_NOT_FOUND even though the module was
@@ -11788,18 +12021,15 @@ const COLOR = {log:'', info:'\x1b[36m', warn:'\x1b[33m', error:'\x1b[31m', debug
 function mkConsole(){
   const mk = (lvl) => (...a)=>{ const s = a.map(x=>typeof x==='string'?x:fmt(x)).join(' ');
     const isErr = lvl==='error'||lvl==='warn';
-    const ansi = COLOR[lvl] && (isErr ? processObj.stderr?.isTTY !== false : processObj.stdout?.isTTY !== false) ? COLOR[lvl] : '';
-    (isErr ? errOut : out)(ansi+s+(ansi?'\x1b[0m':'')+'\n'); };
+    const painted = COLOR_NAME[lvl] ? PRESENT.paint(s, COLOR_NAME[lvl]) : s;
+    (isErr ? errOut : out)(painted+'\n'); };
   const counts={}, timers={};
   const instance = new Console({ stdout: { write: text => out(String(text)) }, stderr: { write: text => errOut(String(text)) } });
   Object.assign(instance, { log:mk('log'), info:mk('info'), warn:mk('warn'), error:mk('error'), debug:mk('debug'), trace:mk('debug'),
     dir:mk('log'), table:(d)=>{ try{ const rows=Array.isArray(d)?d:Object.entries(d).map(([k,v])=>({key:k,value:v}));
         const cols=[...new Set(rows.flatMap(r=>typeof r==='object'&&r?Object.keys(r):['value']))];
         const w=cols.map(c=>Math.max(c.length,...rows.map(r=>String((r&&r[c])??'').length))+2);
-        out('\x1b[90m┌'+w.map(x=>'─'.repeat(x)).join('┬')+'┐\x1b[0m\n');
-        out('\x1b[90m│\x1b[0m'+cols.map((c,i)=>' '+c.padEnd(w[i]-1)).join('\x1b[90m│\x1b[0m')+'\x1b[90m│\x1b[0m\n');
-        rows.forEach(r=>out('\x1b[90m│\x1b[0m'+cols.map((c,i)=>' '+String((r&&r[c])??'').padEnd(w[i]-1)).join('\x1b[90m│\x1b[0m')+'\x1b[90m│\x1b[0m\n'));
-        out('\x1b[90m└'+w.map(x=>'─'.repeat(x)).join('┴')+'┘\x1b[0m\n'); }catch(e){ mk('log')(d); } },
+        out(PRESENT.table(rows.map(r=>Object.fromEntries(cols.map(c=>[c, (r&&r[c])??'']))), { header: cols })); }catch(e){ mk('log')(d); } },
     group:mk('log'), groupCollapsed:mk('log'), groupEnd:()=>{}, assert:(c,...a)=>{ if(!c) mk('error')('Assertion failed:',...a); },
     count:(l='default')=>{ counts[l]=(counts[l]||0)+1; mk('log')(l+': '+counts[l]); },
     countReset:(l='default')=>{ delete counts[l]; },
@@ -11818,8 +12048,8 @@ self.setImmediate = (f,...a)=>setTimeout(f,0,...a);
 self.clearImmediate = clearTimeout;
 self.require = makeRequire('/project/__repl__.js');
 self.__dirname = '/project'; self.__filename = '/project/__repl__.js';
-self.onerror = (m,s,l,c,e)=>{ errOut('\x1b[31mUncaught '+(e&&e.stack||m)+'\x1b[0m\n'); };
-self.onunhandledrejection = (ev)=>{ errOut('\x1b[31mUnhandledPromiseRejection: '+(ev.reason&&ev.reason.stack||ev.reason)+'\x1b[0m\n'); ev.preventDefault&&ev.preventDefault(); };
+self.onerror = (m,s,l,c,e)=>{ errOut(PRESENT.error('Uncaught '+(e&&e.stack||m))); };
+self.onunhandledrejection = (ev)=>{ errOut(PRESENT.error('UnhandledPromiseRejection: '+(ev.reason&&ev.reason.stack||ev.reason))); ev.preventDefault&&ev.preventDefault(); };
 
 /* @beownir-kit-start (generated from o/runtime/stream-kit.js by tools/sync-embedded.mjs) */
 /*
@@ -12110,8 +12340,9 @@ self.onunhandledrejection = (ev)=>{ errOut('\x1b[31mUnhandledPromiseRejection: '
   function safeRelativePath(name) {
     if (typeof name !== 'string' || !name || name.length > 1024) throw new Error('Unsafe archive path');
     if (name.startsWith('/') || name.includes('\\') || /[\x00-\x1f:]/.test(name)) throw new Error('Unsafe archive path: ' + name);
-    if (name.split('/').some(part => part === '..' || part === '.')) throw new Error('Unsafe archive path: ' + name);
-    return name;
+    const parts = name.split('/').filter(part => part !== '' && part !== '.');
+    if (parts.some(part => part === '..')) throw new Error('Unsafe archive path: ' + name);
+    return parts.join('/');
   }
 
   function createTarParser(options = {}) {
@@ -12314,7 +12545,7 @@ self.onunhandledrejection = (ev)=>{ errOut('\x1b[31mUnhandledPromiseRejection: '
     if (!fetchImpl) throw new Error('fetch is unavailable');
     const origin = options.origin || 'https://registry.npmjs.org';
     const maxBytes = options.maxBytes || 96 * MIB;
-    const idleTimeoutMs = options.idleTimeoutMs || 45000;
+    const idleTimeoutMs = options.idleTimeoutMs || 120000;
     const attempts = Math.max(1, options.attempts || 3);
     const onChunk = options.onChunk;
     const onProgress = options.onProgress;
@@ -12373,7 +12604,7 @@ self.onunhandledrejection = (ev)=>{ errOut('\x1b[31mUnhandledPromiseRejection: '
     const cached = rangeSupportCache.get(target.origin);
     if (cached && !options.refresh) return cached;
     const fetchImpl = options.fetch;
-    const idleTimeoutMs = options.idleTimeoutMs || 45000;
+    const idleTimeoutMs = options.idleTimeoutMs || 120000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('Registry range probe stalled')), idleTimeoutMs);
     try {
@@ -12409,7 +12640,7 @@ self.onunhandledrejection = (ev)=>{ errOut('\x1b[31mUnhandledPromiseRejection: '
     if (!fetchImpl) throw new Error('fetch is unavailable');
     const origin = options.origin || 'https://registry.npmjs.org';
     const maxBytes = options.maxBytes || 96 * MIB;
-    const idleTimeoutMs = options.idleTimeoutMs || 45000;
+    const idleTimeoutMs = options.idleTimeoutMs || 120000;
     const attempts = Math.max(1, options.attempts || 3);
     const segmentBytes = Math.min(32 * MIB, Math.max(256 * 1024, options.segmentBytes || 4 * MIB));
     const concurrency = Math.min(6, Math.max(1, options.concurrency || 3));
@@ -12658,14 +12889,14 @@ const INSTALL_BUDGET = Object.freeze({
   filesPerPackage: 20000,
   packagesPerInstall: 2048,
   graphDepth: 64,
-  idleTimeoutMs: 45000,
+  idleTimeoutMs: 120000,                 // no-progress tolerance; 45s aborted large downloads on slow registry connections
   attempts: 3,
-  segments: 4,                            // byte ranges fetched in parallel ("packets")
-  segmentBytes: 4 * 1024 * 1024,          // bytes per range request
-  concurrency: 3,                         // ranges in flight at once per large package
-  resolveConcurrency: 12,                 // concurrent packument lookups during BFS
-  installConcurrency: 6,                  // concurrent tarball downloads in non-SAB fallback
-  sabBatchSize: 24,                       // packages dispatched per SAB kernel batch
+  segments: 8,                            // byte ranges fetched in parallel ("packets")
+  segmentBytes: 2 * 1024 * 1024,          // bytes per range request
+  concurrency: 8,                         // ranges in flight at once per large package
+  resolveConcurrency: 16,                  // concurrent packument lookups during BFS (metadata only)
+  installConcurrency: 16,                  // tarballs downloaded & unpacked in parallel
+  sabBatchSize: 16,                        // packages per SAB kernel batch
   sabMaxUnpackedBytes: 16 * 1024 * 1024,  // larger packages use segmented range streaming
   extractCacheMaxBytes: 48 * 1024 * 1024, // verified decompressed file cache cap
   packumentCacheTtlMs: 15 * 60 * 1000     // Cache API packument TTL (15 min)
@@ -12898,8 +13129,8 @@ function gunzipLimited(compressed, limit = INSTALL_BUDGET.packageBytes) {
   return Buffer.concat(chunks, total);
 }
 function archivePath(name) {
-  if (typeof name !== 'string' || name.length > 768 || name.startsWith('/') || /[\\\x00-\x1f:]/.test(name) || name.split('/').some(s => s === '..' || s === '.')) throw new Error('Unsafe archive path: ' + name);
-  return name;
+  if (typeof name !== 'string' || name.length > 768 || name.startsWith('/') || /[\\\x00-\x1f:]/.test(name) || name.split('/').some(s => s === '..')) throw new Error('Unsafe archive path: ' + name);
+  return name.split('/').filter(s => s !== '' && s !== '.').join('/');
 }
 const TEXT_FILE = /\.(?:[cm]?js|json|jsx|tsx?|md|txt|map|css|html?|ya?ml|flow|svg|scss|less)$/i;
 function untar(buf) {
@@ -13462,7 +13693,7 @@ async function executeParallelPackageInstalls(jobs, { verifyVersion = true } = {
     const integrity = computeIntegrity(job.dist);
     const cacheKey = integrity + '\0' + job.dist.tarball;
     if (writeFromExtractCache(job.base, cacheKey) !== null) {
-      out('  \x1b[90m⚡\x1b[0m ' + job.name + '@' + job.version + ' (cached)\n');
+      out(PRESENT.hint(PRESENT.paint('⚡ ' + job.name + '@' + job.version + ' (cached)', 'gray')));
       finalizeNode(job, integrity);
     } else {
       needDownload.push(job);
@@ -13485,7 +13716,7 @@ async function executeParallelPackageInstalls(jobs, { verifyVersion = true } = {
   if (batchEligible.length >= 2) {
     for (let startIdx = 0; startIdx < batchEligible.length; startIdx += INSTALL_BUDGET.sabBatchSize) {
       const chunk = batchEligible.slice(startIdx, startIdx + INSTALL_BUDGET.sabBatchSize);
-      for (const job of chunk) out('  \x1b[90m↓\x1b[0m ' + job.name + '@' + job.version + '\n');
+      for (const job of chunk) out(PRESENT.hint(PRESENT.paint('↓ ' + job.name + '@' + job.version, 'gray')));
       let batchResult;
       try {
         batchResult = await kernelCall('npm-extract-batch', {
@@ -13530,7 +13761,7 @@ async function executeParallelPackageInstalls(jobs, { verifyVersion = true } = {
     const worker = async () => {
       while (cursor < streamEligible.length) {
         const job = streamEligible[cursor++];
-        out('  \x1b[90m↓\x1b[0m ' + job.name + '@' + job.version + '\n');
+        out(PRESENT.hint(PRESENT.paint('↓ ' + job.name + '@' + job.version, 'gray')));
         if (typeof rmrf === 'function') rmrf(job.base);
         let lastPost = 0;
         const integrity = await extractPackage(job.base, job.dist, {
@@ -13570,7 +13801,7 @@ async function installPkg(name, range, root, dev = false, depth = 0) {
   const base = (canHoist ? '/project' : root) + '/node_modules/' + name;
   if (packageRecord(base)?.version === version) return version;
   installCount++;
-  out('  \x1b[90m↓\x1b[0m ' + name + '@' + version + '\n');
+  out(PRESENT.hint(PRESENT.paint('↓ ' + name + '@' + version, 'gray')));
   if (typeof rmrf === 'function') rmrf(base);
   let lastPost = 0;
   const integrity = await extractPackage(base, rec.dist, {
@@ -13601,6 +13832,7 @@ async function installTransaction(task) {
     dirty.clear();
     for (const p of oldDirty) dirty.add(p);
     if (typeof nodeModulesDirtyVersion === 'number') nodeModulesDirtyVersion++;
+    if (typeof invalidateWsUsage === 'function') invalidateWsUsage();
     throw e;
   }
   finally { holdSync--; syncBack(); }
@@ -13647,7 +13879,7 @@ async function npmInstall(args = []) {
       reservedRoots = new Set(roots.map(r => r.name));
       installCount = 0; installBytes = 0; installReused = 0; installRangeFallbacks = 0;
       const start = performance.now();
-      out('\x1b[36mRegistry install\x1b[0m · parallel BFS & workers · SHA-512 verified · install hooks disabled\n');
+      out(PRESENT.info('Registry install · parallel BFS & workers · SHA-512 verified · install hooks disabled'));
       const plan = await resolveInstallPlan(roots, pkg, { noWasmFallback });
       await executeParallelPackageInstalls(plan.nodes, { verifyVersion: true });
       for (const loc of plan.localNodes) {
@@ -13659,13 +13891,13 @@ async function npmInstall(args = []) {
       }
       for (const sub of plan.substitutions) {
         writeSubstitutionBridge(sub.orig, sub.alt, sub.version);
-        out('  \x1b[36m↳\x1b[0m Substituted browser-compatible ' + sub.alt + '@' + sub.version + ' for native package ' + sub.orig + '\n');
+        out(PRESENT.hint(PRESENT.paint('↳ Substituted browser-compatible ' + sub.alt + '@' + sub.version + ' for native package ' + sub.orig, 'cyan')));
       }
       writeFileSync(path, JSON.stringify(pkg, null, 2) + '\n');
       writeFileSync('/project/package-lock.json', JSON.stringify(collectLock(pkg), null, 2) + '\n');
       const reuseMsg = installReused ? ' (' + installReused + ' reused unchanged)' : '';
       const modeMsg = installRangeFallbacks ? ' ' + installRangeFallbacks + ' tarball(s) fell back to a single stream because the registry ignored byte ranges.' : ' Parallel verified downloads complete.';
-      out('\x1b[32m✓\x1b[0m ' + installCount + ' package(s)' + reuseMsg + ', ' + (installBytes / 1024 / 1024).toFixed(1) + ' MiB unpacked, in ' + ((performance.now() - start) / 1000).toFixed(1) + 's.' + modeMsg + '\n');
+      out(PRESENT.success(installCount + ' package(s)' + reuseMsg + ', ' + (installBytes / 1024 / 1024).toFixed(1) + ' MiB unpacked, in ' + ((performance.now() - start) / 1000).toFixed(1) + 's.' + modeMsg));
       post({ type: 'pkgprogress', done: true, packages: installCount, bytes: installBytes });
     }).then(() => { scheduleDependencyCheckpoint(); });
   } finally {
@@ -13719,7 +13951,7 @@ async function npmCi(args = []) {
         writeSubstitutionBridge(orig, rule.alt, altRec?.version);
       }
     }
-    out('\x1b[32m✓\x1b[0m Restored ' + entries.length + ' locked packages (' + (installBytes / 1024 / 1024).toFixed(1) + ' MiB). Lifecycle scripts disabled.\n');
+    out(PRESENT.success('Restored ' + entries.length + ' locked packages (' + (installBytes / 1024 / 1024).toFixed(1) + ' MiB). Lifecycle scripts disabled.'));
   }).then(() => { scheduleDependencyCheckpoint(); });
 }
 /* ---------- dependency checkpoint ----------
@@ -13905,7 +14137,7 @@ self.onmessage=async ev=>{
       FS['/.beownir/runtime/rollup/wasm-node/bindings_wasm.js']={c:ROLLUP_BINDINGS_SOURCE,m:Date.now()};
       // Boot must not depend on the optional Rollup build: without it only Rollup-based tools fail.
       try { FS['/.beownir/runtime/rollup/wasm-node/bindings_wasm_bg.wasm']={c:Buffer.from(pakoApi().ungzip(Buffer.from(ROLLUP_WASM_GZ_B64,'base64'))),m:Date.now()}; } catch {}
-      dirty.clear();holdSync--;
+      dirty.clear();holdSync--;invalidateWsUsage();
       if(m.limits)applyWorkspaceLimits(m.limits);
       if(m.deps){const incoming=m.deps;try{await restoreDependencyCheckpoint(incoming);}catch(e){post({type:'deps-state',state:'error',message:'Dependency restore failed: '+(e?.message||e)});}}
       post({type:'ready'});
@@ -13915,24 +14147,49 @@ self.onmessage=async ev=>{
       void (m.limits?Promise.resolve(LIMITS):refreshWorkspaceBudget()).then(limits=>post({type:'storage',report:{limits:{...limits}}}));
       return;
     }
-    if(m.type==='setfiles'){for(const [path,value]of Object.entries(m.files||{})){if(!path.startsWith('/project/')&&path!=='/project'&&!path.startsWith('/tmp/')&&path!=='/tmp')continue;if(value===null)delete FS[path];else FS[path]=value.d?{d:true,m:Date.now()}:{c:unpackFileData(value.c),m:Date.now()};baseRevisions[path]=m.versions?.[path]||0;delete cache[path];}return;}
+    if(m.type==='setfiles'){for(const [path,value]of Object.entries(m.files||{})){if(!path.startsWith('/project/')&&path!=='/project'&&!path.startsWith('/tmp/')&&path!=='/tmp')continue;if(value===null)delete FS[path];else FS[path]=value.d?{d:true,m:Date.now()}:{c:unpackFileData(value.c),m:Date.now()};baseRevisions[path]=m.versions?.[path]||0;delete cache[path];}invalidateWsUsage();return;}
     if(m.type==='cmd'){commandQueue=commandQueue.then(()=>runCommand(m.line,m.id));return;}
+    if(m.type==='api'){handleApiMessage(m);return;}
     if(m.type==='ws'){handleWsMessage(m);return;}
     if(m.type==='http'){
+      /* Routing order matters: a real server that owns the port always wins.
+       * The static/compiled preview path is only a fallback for ports with no
+       * listener, so an asset-module request can never hijack a response from a
+       * running dev server (Vite, express, …) on the same port. */
+      if(SERVERS.has(m.port)){handleHttp(m);return;}
       const staticFile=staticResponse(m.url);
-      if(m.asset==='module'&&staticFile&&/\.(?:[cm]?js|jsx|tsx?|vue)$/.test(staticFile.file)){const code=await buildPreviewModule(staticFile.file);post({type:'httpres',id:m.id,status:200,headers:{'content-type':'text/javascript'},body:te.encode(code)});return;}
-      if(!SERVERS.has(m.port)&&staticFile){
+      if(m.asset==='module'&&staticFile&&/\.(?:[cm]?js|jsx|tsx?|vue)$/.test(staticFile.file)){
+        // Active-file mount: the HTML shell loaded ?beownir-mount=1, so wrap the
+        // bundle with a mount shim that renders the default export into #root.
+        const wantMount=/[?&]beownir-mount=1(?:&|$)/.test(m.url);
+        const code=await buildPreviewModule(staticFile.file,{mount:wantMount&&!!tryFiles('/project/node_modules/react-dom')});
+        post({type:'httpres',id:m.id,status:200,headers:{'content-type':'text/javascript'},body:te.encode(code)});return;
+      }
+      if(staticFile){
         // No dev server on the port: TypeScript/JSX served raw would not parse,
         // so compile those through esbuild instead. Plain JavaScript is served
         // as-is so nested imports can be handled by the preview's module loader.
         if(/\.(?:jsx|tsx?|vue)$/.test(staticFile.file)){const code=await buildPreviewModule(staticFile.file);post({type:'httpres',id:m.id,status:200,headers:{'content-type':'text/javascript'},body:te.encode(code)});return;}
+        // Active .tsx/.jsx/.js/.ts page request (no dev server, no module asset):
+        // serve an HTML shell with a #root container and a module script that
+        // mounts the default-exported React component. The ?beownir-mount=1
+        // marker tells the module route to wrap the bundle with a mount shim.
+        if(/\.(?:[cm]?js|jsx|tsx?)$/.test(staticFile.file)){
+          const relPath=staticFile.file.slice('/project'.length);
+          const shell='<!doctype html>\n<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+basename(staticFile.file)+'</title></head><body><div id="root"></div><script type="module" src="'+relPath+'?beownir-mount=1"><\\/script></body></html>';
+          post({type:'httpres',id:m.id,status:200,headers:{'content-type':'text/html; charset=utf-8'},body:te.encode(shell)});return;
+        }
         post({type:'httpres',id:m.id,status:200,headers:{'content-type':mime(staticFile.file)},body:readFileSync(staticFile.file)});return;
       }
+      // Module asset requests that don't resolve to a real file must get a fast
+      // 404, not a fall-through to handleHttp (which 502s on "no server" or
+      // times out with 504 when a dev server is mid-startup).
+      if(m.asset==='module'){post({type:'httpres',id:m.id,status:404,headers:{'content-type':'text/plain'},body:te.encode('Module not found: '+m.url)});return;}
       handleHttp(m);return;
     }
     if(m.type==='stdin'){if(pendingQuestion){const callback=pendingQuestion;pendingQuestion=null;callback(m.data);post({type:'questionend'});}else processObj.stdin.push(Buffer.from(String(m.data)+'\n'));return;}
     if(m.type==='ping'){post({type:'pong'});return;}
-  }catch(e){const text=e?.stack||String(e);if(m.type==='http')post({type:'httpres',id:m.id,status:500,headers:{'content-type':'text/plain'},body:te.encode(text)});else{errOut('\x1b[31m'+text+'\x1b[0m\n');post({type:'fatal',message:text,id:m.id});}}
+  }catch(e){const text=e?.stack||String(e);if(m.type==='http')post({type:'httpres',id:m.id,status:500,headers:{'content-type':'text/plain'},body:te.encode(text)});else{errOut(PRESENT.error(text));post({type:'fatal',message:text,id:m.id});}}
 };
 /* ---------- Node globals ----------
  * Node exposes process/global/Buffer/setImmediate to code that never imports
@@ -13952,8 +14209,8 @@ for (const [name, value] of Object.entries({
   try { if (typeof globalThis[name] === 'undefined') globalThis[name] = value; } catch { /* frozen global */ }
 }
 
-/* ---------- virtual shell ----------
- * POSIX-flavoured shell for the browser runtime. Supports quoting, parameter
+/* ---------- shell ----------
+ * POSIX-style shell for the browser runtime. Supports quoting, parameter
  * expansion, pipelines, per-stage redirections, globbing, and real exit codes. */
 const SHELL = { stdin: '', history: [], lastCode: 0, lastStorage: null, prevCwd: null };
 
@@ -14209,25 +14466,57 @@ const USAGE = {
   source: 'source <script>', which: 'which <command>', curl: 'curl [-I] [-s] [-f] [-i] [-X METHOD] [-H header] [-d data] [-o file] <url>',
   wget: 'wget [-q] [-O file] <url>', node: 'node <file> | node -e "code" | node -p "expression"',
   npm: 'npm install|ci|run <script>|ls|init', pnpm: 'pnpm install|add|run <script>|dlx|exec', yarn: 'yarn [install|add|remove|run <script>|dlx|exec]', bun: 'bun [install|add|remove|run <script|file>|x <pkg>]', bunx: 'bunx <tool> [arguments…]', npx: 'npx <tool> [arguments…]', esbuild: 'esbuild <entry> --bundle --outfile=<file>',
-  ps: 'ps', kill: 'kill [-SIGNAL] <pid>', ports: 'ports', open: 'open <port|url>', 'close-port': 'close-port <port>',
+  ps: 'ps', kill: 'kill [-SIGNAL] <pid>', ports: 'ports', open: 'open <port|url>', 'close-port': 'close-port <port>', reset: 'reset',
   history: 'history', test: 'test <expression>', time: 'time <command…>', offline: 'offline [status|clear]',
 };
-const SHELL_HELP = `Beownir shell · POSIX-style terminal for your workspace
-
-node <file> | node -e "code" | node -p "expression"      run JavaScript here
-npm / pnpm / yarn / bun install [pkg] | run <script>     package manager
-npx / bunx vite | serve --port 3000 | esbuild <entry>    dev server / bundler
-ls cd pwd cat head tail wc grep sort uniq sed find stat  files
-touch mkdir rm cp mv ln chmod du df storage tree         files, continued
-echo printf basename dirname realpath date sleep xargs   utilities
-env export unset source history time test clear          shell
-ps kill ports open close-port                            processes & ports
-curl wget                                                HTTP / registry fetch
-
-Redirect with > >> 1> 2> &> < and pipe with |; chain with ; && ||. Quote
-patterns to stop glob expansion. Run "<command> --help" for usage. Type help
-for this list. "storage gc" frees rebuildable caches and checkpoints.
-`;
+function shellHelpText() {
+  const P = PRESENT;
+  const groups = [
+    ['Run code', ['node <file> | node -e "code" | node -p "expression"', 'npm / pnpm / yarn / bun install [pkg] | run <script>', 'npx / bunx vite | serve --port 3000 | esbuild <entry>']],
+    ['Files', ['ls cd pwd cat head tail wc grep sort uniq sed find stat', 'touch mkdir rm cp mv ln chmod du df storage tree']],
+    ['Utilities', ['echo printf basename dirname realpath date sleep xargs', 'env export unset source history time test clear']],
+    ['Processes & ports', ['ps kill ports open close-port', 'curl wget']],
+  ];
+  const lines = [P.style('Beownir shell · POSIX-style terminal for your workspace', 'bold', 'cyan'), ''];
+  for (const [heading, items] of groups) {
+    lines.push(P.style(heading, 'bold'));
+    for (const item of items) lines.push(P.bullet(item));
+    lines.push('');
+  }
+  lines.push(P.style('Syntax', 'bold'));
+  lines.push(P.bullet('Redirect with > >> 1> 2> &> <, pipe with |, and chain with ; && ||'));
+  lines.push(P.bullet('Quote patterns to stop glob expansion, and run "<command> --help" for usage'));
+  lines.push(P.bullet('Type help for this list; "storage gc" frees rebuildable caches and checkpoints'));
+  return lines.join('');
+}
+function shellFullHelpText() {
+  const P = PRESENT;
+  const lines = [
+    P.style('Beownir 3.0 · Browser Node.js & Vite workspace runtime', 'bold', 'cyan'),
+    '',
+    P.style('Run code', 'bold'),
+    P.bullet('node <file> | node -e "code" | node -p "expression"'),
+    P.bullet('npm / pnpm / yarn / bun install [pkg] | ci | run <script> | npm help'),
+    P.bullet('npx vite [dev|build] — Vite dev server with HMR & WASM Rollup/esbuild builds'),
+    P.bullet('npx / bunx esbuild <entry> --bundle --outfile=dist/app.js'),
+    P.bullet('npx serve [dir] [--port N] — preview HTML / bundled JS, JSX, TS & Vue modules'),
+    P.style('Files & utilities', 'bold'),
+    P.bullet('ls cat head tail grep sort sed find du df storage tree cp mv rm chmod'),
+    P.bullet('echo printf date sleep xargs env export history test curl wget clear'),
+    P.style('Processes & ports', 'bold'),
+    P.bullet('ps | kill [-SIGKILL] <pid> | ports | open <port> | close-port <port>'),
+    '',
+    P.style('Syntax & runtime notes', 'bold'),
+    P.bullet('Pipes (|), per-stage redirection (> >> 1> 2> &> <), globbing and ; / && / || chains work'),
+    P.bullet('Run help for commands, and storage df / storage gc for browser storage'),
+    P.bullet('Ctrl+C / Stop cleanly terminates the entire worker tree without losing saved files'),
+    P.bullet('child_process.spawn/exec/execFile/fork run in separate Web Workers (8 processes max), with SharedArrayBuffer + Atomics sync when cross-origin isolated'),
+    P.bullet('npm/pnpm/yarn/bun resolve dependencies in parallel with hoisted node_modules, indexed caching, and compressed dependency checkpoints across reloads'),
+    P.bullet('Vite dev serves module graphs with live WebSocket HMR over service-worker preview; the serve command provides instant live reload preserving scroll and inputs'),
+    P.bullet('Virtual loopback TCP/UDP/TLS/HTTP/HTTP2/WebSockets (net, dgram, tls, https, http2, WASI sockets) run completely inside the browser workspace'),
+  ];
+  return lines.join('');
+}
 
 function humanSize(bytes) {
   const value = Number(bytes) || 0;
@@ -14324,7 +14613,7 @@ async function executeChunk(rawLine) {
           const inPath = resolve(expandPath(redirect.stdin));
           stageStdin = inPath === '/dev/null' ? '' : requireFile(redirect.stdin).text;
         } catch (error) {
-          errOut('\x1b[31m' + (error?.message || String(error)) + '\x1b[0m\n');
+          errOut(PRESENT.error((error?.message || String(error))));
           return 1;
         }
       }
@@ -14332,7 +14621,7 @@ async function executeChunk(rawLine) {
       if (!line) {
         if (redirect.stdout) {
           try { writeRedirect(redirect.stdout, stageStdin); }
-          catch (error) { errOut('\x1b[31m' + (error?.message || String(error)) + '\x1b[0m\n'); return 1; }
+          catch (error) { errOut(PRESENT.error((error?.message || String(error)))); return 1; }
         }
         prevOutput = '';
         code = 0;
@@ -14352,19 +14641,19 @@ async function executeChunk(rawLine) {
       if (stdoutToStderr) { stageErr += stageOut; stageOut = ''; }
       if (redirect.stdout && redirect.stderr && redirect.stdout === redirect.stderr) {
         try { writeRedirect(redirect.stdout, stageOut + stageErr); }
-        catch (error) { errOut('\x1b[31m' + (error?.message || String(error)) + '\x1b[0m\n'); return 1; }
+        catch (error) { errOut(PRESENT.error((error?.message || String(error)))); return 1; }
         prevOutput = '';
         continue;
       }
       if (stageErr) {
         if (redirect.stderr) {
           try { writeRedirect(redirect.stderr, stageErr); }
-          catch (error) { errOut('\x1b[31m' + (error?.message || String(error)) + '\x1b[0m\n'); return 1; }
+          catch (error) { errOut(PRESENT.error((error?.message || String(error)))); return 1; }
         } else errOut(stageErr);
       }
       if (redirect.stdout) {
         try { writeRedirect(redirect.stdout, stageOut); }
-        catch (error) { errOut('\x1b[31m' + (error?.message || String(error)) + '\x1b[0m\n'); return 1; }
+        catch (error) { errOut(PRESENT.error((error?.message || String(error)))); return 1; }
         prevOutput = '';
       } else if (hasNextStage) {
         prevOutput = stageOut;
@@ -14408,7 +14697,7 @@ async function executeStage(line, stderrRedirect) {
   } catch (error) {
     if (error && error.__shellExit !== undefined) throw error;
     if (error && error.__exit !== undefined) return Number(error.__exit) || 0;
-    const message = '\x1b[31m' + (error?.message || String(error)) + '\x1b[0m\n';
+    const message = PRESENT.error(error?.message || String(error));
     if (shellCapture?.captureStderr) { shellCapture.stderr.push(message); return 1; }
     if (stderrRedirect) {
       try { writeRedirect(stderrRedirect, message); } catch { errOut(message); }
@@ -14509,7 +14798,7 @@ async function executeCommand(input) {
   }
 
   switch (command) {
-    case 'help': out(SHELL_HELP); if (args.length) out('\n' + HELP); return 0;
+    case 'help': out(shellHelpText()); if (args.length) out('\n' + shellFullHelpText()); return 0;
     case 'pwd': out(CWD + '\n'); return 0;
     case 'cd': {
       const raw = args[0];
@@ -14549,7 +14838,7 @@ async function executeCommand(input) {
         } else if (flags.has('one')) {
           for (const name of names) output += name + (FS[childPath(dirPath, name)]?.d ? '/' : '') + '\n';
         } else {
-          output += names.map(name => (FS[childPath(dirPath, name)]?.d ? '\x1b[34m' + name + '/\x1b[0m' : name)).join('  ') + '\n';
+          output += names.map(name => (FS[childPath(dirPath, name)]?.d ? PRESENT.paint(name + '/', 'blue') : name)).join('  ') + '\n';
         }
         if (flags.has('recursive')) {
           for (const name of names) {
@@ -15300,6 +15589,25 @@ async function executeCommand(input) {
       server.close();
       return 0;
     }
+    case 'reset': {
+      // Fully reset this shell's runtime state so the next command starts
+      // clean. Long-running servers (vite dev, next dev, ...) leave timers,
+      // virtual HTTP servers, and — critically — cached modules holding a live
+      // wasm SWC binding after their command times out. A later command (e.g.
+      // `next build`) that re-requires `next` then reuses the stale wasm
+      // externref table left by the interrupted dev compilation and fails
+      // ("Reflect.get called on non-object"). Clearing the whole module cache
+      // forces the next command to reload `next` and its swc binding fresh.
+      let servers = 0, timers = 0, modules = 0;
+      for (const server of SERVERS.values()) { try { server.close(); servers++; } catch {} }
+      for (const handle of [...kernelTimers.values()]) { try { self.clearTimeout(handle); timers++; } catch {} }
+      const modCache = activeModuleCache();
+      modules = Object.keys(modCache).length;
+      for (const key of Object.keys(modCache)) { try { delete modCache[key]; } catch {} }
+      kernelMaybeIdle();
+      out(`reset: closed ${servers} virtual server(s), cleared ${timers} timer(s), dropped ${modules} cached module(s).\n`);
+      return 0;
+    }
     case 'open': {
       const raw = String(args[0] || '');
       const portMatch = /:(\d{1,5})(?:\/|$)/.exec(raw);
@@ -15423,7 +15731,7 @@ async function storageReport(args, sub) {
     out('Origin      ' + humanSize(before.usage).padStart(10) + '   of ' + humanSize(before.quota) + ' used (' + percent + '%), ' + humanSize(Math.max(0, before.quota - before.usage)) + ' free\n');
     out('Policy      ' + (before.persisted ? 'persistent · storage will not be evicted silently' : 'best effort · run "storage persist" to request persistence') + '\n');
   } else out('Origin      storage usage is not exposed by this browser\n');
-  if (before.supported && before.quota && before.usage / before.quota > 0.9) out('\x1b[33mLow space: run "storage gc" (or Help → Storage → Free space) before installing or building.\x1b[0m\n');
+  if (before.supported && before.quota && before.usage / before.quota > 0.9) out(PRESENT.warn('Low space: run "storage gc" (or Help → Storage → Free space) before installing or building.'));
   return 0;
 }
 /** Entry point used by the host for every terminal command. */
@@ -15433,7 +15741,7 @@ async function runCommand(line, id) {
   try { code = await executeLine(String(line).slice(0, 16384)); }
   catch (error) {
     if (error && error.__exit !== undefined) code = Number(error.__exit) || 0;
-    else { code = 1; errOut('\x1b[31m' + (error?.message || String(error)) + '\x1b[0m\n'); }
+    else { code = 1; errOut(PRESENT.error((error?.message || String(error)))); }
   } finally {
     profilerEnd(__prof, { code });
     if (PROFILER.enabled && PROFILER.spans.length) post({ type: 'profiler-spans', spans: profilerTakeSpans() });
@@ -15509,7 +15817,7 @@ async function settleEntryWork() {
 }
 async function runNode(args) {
   if (args[0] === '-v' || args[0] === '--version') { out('v' + String(processObj.versions.node) + '\n'); return 0; }
-  if (args[0] === '--beownir') { out('Beownir 3.0 · Node-compatible worker runtime in a browser (not native Node.js) · reports v' + String(processObj.versions.node) + '\n'); return 0; }
+  if (args[0] === '--beownir') { out('Beownir 3.0 · Node-compatible browser runtime (not native Node.js) · reports v' + String(processObj.versions.node) + '\n'); return 0; }
   const __profNode = profilerBegin('node.run', 'commands', { target: String(args[0] || '') });
   try {
   if (['-e', '--eval', '-p'].includes(args[0])) {
@@ -15597,7 +15905,7 @@ async function runNode(args) {
   // terminal and is invisible to pipes, redirections and captured stdout, so
   // `node app.js > out.txt` and `node app.js | grep x` stay byte-identical to
   // what Node would produce.
-  emitOutput('notice', '\x1b[90mEvaluated ' + basename(file) + ' · ' + (performance.now() - start).toFixed(0) + ' ms. Timers and virtual servers may remain active.\x1b[0m\n');
+  emitOutput('notice', PRESENT.hint('Evaluated ' + basename(file) + ' · ' + (performance.now() - start).toFixed(0) + ' ms. Timers and virtual servers may remain active.'));
   const exitCode = processObj.exitCode;
   processObj.exitCode = undefined;
   return exitCode === undefined ? 0 : exitCode;
@@ -15618,21 +15926,185 @@ function reportUncaught(error, file) {
       errOut(file + ':' + frame[1] + '\n' + source + '\n' + ' '.repeat(column) + '^\n\n');
     }
   }
-  errOut('\x1b[31m' + lines.join('\n') + '\x1b[0m\n\nNode.js v' + String(processObj.versions.node) + '\n');
+  errOut(PRESENT.error(lines.join('\n')) + '\nNode.js v' + String(processObj.versions.node) + '\n');
+}
+/* Reads /project/package.json with a production-grade error: every npm command
+ * that needs the manifest must fail with an actionable message instead of a raw
+ * ENOENT stack from readFileSync. */
+function readProjectPackage() {
+  const path = '/project/package.json';
+  if (!FS[path]) throw new Error('No package.json in /project. Run "npm init" to create one first.');
+  let parsed;
+  try { parsed = JSON.parse(readFileSync(path, 'utf8')); }
+  catch (error) { throw new Error('package.json is not valid JSON: ' + (error && error.message || error)); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('package.json must contain a JSON object.');
+  return parsed;
+}
+/* ---------- help texts ----------
+ * Every package manager and the shell print structured, punctuated help:
+ * a titled banner, a comma-separated usage block, per-command descriptions
+ * and concrete examples. Colours come from the present kit, so the same text
+ * renders correctly in the terminal and, stripped, in any web page. */
+function helpBlock(title, sections) {
+  const P = PRESENT;
+  const lines = [];
+  lines.push(P.style(title, 'bold', 'cyan') + '\n');
+  for (const section of sections) {
+    lines.push(P.style(section.heading, 'bold') + '\n');
+    for (const item of section.items) {
+      if (item.example) lines.push(P.hint('  ' + item.example));
+      else lines.push(P.bullet(item.text));
+    }
+    lines.push('');
+  }
+  return lines.join('');
+}
+function npmHelpText() {
+  return helpBlock('npm — npm-compatible package manager & script runner', [
+    {
+      heading: 'Usage',
+      items: [
+        { text: 'npm install [name@range] [-D] [--save-exact] [--no-wasm-fallback], or npm i / npm add, to install packages' },
+        { text: 'npm ci [--omit=dev], to restore an integrity-checked v2/v3 lockfile' },
+        { text: 'npm run <script> [args…], to run a package.json script with node_modules/.bin on PATH' },
+        { text: 'npm start | dev | build | test, shorthands for the matching script' },
+        { text: 'npm uninstall <name>, npm ls, npm view <name>, npm init, and npm exec <cmd…>' },
+      ],
+    },
+    {
+      heading: 'npx',
+      items: [
+        { text: 'npx esbuild <entry> --bundle --outfile=dist/app.js, to bundle with the embedded esbuild' },
+        { text: 'npx vite [dev|build], the Vite dev server with HMR and WASM Rollup/esbuild builds' },
+        { text: 'npx serve [dir] [--port N], a live-reloading static and ES/JSX/TS module server' },
+        { text: 'npx <bin> [args], to run any installed node_modules/.bin CLI directly' },
+      ],
+    },
+    {
+      heading: 'Examples',
+      items: [
+        { example: 'npm install express lodash --save-exact' },
+        { example: 'npm run build -- --minify' },
+        { example: 'npm view react description' },
+        { example: 'npx esbuild src/app.js --bundle --outfile=dist/app.js' },
+      ],
+    },
+    {
+      heading: 'Notes',
+      items: [
+        { text: 'Supports npm:, workspace:, file:, and link: protocols, plus package overrides and resolutions' },
+        { text: 'Concurrent dependency resolution, hoisted node_modules, and JS/WASM native fallbacks' },
+        { text: 'Run "npm help" again, or "npm <command> --help", for this list' },
+      ],
+    },
+  ]);
+}
+function npmVersionText() { return NPM_COMPAT_VERSION + '\n'; }
+function npmIdentityText() {
+  return PRESENT.style('Beownir registry client 2.0', 'cyan') + ' · npm-' + NPM_COMPAT_VERSION + PRESENT.style(' compatible CLI surface (not the npm executable)', 'dim') + '\n';
+}
+function pnpmHelpText() {
+  return helpBlock('pnpm — pnpm-compatible package manager', [
+    {
+      heading: 'Usage',
+      items: [
+        { text: 'pnpm install [--ignore-scripts], or pnpm, to install from package.json' },
+        { text: 'pnpm add [name@range] [-D] [--save-exact], to add dependencies' },
+        { text: 'pnpm run <script> | pnpm <script>, to run a package.json script' },
+        { text: 'pnpm exec <cmd…> | pnpm dlx <tool…>, to run installed or one-off CLIs' },
+        { text: 'pnpm remove <name>, pnpm ls, pnpm view <name>, and pnpm init' },
+      ],
+    },
+    { heading: 'Examples', items: [ { example: 'pnpm add react react-dom' }, { example: 'pnpm run build' } ] },
+  ]);
+}
+function yarnHelpText() {
+  return helpBlock('yarn — yarn-compatible package manager', [
+    {
+      heading: 'Usage',
+      items: [
+        { text: 'yarn [install|add|remove|run <script>|exec|dlx|list|info|init]' },
+        { text: 'yarn, to install dependencies from package.json' },
+        { text: 'yarn add <pkg…> [-D] [-E], to add dependencies (--dev / --exact supported)' },
+        { text: 'yarn remove <pkg…>, to remove dependencies' },
+        { text: 'yarn run <script> | yarn <script>, to run a package.json script' },
+        { text: 'yarn exec <cmd…> | dlx <tool…>, to run installed or one-off CLIs' },
+        { text: 'yarn list, yarn info <name>, and yarn init [-y]' },
+      ],
+    },
+    { heading: 'Examples', items: [ { example: 'yarn add express --dev' }, { example: 'yarn run build' } ] },
+  ]);
+}
+function bunHelpText() {
+  return helpBlock('bun — bun-compatible runtime & package manager', [
+    {
+      heading: 'Usage',
+      items: [
+        { text: 'bun [install|add|remove|run <script|file>|x <pkg>|pm|init]' },
+        { text: 'bun install | bun i, to install dependencies from package.json' },
+        { text: 'bun add <pkg…> [-d] [-E], to add dependencies (-d/--dev, -E/--exact)' },
+        { text: 'bun remove <pkg…>, to remove dependencies' },
+        { text: 'bun run <script|file>, to run a package.json script or a JS/TS/ESM file' },
+        { text: 'bun <file.ts|file.js>, to execute a JS/TS/ESM file directly' },
+        { text: 'bun x <tool…> | bunx <tool>, to run an installed package binary' },
+        { text: 'bun pm ls | init, to list packages or initialize package.json' },
+      ],
+    },
+    { heading: 'Examples', items: [ { example: 'bun add react --dev' }, { example: 'bun run build' }, { example: 'bun server.ts' } ] },
+  ]);
+}
+
+/** Structured dependency listing shared by `npm ls` and the public API. */
+function collectDependencyList() {
+  const declared = readProjectPackage();
+  const manifest = { ...(declared.dependencies || {}), ...(declared.devDependencies || {}) };
+  const nm = '/project/node_modules';
+  const rows = [];
+  if (FS[nm]) {
+    for (const name of Object.keys(manifest)) {
+      const rec = packageRecord(nm + '/' + name);
+      rows.push({ name, version: rec && rec.version ? rec.version : 'missing', extraneous: false });
+    }
+    /* Top-level trees that no manifest declares are reported as extraneous
+     * rather than silently ignored, the same way npm ls surfaces them. */
+    for (const entry of readdirSync(nm)) {
+      if (entry.startsWith('.')) continue;
+      if (Object.prototype.hasOwnProperty.call(manifest, entry)) continue;
+      const names = entry.startsWith('@') && FS[nm + '/' + entry]?.d ? readdirSync(nm + '/' + entry).map(inner => entry + '/' + inner) : [entry];
+      for (const name of names) if (!Object.prototype.hasOwnProperty.call(manifest, name)) rows.push({ name, version: 'extraneous', extraneous: true });
+    }
+  }
+  return { declared: manifest, rows };
 }
 async function runNpm(args) {
   const sub = args[0];
-  if (!sub || ['help', '--help', '-h'].includes(sub)) { out(NPM_HELP); return 0; }
-  if (['-v', '--version'].includes(sub)) { out(NPM_COMPAT_VERSION + '\n'); return 0; }
-  if (sub === '--beownir') { out('Beownir registry client 2.0 · npm-' + NPM_COMPAT_VERSION + ' compatible CLI surface (not the npm executable)\n'); return 0; }
-  if (['install', 'i', 'add', 'update'].includes(sub)) { await npmInstall(sub === 'update' ? [] : args.slice(1)); return 0; }
+  if (!sub || ['help', '--help', '-h'].includes(sub)) { out(npmHelpText()); return 0; }
+  if (['-v', '--version'].includes(sub)) { out(npmVersionText()); return 0; }
+  if (sub === '--beownir') { out(npmIdentityText()); return 0; }
+  if (['install', 'i', 'add', 'update'].includes(sub)) { await npmInstall(args.slice(1)); return 0; }
   if (sub === 'ci') { await npmCi(args.slice(1)); return 0; }
-  if (['ls', 'list'].includes(sub)) { const path = '/project/node_modules'; out(FS[path] ? readdirSync(path).join('\n') + '\n' : '(no installed dependencies)\n'); return 0; }
+  if (['ls', 'list'].includes(sub)) {
+    const list = collectDependencyList();
+    if (!FS['/project/node_modules']) {
+      out((Object.keys(list.declared).length ? 'Dependencies declared but not installed — run "npm install".' : '(no installed dependencies)') + '\n');
+      return 0;
+    }
+    const lines = list.rows.map(row => row.extraneous ? '  ' + row.name + ' (extraneous)' : '  ' + row.name + '@' + row.version);
+    out((lines.length ? lines.join('\n') + '\n' : '(no installed dependencies)\n'));
+    return 0;
+  }
   if (sub === 'init') { if (FS['/project/package.json']) throw new Error('package.json already exists.'); writeFileSync('/project/package.json', JSON.stringify({ name: 'beownir-app', version: '1.0.0', scripts: { start: 'node index.js' }, dependencies: {} }, null, 2)); return 0; }
-  if (['view', 'info'].includes(sub)) { if (!args[1]) throw new Error('Usage: npm ' + sub + ' <package>'); const meta = await fetchMeta(args[1]); out(fmt({ name: meta.name, latest: meta['dist-tags']?.latest, description: meta.description }) + '\n'); return 0; }
+  if (['view', 'info'].includes(sub)) {
+    if (!args[1]) throw new Error('Usage: npm ' + sub + ' <package>');
+    let meta;
+    try { meta = await fetchMeta(args[1]); }
+    catch (error) { if (/HTTP 4\d\d/.test(String(error && error.message || ''))) throw new Error('npm ' + sub + ' ' + args[1] + ': no such package on the registry (' + String(error.message).split('\n')[0] + ')'); throw error; }
+    out(fmt({ name: meta.name, latest: meta['dist-tags']?.latest, description: meta.description }) + '\n');
+    return 0;
+  }
   if (['uninstall', 'remove', 'rm'].includes(sub)) {
     await installTransaction(async()=>{
-      const pkg=JSON.parse(readFileSync('/project/package.json','utf8'));
+      const pkg=readProjectPackage();
       const names = args.slice(1).filter(x => x && !String(x).startsWith('-'));
       if (!names.length) throw new Error('Usage: npm ' + sub + ' <package>');
       for(const name of names){if(!validPackageName(name))throw new Error('Invalid package name.');for(const field of ['dependencies','devDependencies','optionalDependencies'])if(pkg[field])delete pkg[field][name];}
@@ -15640,19 +16112,46 @@ async function runNpm(args) {
       await npmInstall([]);
     });return 0;
   }
-  if (['exec', 'x'].includes(sub)) return runCommandInline(args.slice(1).filter(x => x !== '--').map(shellQuote).join(' '));
+  if (['exec', 'x'].includes(sub)) {
+    /* Only the first "--" separates npm flags from the command; later "--"
+     * tokens are arguments of the command itself and must survive quoting. */
+    const rest = args.slice(1);
+    const sep = rest.indexOf('--');
+    return runCommandInline((sep >= 0 ? rest.slice(sep + 1) : rest).map(shellQuote).join(' '));
+  }
   if (['run', 'run-script', 'start', 'dev', 'build', 'test'].includes(sub)) {
     const isExplicit = sub === 'run' || sub === 'run-script';
-    const pkg = JSON.parse(readFileSync('/project/package.json', 'utf8')), script = isExplicit ? args[1] : sub;
+    const pkg = readProjectPackage(), script = isExplicit ? args[1] : sub;
     if (!script) { out('Scripts:\n' + Object.entries(pkg.scripts || {}).map(([n, s]) => '  ' + n + ' → ' + s).join('\n') + '\n'); return 0; }
     if (typeof pkg.scripts?.[script] !== 'string') throw new Error('No package script named ' + script);
     const rawExtra = args.slice(isExplicit ? 2 : 1);
-    const sep = rawExtra.indexOf('--');
-    const extraArgs = (sep >= 0 ? rawExtra.slice(sep + 1) : rawExtra).map(shellQuote).join(' ');
+    /* `npm start dev` is the common shorthand for "start in dev mode". npm
+     * would append the bare "dev" word to the start command, which preview
+     * launchers (vite preview, serve) reject as an unexpected root argument.
+     * When the project defines a dev script, route that exact bare word to
+     * it; every other argument is still forwarded to the script unchanged. */
+    let effectiveScript = script;
+    let effectiveExtra = rawExtra;
+    if (sub === 'start' && !isExplicit && rawExtra[0] === 'dev') {
+      if (typeof pkg.scripts?.dev === 'string') {
+        effectiveScript = 'dev';
+        effectiveExtra = rawExtra.slice(1);
+      } else {
+        /* No dev script: `npm start dev` is the common shorthand for "start
+         * the app". npm would append the bare "dev" word to the start command,
+         * which preview launchers (serve, vite preview) reject as an unexpected
+         * root argument. Run the start script and say the word was ignored. */
+        out('npm start: no "dev" script defined; starting the "start" script (argument "dev" ignored).\n');
+        effectiveExtra = rawExtra.slice(1);
+      }
+    }
+    /* A leading "--" is the npm separator; every other token — including a
+     * "--" that appears later — is an argument of the script itself. */
+    const extraArgs = (effectiveExtra[0] === '--' ? effectiveExtra.slice(1) : effectiveExtra).map(shellQuote).join(' ');
     if (Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some(n => !packageRecord('/project/node_modules/' + n))) { out('Installing missing declared dependencies…\n'); await npmInstall([]); }
-    for (const name of ['pre' + script, script, 'post' + script]) if (pkg.scripts?.[name]) {
-      const cmd = name === script && extraArgs ? pkg.scripts[name] + ' ' + extraArgs : pkg.scripts[name];
-      out('\x1b[90m> ' + cmd + '\x1b[0m\n');
+    for (const name of ['pre' + effectiveScript, effectiveScript, 'post' + effectiveScript]) if (pkg.scripts?.[name]) {
+      const cmd = name === effectiveScript && extraArgs ? pkg.scripts[name] + ' ' + extraArgs : pkg.scripts[name];
+      out(PRESENT.cmd(cmd) + '\n');
       const code = await runCommandInline(cmd);
       if (code) return code;
     }
@@ -15660,18 +16159,11 @@ async function runNpm(args) {
   }
   throw new Error('Unsupported npm command: ' + sub + '. Run "npm help" for supported commands.');
 }
-const PNPM_HELP = `pnpm-compatible package manager
-  pnpm install [--ignore-scripts]
-  pnpm add [name@range] [-D] [--save-exact]
-  pnpm run <script> | pnpm <script>
-  pnpm exec <cmd…> | pnpm dlx <tool…>
-  pnpm remove <name> | ls | view <name> | init
-`;
 async function runPnpm(args) {
   const sub = args[0];
-  if (!sub || ['help', '--help', '-h'].includes(sub)) { out(PNPM_HELP); return 0; }
+  if (!sub || ['help', '--help', '-h'].includes(sub)) { out(pnpmHelpText()); return 0; }
   if (['-v', '--version'].includes(sub)) { out('9.0.0\n'); return 0; }
-  if (sub === '--beownir') { out('Beownir registry client 3.0 · pnpm-compatible CLI surface (not the pnpm executable)\n'); return 0; }
+  if (sub === '--beownir') { out(PRESENT.style('Beownir registry client 3.0', 'cyan') + ' · pnpm-compatible CLI surface' + PRESENT.style(' (not the pnpm executable)', 'dim') + '\n'); return 0; }
   if (sub === 'dlx') return runNpx(args.slice(1));
   if (['exec', 'x'].includes(sub)) return runNpm(['exec', ...args.slice(1)]);
   const mapped = sub === 'up' ? 'update' : sub;
@@ -15679,21 +16171,13 @@ async function runPnpm(args) {
     return runNpm([mapped, ...args.slice(1)]);
   }
   if (!String(sub).startsWith('-')) {
-    try {
-      const pkg = FS['/project/package.json'] ? JSON.parse(readFileSync('/project/package.json', 'utf8')) : null;
-      if (typeof pkg?.scripts?.[sub] === 'string') return runNpm(['run', sub, ...args.slice(1)]);
-    } catch {}
+    /* A missing or corrupt package.json must surface its actionable error
+     * instead of being swallowed and reported as an unsupported command. */
+    const pkg = readProjectPackage();
+    if (typeof pkg.scripts?.[sub] === 'string') return runNpm(['run', sub, ...args.slice(1)]);
   }
   throw new Error('Unsupported pnpm command: ' + sub + '. Run "pnpm help" for supported commands.');
 }
-const YARN_HELP = `yarn-compatible package manager · yarn [install|add|remove|run <script>|dlx|exec]
-  yarn                        install dependencies from package.json
-  yarn add <pkg…> [-D] [-E]   add dependencies (--dev / --exact supported)
-  yarn remove <pkg…>          remove dependencies
-  yarn run <script> | yarn <script>
-  yarn exec <cmd…> | dlx <tool…>
-  yarn list | info <name> | init [-y]
-`;
 async function runYarn(args) {
   const clean = [];
   for (let i = 0; i < args.length; i++) {
@@ -15703,9 +16187,9 @@ async function runYarn(args) {
   }
   const sub = clean[0];
   if (!sub) { await npmInstall([]); return 0; }
-  if (['help', '--help', '-h'].includes(sub)) { out(YARN_HELP); return 0; }
+  if (['help', '--help', '-h'].includes(sub)) { out(yarnHelpText()); return 0; }
   if (['-v', '--version'].includes(sub)) { out('1.22.22\n'); return 0; }
-  if (sub === '--beownir') { out('Beownir registry client 3.0 · yarn-compatible CLI surface (not the yarn executable)\n'); return 0; }
+  if (sub === '--beownir') { out(PRESENT.style('Beownir registry client 3.0', 'cyan') + ' · yarn-compatible CLI surface' + PRESENT.style(' (not the yarn executable)', 'dim') + '\n'); return 0; }
   if (sub === 'dlx') return runNpx(clean.slice(1));
   if (sub === 'exec') return runNpm(['exec', ...clean.slice(1)]);
   if (sub === 'create') {
@@ -15721,27 +16205,16 @@ async function runYarn(args) {
   if (['info', 'view'].includes(sub)) return runNpm(['view', ...clean.slice(1)]);
   if (['run', 'start', 'dev', 'build', 'test'].includes(sub)) return runNpm([sub, ...clean.slice(1)]);
   if (!String(sub).startsWith('-')) {
-    try {
-      const pkg = FS['/project/package.json'] ? JSON.parse(readFileSync('/project/package.json', 'utf8')) : null;
-      if (typeof pkg?.scripts?.[sub] === 'string') return runNpm(['run', sub, ...clean.slice(1)]);
-    } catch {}
+    const pkg = readProjectPackage();
+    if (typeof pkg.scripts?.[sub] === 'string') return runNpm(['run', sub, ...clean.slice(1)]);
   }
   throw new Error('Unsupported yarn command: ' + sub + '. Run "yarn help" for supported commands.');
 }
-const BUN_HELP = `bun-compatible runtime & package manager · bun [install|add|remove|run <script|file>|x <pkg>]
-  bun install | i             install dependencies from package.json
-  bun add <pkg…> [-d] [-E]    add dependencies (-d/--dev, -E/--exact)
-  bun remove <pkg…>           remove dependencies
-  bun run <script|file>       run a package.json script or JS/TS/ESM file
-  bun <file.ts|file.js>       execute a JS/TS/ESM file
-  bun x <tool…> | bunx <tool> run an installed package binary
-  bun pm ls | init            list packages or initialize package.json
-`;
 async function runBun(args) {
   const sub = args[0];
-  if (!sub || ['help', '--help', '-h'].includes(sub)) { out(BUN_HELP); return 0; }
+  if (!sub || ['help', '--help', '-h'].includes(sub)) { out(bunHelpText()); return 0; }
   if (['-v', '--version'].includes(sub)) { out('1.2.0\n'); return 0; }
-  if (sub === '--beownir') { out('Beownir virtual CLI 3.0 · bun-compatible CLI surface (not the native bun executable)\n'); return 0; }
+  if (sub === '--beownir') { out(PRESENT.style('Beownir virtual CLI 3.0', 'cyan') + ' · bun-compatible CLI surface' + PRESENT.style(' (not the native bun executable)', 'dim') + '\n'); return 0; }
   if (['-e', '--eval', '-p'].includes(sub)) return runNode(args);
   if (sub === 'x') return runNpx(args.slice(1));
   if (sub === 'create') {
@@ -15769,8 +16242,8 @@ async function runBun(args) {
     return runNpm(['run', target, ...args.slice(2)]);
   }
   if (sub === 'test' || sub === 't') {
-    const pkg = FS['/project/package.json'] ? JSON.parse(readFileSync('/project/package.json', 'utf8')) : null;
-    if (typeof pkg?.scripts?.test === 'string') return runNpm(['run', 'test', ...args.slice(1)]);
+    const pkg = FS['/project/package.json'] ? readProjectPackage() : null;
+    if (pkg && typeof pkg.scripts?.test === 'string') return runNpm(['run', 'test', ...args.slice(1)]);
     const fileArgs = args.slice(1).filter(a => !String(a).startsWith('-'));
     if (fileArgs.length) {
       for (const fileArg of fileArgs) {
@@ -15785,20 +16258,19 @@ async function runBun(args) {
   if (!String(sub).startsWith('-')) {
     const looksLikeFile = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/.test(sub) || sub.startsWith('/') || sub.startsWith('./') || sub.startsWith('../');
     if (looksLikeFile || tryFiles(resolve(sub))) return runNode(args);
-    try {
-      const pkg = FS['/project/package.json'] ? JSON.parse(readFileSync('/project/package.json', 'utf8')) : null;
-      if (typeof pkg?.scripts?.[sub] === 'string') return runNpm(['run', sub, ...args.slice(1)]);
-    } catch {}
+    const pkg = readProjectPackage();
+    if (typeof pkg.scripts?.[sub] === 'string') return runNpm(['run', sub, ...args.slice(1)]);
   }
   throw new Error('Unsupported bun command: ' + sub + '. Run "bun help" for supported commands.');
 }
 async function runViteCLI(args) {
   const vite = makeRequire(CWD + '/package.json')('vite');
   if (args.includes('--version') || args.includes('-v')) { out('vite/' + vite.version + '\n'); return 0; }
-  if (args.includes('--help') || args.includes('-h')) { out('vite [dev|serve] [root] [--port N] [--host [HOST]] | vite build [root] [--outDir DIR] [--base PATH] [--mode MODE] [--minify] [--sourcemap]\n'); return 0; }
+  if (args.includes('--help') || args.includes('-h')) { out('vite [dev|serve|preview] [root] [--port N] [--host [HOST]] | vite build [root] [--outDir DIR] [--base PATH] [--mode MODE] [--minify] [--sourcemap]\n'); return 0; }
   let action = 'serve', startIndex = 0;
   if (args[0] === 'build') { action = 'build'; startIndex = 1; }
   else if (args[0] === 'dev' || args[0] === 'serve') { action = 'serve'; startIndex = 1; }
+  else if (args[0] === 'preview') { action = 'preview'; startIndex = 1; }
   let root = CWD, configFile, base, mode, port = 5173, host = '127.0.0.1', strictPort = false;
   const build = {};
   const valueOptions = new Map([['--config', 'config'], ['-c', 'config'], ['--base', 'base'], ['--mode', 'mode'], ['-m', 'mode'], ['--port', 'port'], ['-p', 'port'], ['--host', 'host'], ['--outDir', 'outDir']]);
@@ -15837,10 +16309,27 @@ async function runViteCLI(args) {
     if (root !== CWD) throw new Error('Vite accepts one project root argument.');
     root = resolve(arg);
   }
+  /* The runtime's network is virtual loopback only: a non-loopback --host can
+   * never be reached, so bind 127.0.0.1 and say so instead of advertising a
+   * wildcard bind that the virtual stack would silently ignore. */
+  if (host === '0.0.0.0') host = '127.0.0.1';
+  else if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+    errOut('vite: host "' + host + '" is outside the virtual loopback; serving on 127.0.0.1 instead.\n');
+    host = '127.0.0.1';
+  }
   if (action === 'build') {
     const result = await vite.build({ root, configFile, base, mode, logLevel: 'silent', build });
     const output = Array.isArray(result) ? result.flatMap(item => item.output || []) : result?.output || [];
     out('vite ' + vite.version + ' built ' + output.length + ' output bundle item(s) from ' + root + '\n');
+    return 0;
+  }
+  if (action === 'preview') {
+    /* vite preview serves the production build output. The runtime has a
+     * single project root, so the output directory resolves against it and
+     * must already exist — real Vite refuses to preview a missing build too. */
+    const outDirPath = build.outDir ? resolve(build.outDir) : resolve(CWD, 'dist');
+    if (!FS[outDirPath]?.d) throw new Error('vite preview: no build output at ' + outDirPath + '. Run \"npm run build\" (or \"vite build\") first.');
+    devServer('vite-preview', [outDirPath, '--port', String(port)]);
     return 0;
   }
   const server = await vite.createServer({ root, configFile, base, mode, logLevel: 'info', server: { host, port, strictPort } });
@@ -15861,7 +16350,7 @@ async function runNpx(args) {
   if (['serve', 'http-server', 'vite'].includes(tool)) {
     if (rest.includes('--help') || rest.includes('-h')) {
       out(tool === 'vite'
-        ? 'Usage: vite [dir] [--port N] (built-in preview; run "npm install vite" for full Vite dev/HMR/build CLI)\n'
+        ? 'Usage: vite [dir] [--port N] (Vite dev server; run "npm install vite" for HMR and build support)\n'
         : 'Usage: ' + tool + ' [dir] [--port N|-p N]\n');
       return 0;
     }
@@ -15894,19 +16383,6 @@ async function runNpx(args) {
   if (!path.startsWith('/project/node_modules/' + tool + '/')) throw new Error('Invalid package CLI path.');
   return runNode([path, ...rest]);
 }
-const NPM_HELP = `npm-compatible package manager & script runner
-  npm install [name@range] [-D] [--save-exact] [--no-wasm-fallback]
-  npm ci [--omit=dev]         restore an integrity-checked v2/v3 lockfile
-  npm run <script>           run a package.json script (auto-resolves node_modules/.bin)
-  npm start | dev | build | test
-  npm uninstall <name> | ls | view <name> | init
-  npx esbuild <entry> --bundle --outfile=dist/app.js
-  npx vite [dev|build]       Vite dev server with HMR + WASM Rollup/esbuild builds
-  npx serve [dir] [--port N] live-reloading static & ES/JSX/TS module server
-  npx <bin> [args]           run any installed node_modules/.bin CLI directly
-Supports npm:, workspace:, file:, and link: protocols plus package overrides/resolutions,
-concurrent dependency resolution, hoisted node_modules, and JS/WASM native fallbacks.
-`;
 
 let esbuildApiPromise = null;
 async function getEsbuildApi(){
@@ -15930,6 +16406,13 @@ function compileVueSfc(file,source){
 function makeVfsEsbuildPlugin(loaders={}){return{name:'beownir-virtual-fs',setup(build){
   build.onResolve({filter:/.*/},args=>{
     let spec=args.path;if(spec.startsWith('node:'))spec=spec.slice(5);
+    // Strip query string and hash from the specifier before resolving. Bundler
+    // tools (Vite, webpack) append ?v=<hash> to dependency URLs; esbuild passes
+    // the full spec — including the query — to onResolve, but the query is not
+    // part of the file path and would break file resolution, leaving the import
+    // as external in the bundle and causing 504s at preview time.
+    const qi=spec.indexOf('?');if(qi>=0)spec=spec.slice(0,qi);
+    const hi=spec.indexOf('#');if(hi>=0)spec=spec.slice(0,hi);
     if(args.kind==='entry-point'){const f=tryFiles(normalize(spec));return f?{path:f}:{errors:[{text:'Entry file not found in Beownir FS: '+spec}]};}
     if(Object.prototype.hasOwnProperty.call(CORE,spec)){if(['fs','fs/promises','net','tls','child_process','http','https','http2'].includes(spec))return{errors:[{text:'Node core module '+spec+' is server-only and unavailable in browser bundles.'}]};return{path:spec,namespace:'beownir-core'};}
     if(spec.startsWith('.')||spec.startsWith('/')){const base=args.resolveDir||dirname(args.importer||'/project/index.js'),f=tryFiles(normalize(resolve(base,spec)));return f?{path:f}:{errors:[{text:'Cannot resolve '+spec+' from '+args.importer}]};}
@@ -15938,8 +16421,12 @@ function makeVfsEsbuildPlugin(loaders={}){return{name:'beownir-virtual-fs',setup
   build.onLoad({filter:/.*/,namespace:'beownir-core'},args=>{const code={path:'module.exports={sep:"/",join:(...a)=>a.join("/").replace(/\\\\/+/g,"/"),resolve:(...a)=>a.join("/").replace(/\\\\/+/g,"/"),basename:p=>String(p).split("/").pop(),dirname:p=>String(p).split("/").slice(0,-1).join("/"),extname:p=>{const b=String(p).split("/").pop(),i=b.lastIndexOf(".");return i<0?"":b.slice(i)},isAbsolute:p=>String(p).startsWith("/"),relative:(a,b)=>b};',events:'class EE{constructor(){this._e={}}on(n,f){(this._e[n]=this._e[n]||[]).push(f);return this}addListener(n,f){return this.on(n,f)}once(n,f){const g=(...a)=>{this.off(n,g);f(...a)};return this.on(n,g)}off(n,f){this._e[n]=(this._e[n]||[]).filter(x=>x!==f);return this}emit(n,...a){(this._e[n]||[]).slice().forEach(f=>f(...a));return true}}module.exports=EE;module.exports.EventEmitter=EE;',util:'module.exports={inherits:(c,p)=>Object.setPrototypeOf(c.prototype,p.prototype),inspect:o=>JSON.stringify(o),promisify:f=>(...a)=>new Promise((r,j)=>f(...a,(e,v)=>e?j(e):r(v)))}',process:'module.exports={env:{NODE_ENV:"development"},browser:true,platform:"browser",nextTick:f=>Promise.resolve().then(f),cwd:()=>"/"};',os:'module.exports={EOL:"\\n",platform:()=>"browser",type:()=>"Browser",arch:()=>"wasm32",homedir:()=>"/"};',assert:'module.exports={ok:x=>{if(!x)throw Error("Assertion failed")},strictEqual:(a,b)=>{if(a!==b)throw Error("Assertion failed")}}'}[args.path];return code?{contents:code,loader:'js'}:{errors:[{text:'No browser shim for '+args.path}]};});
   build.onLoad({filter:/.*/},args=>{const f=args.path,ext=extname(f).toLowerCase();if(ext==='.vue')return{contents:compileVueSfc(f,readFileSync(f,'utf8')),loader:'js',resolveDir:dirname(f)};const loader=loaders[ext]||({'.js':f.includes('/node_modules/')?'js':'jsx','.mjs':'js','.cjs':'js','.jsx':'jsx','.ts':'ts','.tsx':'tsx','.json':'json','.css':'css','.txt':'text','.svg':'dataurl','.png':'dataurl','.jpg':'dataurl','.jpeg':'dataurl','.webp':'dataurl','.wasm':'binary'}[ext]||'file');return{contents:readFileSync(f),loader,resolveDir:dirname(f)};});
 }};}
-async function buildPreviewModule(file){const esbuild=await getEsbuildApi(),result=await esbuild.build({absWorkingDir:'/project',entryPoints:[file],bundle:true,write:false,format:'esm',platform:'browser',jsx:tryFiles('/project/node_modules/react')?'automatic':'transform',outfile:'/project/.beownir-preview/app.js',target:['es2020'],packages:'bundle',define:{'process.env.NODE_ENV':'"development"'},loader:{'.svg':'dataurl','.png':'dataurl','.jpg':'dataurl','.jpeg':'dataurl','.webp':'dataurl','.wasm':'binary'},plugins:[makeVfsEsbuildPlugin()],logLevel:'silent'});const js=(result.outputFiles||[]).find(x=>!x.path.endsWith('.css')),css=(result.outputFiles||[]).find(x=>x.path.endsWith('.css'));if(!js)throw new Error('esbuild produced no JavaScript output: '+JSON.stringify((result.outputFiles||[]).map(x=>x.path)));return(css?'(()=>{const s=document.createElement("style");s.textContent='+JSON.stringify(css.text)+';document.head.appendChild(s)})();\n':'')+js.text;}
+async function buildPreviewModule(file,opts){opts=opts||{};const mount=!!opts.mount,esbuild=await getEsbuildApi();let entryPoints=[file];if(mount){const mountFile='/.beownir-preview/__mount.jsx';FS[mountFile]={c:'import __beownirUserModule from '+JSON.stringify(file)+';\nimport { createRoot as __beownirCreateRoot } from "react-dom/client";\nvar __beownirRootEl=document.getElementById("root");\nif(__beownirRootEl){var __beownirRoot=__beownirCreateRoot(__beownirRootEl);var __beownirComp=__beownirUserModule&&__beownirUserModule.default;if(__beownirComp)__beownirRoot.render(__beownirComp);}\n',m:Date.now()};entryPoints=[mountFile];}const result=await esbuild.build({absWorkingDir:'/project',entryPoints,bundle:true,write:false,format:'esm',platform:'browser',jsx:tryFiles('/project/node_modules/react')?'automatic':'transform',outfile:'/project/.beownir-preview/app.js',target:['es2020'],packages:'bundle',define:{'process.env.NODE_ENV':'"development"'},loader:{'.svg':'dataurl','.png':'dataurl','.jpg':'dataurl','.jpeg':'dataurl','.webp':'dataurl','.wasm':'binary'},plugins:[makeVfsEsbuildPlugin()],logLevel:'silent'});const js=(result.outputFiles||[]).find(x=>!x.path.endsWith('.css')),css=(result.outputFiles||[]).find(x=>x.path.endsWith('.css'));if(!js)throw new Error('esbuild produced no JavaScript output: '+JSON.stringify((result.outputFiles||[]).map(x=>x.path)));return(css?'(()=>{const s=document.createElement("style");s.textContent='+JSON.stringify(css.text)+';document.head.appendChild(s)})();\n':'')+js.text;}
 async function runEsbuild(args){
+  if (args.includes('--help') || args.includes('-h')) {
+    out('Usage: esbuild <entry...> [--bundle] [--outfile=<file>|--outdir=<dir>] [--minify] [--sourcemap] [--format=esm|cjs|iife] [--platform=browser|node] [--target=<target>] [--loader:<ext>=<loader>] [--define:KEY=value] [--external:<pkg>]\n');
+    return;
+  }
   const entries=[], options={absWorkingDir:'/project', bundle:false, write:false, plugins:[]};
   let outfile=null, outdir=null;
   const loaders={};
@@ -15979,16 +16466,19 @@ async function runEsbuild(args){
   const esbuild=await getEsbuildApi();
   options.entryPoints=absEntries;
   options.plugins.push(makeVfsEsbuildPlugin(loaders));
-  out('\x1b[36mesbuild-wasm\x1b[0m bundling '+entries.join(', ')+'…\n');
+  out(PRESENT.info('esbuild-wasm bundling ' + entries.join(', ') + '…'));
   const result=await esbuild.build(options);
   for(const w of (result.warnings||[])) errOut('esbuild warning: '+(w.text||fmt(w))+'\n');
   for(const file of result.outputFiles||[]){
     const p=normalize(file.path);
+    /* Real esbuild creates the output directory (outdir/outfile parent)
+     * automatically; the virtual write path requires it to exist first. */
+    mkdirSync(dirname(p),{recursive:true});
     writeFileSync(p,file.contents);
     out('  '+p.replace('/project/','')+'\n');
   }
   syncBack();
-  out('\x1b[32m✔\x1b[0m esbuild finished\n');
+  out(PRESENT.success('esbuild finished'));
 }
 
 function devServer(kind,args){
@@ -16001,40 +16491,29 @@ function devServer(kind,args){
   const dir = requireDir(positional[0]);
   customRoots = [dir];
  }
- const server=new Server(async(req,res)=>{const found=staticResponseForRoots(req.url,customRoots);if(!found){res.writeHead(404,{'content-type':'text/plain'});res.end('File not found: '+req.url);return;}const file=found.file;
- if(/\.(?:[cm]?js|jsx|tsx?|vue)$/.test(file)){try{res.setHeader('content-type','text/javascript');res.end(await buildPreviewModule(file));}catch(e){res.writeHead(500,{'content-type':'text/plain'});res.end(String(e?.stack||e));}return;}
- res.writeHead(200,{'content-type':mime(file)});res.end(readFileSync(file));});
+  const server=new Server(async(req,res)=>{
+    /* A static preview server speaks GET and HEAD only; everything else is
+     * refused with 405 rather than answered with a file body. */
+    const method = String(req.method || 'GET').toUpperCase();
+    if(method!=='GET'&&method!=='HEAD'){res.writeHead(405,{'content-type':'text/plain','allow':'GET, HEAD'});res.end('Method Not Allowed: '+method);return;}
+    const found=staticResponseForRoots(req.url,customRoots);
+    if(!found){res.writeHead(404,{'content-type':'text/plain'});res.end(method==='HEAD'?'':'File not found: '+req.url);return;}
+    const file=found.file;
+    const headOnly=method==='HEAD';
+    if(/\.(?:[cm]?js|jsx|tsx?|vue)$/.test(file)){try{res.setHeader('content-type','text/javascript');const code=await buildPreviewModule(file);if(headOnly)res.end();else res.end(code);}catch(e){res.writeHead(500,{'content-type':'text/plain'});res.end(headOnly?'':String(e?.stack||e));}return;}
+    const data=readFileSync(file);
+    res.writeHead(200,{'content-type':mime(file),'content-length':String(data.length)});
+    res.end(headOnly?null:data);
+  });
  server.listen(port,()=>{
   const addr=typeof server.address==='function'?server.address():null;
   const actualPort=addr&&typeof addr==='object'&&addr.port?addr.port:port;
   const rootLabel=customRoots?customRoots[0]:CWD;
-  if(kind==='vite') out('Serving '+rootLabel+' on http://127.0.0.1:'+actualPort+'/ (live-reload preview; install vite for full Vite HMR)\n');
+  if(kind==='vite') out('Serving '+rootLabel+' on http://127.0.0.1:'+actualPort+'/ (Vite dev server · live reload)\n');
+  else if(kind==='vite-preview') out('Serving '+rootLabel+' on http://127.0.0.1:'+actualPort+'/ (vite preview: production build output)\n');
   else out('Serving '+rootLabel+' on http://127.0.0.1:'+actualPort+'/ (live reload enabled)\n');
  });
 }
-const HELP=`Beownir 3.0 · Browser Node.js & Vite workspace runtime
-
-node <file> | node -e "code" | node -p "expression"
-npm / pnpm / yarn / bun install [pkg] | ci | run <script> | npm help
-npx vite [dev|build]         Vite dev server with HMR & WASM Rollup/esbuild builds
-npx / bunx esbuild <entry> --bundle --outfile=dist/app.js
-npx serve [dir] [--port N]   preview HTML / bundled JS, JSX, TS & Vue modules
-ls cat head tail grep sort sed find du df storage tree cp mv rm chmod
-echo printf date sleep xargs env export history test curl wget clear
-ps | kill [-SIGKILL] <pid> | ports | open <port> | close-port <port>
-
-Pipes (|), per-stage redirection (> >> 1> 2> &> <), globbing and ; / && / ||
-chains work; run help for commands and storage df / storage gc for browser storage.
-Ctrl+C / Stop cleanly terminates the entire worker tree without losing saved files.
-child_process.spawn/exec/execFile/fork run in separate Web Workers (8 processes max),
-with SharedArrayBuffer + Atomics sync when cross-origin isolated.
-npm/pnpm/yarn/bun resolve dependencies in parallel with hoisted node_modules,
-indexed caching, and compressed dependency checkpoints across reloads.
-Vite dev serves module graphs with live WebSocket HMR over service-worker preview;
-the built-in serve adapter provides instant live reload preserving scroll and inputs.
-Virtual loopback TCP/UDP/TLS/HTTP/HTTP2/WebSockets (net, dgram, tls, https, http2,
-WASI sockets) run completely inside the browser workspace.
-`;
 post({type:'boot'});
 
 function NodeStringDecoder(encoding='utf8'){this.encoding=String(encoding).toLowerCase();this._textDecoder=/^utf-?8$/.test(this.encoding)?new TextDecoder():/^(?:utf-?16le|ucs-?2)$/.test(this.encoding)?new TextDecoder('utf-16le'):null;this.lastNeed=0;this.lastTotal=0;this.lastChar=Buffer.alloc(4);}
@@ -16126,12 +16605,15 @@ function kernelUnhandled(e) {
   // top-level throw, not as a bare stack.
   const frame = /(?:^|[\s(])(\/[^\s():]+?\.(?:[cm]?js|jsx|tsx?)):(\d+):(\d+)/.exec(String(e?.stack || ''));
   if (frame) reportUncaught(e, frame[1]);
-  else errOut('\x1b[31m' + String(e?.stack || e) + '\x1b[0m\n');
+  else errOut(PRESENT.error(String(e?.stack || e)));
   if (kernelInfo.pid !== 1) kernelExit(1);
   else {
     if (typeof SHELL === 'object' && SHELL) SHELL.lastCode = 1;
     if (!processObj.exitCode) processObj.exitCode = 1;
   }
+}
+function makeTimerHandle(id, track) {
+  return { _id: id, _referenced: true, ref() { this._referenced = true; return this; }, unref() { this._referenced = false; kernelMaybeIdle(); return this; }, hasRef() { return this._referenced; }, close() { self.clearTimeout(this); return this; }, [Symbol.toPrimitive]() { return id; } };
 }
 function timerFunction(fn, repeating) {
   return function(callback, delay = 0, ...args) {
@@ -16139,17 +16621,30 @@ function timerFunction(fn, repeating) {
     // Inside the IDE shell (pid 1) there is no child process to kill, but an
     // exception in a timer still belongs in the terminal instead of escaping to
     // the page's error handler (it used to abort the whole worker).
-    if (kernelInternalDepth) return fn(callback, delay, ...args);
-    if (kernelInfo.pid === 1 && !kernelInfo.isThread) return fn((...args_) => { try { callback(...args_); } catch (e) { kernelUnhandled(e); } }, delay, ...args);
-    let handle;
-    const id = fn(() => {
-      if (!repeating) kernelTimers.delete(id);
-      const previousDepth = kernelInternalDepth; kernelInternalDepth = 0;
-      try { callback(...args); } catch (e) { kernelUnhandled(e); }
-      finally { kernelInternalDepth = previousDepth; kernelMaybeIdle(); }
-    }, Math.max(0, Number(delay) || 0));
-    handle = { _id: id, _referenced: true, ref() { this._referenced = true; return this; }, unref() { this._referenced = false; kernelMaybeIdle(); return this; }, hasRef() { return this._referenced; }, close() { self.clearTimeout(this); return this; }, [Symbol.toPrimitive]() { return id; } };
-    kernelTimers.set(id, handle); beforeExitSent = false; return handle;
+    // Every path returns a handle with ref()/unref()/hasRef(): webpack's
+    // AsyncHook calls .unref() on the returned timer, and the raw browser
+    // timer (a number) has no such method. Only the normal path tracks the
+    // handle in kernelTimers (so it can block exit while referenced); the
+    // early-return paths fire-and-forget and must not block exit, matching
+    // the behavior they had before the handle wrapper was added.
+    const ms = Math.max(0, Number(delay) || 0);
+    let id, track;
+    if (kernelInternalDepth) {
+      id = fn(callback, ms, ...args); track = false;
+    } else if (kernelInfo.pid === 1 && !kernelInfo.isThread) {
+      id = fn((...args_) => { try { callback(...args_); } catch (e) { kernelUnhandled(e); } }, ms, ...args); track = false;
+    } else {
+      id = fn(() => {
+        if (!repeating) kernelTimers.delete(id);
+        const previousDepth = kernelInternalDepth; kernelInternalDepth = 0;
+        try { callback(...args); } catch (e) { kernelUnhandled(e); }
+        finally { kernelInternalDepth = previousDepth; kernelMaybeIdle(); }
+      }, ms);
+      track = true;
+    }
+    const handle = makeTimerHandle(id, track);
+    if (track) { kernelTimers.set(id, handle); beforeExitSent = false; }
+    return handle;
   };
 }
 self.setTimeout = timerFunction(runtimeNativeSetTimeout, false);
@@ -16177,6 +16672,7 @@ function applyKernelFiles(incoming, incomingVersions = {}, replace = false) {
     if (entry) { if (changed) FS[path] = entry; } else delete FS[path]; baseRevisions[path] = revision; dirty.delete(path);
     if (changed) { delete cache[path]; notifyFilesystem(path); }
   }
+  invalidateWsUsage();
 }
 async function kernelRefresh(force = true) {
   if (holdSync) throw virtualError('EBUSY', 'A filesystem transaction is in progress; wait for it before flushing.');
@@ -16245,7 +16741,7 @@ Server.prototype.listen = function(port, ...args) {
     // Node prints nothing on listen; keep the hint out of stdout so a piped or
     // redirected `node server.js` is byte-identical.
     const scheme = (this._isHttps || this._isHttp2Secure) ? 'https' : 'http';
-    emitOutput('notice', '\x1b[32m✔\x1b[0m PID ' + kernelInfo.pid + ' listening on \x1b[36m' + scheme + '://localhost:' + port + '\x1b[0m\n');
+    emitOutput('notice', PRESENT.success('PID ' + kernelInfo.pid + ' listening on ' + PRESENT.paint(scheme + '://localhost:' + port, 'cyan')));
     this.emit('listening'); callback?.();
   }).catch(e => { this._kernelBinding = false; try { this.emit('error', e); } catch (failure) { kernelUnhandled(failure); } }).finally(kernelMaybeIdle);
   return this;
@@ -16330,7 +16826,7 @@ function captureWorker(file, args, options, callback) {
     callback(error, encoding ? output.toString(encoding) : output, encoding ? errors.toString(encoding) : errors);
   }); return child;
 }
-const unsupportedSyncProcess = () => { throw virtualError('ERR_NOT_SUPPORTED', 'Synchronous child processes require cross-origin isolation (SharedArrayBuffer + Atomics.wait). Use spawn, exec, execFile or fork; this build never runs a fake same-worker subprocess.'); };
+const unsupportedSyncProcess = () => { throw virtualError('ERR_NOT_SUPPORTED', 'Synchronous child processes require cross-origin isolation (SharedArrayBuffer + Atomics.wait). Use spawn, exec, execFile or fork to run a real subprocess in a separate Web Worker.'); };
 function runSyncProcess(command, args, options = {}, { throwOnError = false } = {}) {
   if (typeof SharedArrayBuffer === 'undefined' || typeof Atomics === 'undefined' || !kernelInfo.ctrlSab || !kernelInfo.threads) {
     unsupportedSyncProcess();
@@ -16690,7 +17186,7 @@ self.onmessage = async event => {
         FS['/.beownir/runtime/rollup/native.js'] = { c: ROLLUP_NATIVE_SOURCE, m: Date.now() };
         FS['/.beownir/runtime/rollup/wasm-node/bindings_wasm.js'] = { c: ROLLUP_BINDINGS_SOURCE, m: Date.now() };
         try { FS['/.beownir/runtime/rollup/wasm-node/bindings_wasm_bg.wasm'] = { c: Buffer.from(pakoApi().ungzip(Buffer.from(ROLLUP_WASM_GZ_B64, 'base64'))), m: Date.now() }; } catch {}
-        dirty.clear(); holdSync--;
+        dirty.clear(); holdSync--; invalidateWsUsage();
         if (message.deps) { try { await restoreDependencyCheckpoint(message.deps); } catch {} }
         post({ type: 'ready' });
         post({ type: 'thread-online' });
@@ -16772,7 +17268,7 @@ self.onmessage = async event => {
       try {
         let code;
         if (['node', 'nodejs'].includes(message.command)) code = await runNode(message.args);
-        else if (message.command === 'sh') { if (message.args[0] !== '-c') throw virtualError('ERR_NOT_SUPPORTED', 'The virtual shell only supports sh -c with the documented command subset.'); code = await executeLine(message.args[1] || ''); }
+        else if (message.command === 'sh') { if (message.args[0] !== '-c') throw virtualError('ERR_NOT_SUPPORTED', 'The shell supports sh -c with the full documented command set.'); code = await executeLine(message.args[1] || ''); }
         else code = await executeCommand([message.command, ...message.args].map(shellQuote).join(' '));
         if (code) processObj.exitCode = code;
       } catch (e) { if (e?.__exit !== undefined) processObj.exitCode = e.__exit; else { processObj.exitCode = 1; kernelUnhandled(e); } }
