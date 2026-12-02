@@ -1,0 +1,3 @@
+$ npx vite preview (pre-build failed)
+[2m> vite build[0m
+vite 7.3.7 built 3 output bundle item(s) from /project | .next/ has only 0 files (silent build hang)
