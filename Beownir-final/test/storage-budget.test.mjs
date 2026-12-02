@@ -4,9 +4,11 @@ import { loadRuntime } from './helpers/runtime.mjs';
 
 /* The source workspace used to be capped at a hard-coded 64 MiB, far below what
  * a browser grants (Chrome gives an origin ~60% of free disk). The cap is now
- * derived: clamp(origin quota / 2, 64 MiB, 20 GiB). These tests pin the rule,
- * the enforcement, and the reporting, because a quota is a promise the UI makes
- * to the user and every path has to agree on the number. */
+ * derived: clamp(origin quota / 2, 512 MiB, 20 GiB) — the floor was raised so
+ * the shipped framework templates (Next.js, Nuxt and their build output) fit
+ * even when the host reports no quota. These tests pin the rule, the
+ * enforcement, and the reporting, because a quota is a promise the UI makes to
+ * the user and every path has to agree on the number. */
 
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
@@ -22,7 +24,7 @@ test.beforeEach(() => {
 
 test('the budget is half the origin quota, floored and ceilinged', () => {
   const cases = [
-    ['no quota reported', 0, 64 * MiB, 16 * MiB, 'floor'],
+    ['no quota reported', 0, 512 * MiB, 128 * MiB, 'floor'],
     ['1 GiB', 1 * GiB, 512 * MiB, 128 * MiB, 'quota'],
     ['200 MiB', 200 * MiB, 100 * MiB, 25 * MiB, 'quota'],
     ['100 GiB', 100 * GiB, 20 * GiB, 256 * MiB, 'quota'],
@@ -36,13 +38,13 @@ test('the budget is half the origin quota, floored and ceilinged', () => {
   }
 });
 
-test('a browser that cannot report a quota keeps exactly the old limit', () => {
-  assert.equal(sync('LIMITS.bytes'), 64 * MiB, 'floor is the previous behaviour');
-  assert.equal(sync('LIMITS.perFile'), 16 * MiB);
+test('a browser that cannot report a quota boots at the floor', () => {
+  assert.equal(sync('LIMITS.bytes'), 512 * MiB, 'floor is the guaranteed minimum');
+  assert.equal(sync('LIMITS.perFile'), 128 * MiB, 'a quarter of the floor, as the quota rule derives it');
   assert.equal(sync('LIMITS.source'), 'floor');
   // and the constant itself has not drifted
   const rule = sync('WORKSPACE_QUOTA');
-  assert.equal(rule.floorBytes, 64 * MiB);
+  assert.equal(rule.floorBytes, 512 * MiB);
   assert.equal(rule.ceilingBytes, 20 * GiB);
   assert.equal(rule.share, 0.5);
 });
@@ -59,9 +61,9 @@ test('refreshWorkspaceBudget reads navigator.storage.estimate', async () => {
 test('a browser that throws from estimate() still boots at the floor', async () => {
   const scoped = loadRuntime({ globals: { navigator: { storage: { estimate: async () => { const error = new Error('denied'); error.name = 'SecurityError'; throw error; } } } }, keep: true });
   const limits = JSON.parse(JSON.stringify(await scoped.evaluate('refreshWorkspaceBudget()')));
-  assert.equal(limits.bytes, 64 * MiB);
+  assert.equal(limits.bytes, 512 * MiB);
   assert.equal(limits.source, 'floor');
-  assert.equal(JSON.parse(JSON.stringify(scoped.evaluate('LIMITS.bytes'))), 64 * MiB, 'the module state agrees');
+  assert.equal(JSON.parse(JSON.stringify(scoped.evaluate('LIMITS.bytes'))), 512 * MiB, 'the module state agrees');
 });
 
 test('the write path enforces the per-file limit with a real ENOSPC', () => {

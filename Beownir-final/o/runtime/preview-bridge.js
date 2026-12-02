@@ -119,7 +119,7 @@
       const timer = setTimeout(() => { waiting.delete(id); reject(new Error('Virtual request timed out.')); }, 600000);
       waiting.set(id, { resolve, reject, timer });
       request.signal.addEventListener('abort', () => { const item = waiting.get(id); if (item) { clearTimeout(item.timer); waiting.delete(id); reject(new DOMException('Request aborted', 'AbortError')); } }, { once: true });
-      send({ type: 'request', id, path: url.pathname + url.search, method: request.method, headers: reqHeaders, body }).catch(error => { clearTimeout(timer); waiting.delete(id); reject(error); });
+      send({ type: 'request', id, path: url.pathname + url.search, method: request.method, headers: reqHeaders, body, asset: init.asset }).catch(error => { clearTimeout(timer); waiting.delete(id); reject(error); });
     });
     if (response.status >= 400) pushInspectItem(inspectNetworkFailures, { method: request.method, url: url.pathname + url.search, status: response.status, timestamp: Date.now() });
     const noBody = [101, 204, 205, 304].includes(response.status) || request.method === 'HEAD';
@@ -605,7 +605,7 @@
   };
   const moduleKey = url => url.pathname + url.search;
   function fetchModule(url) {
-    return window.fetch(moduleKey(url)).then(response => {
+    return window.fetch(moduleKey(url), { asset: 'module' }).then(response => {
       if (!response.ok) {
         return response.text().then(text => { throw new Error('Module request failed (HTTP ' + response.status + '): ' + moduleKey(url) + (text ? '\n' + String(text).slice(0, 2000) : '')); });
       }
@@ -928,7 +928,20 @@
     }
     return entry;
   }
-  const loadModuleUrl = typeof config.importDataUrl === 'function' ? config.importDataUrl : url => import(url);
+  // Large bundled modules (react-dom inlined via packages:'bundle') produce multi-MB
+  // data: URLs that the browser's dynamic import() mis-parses inside about:srcdoc
+  // (SyntaxError: Unexpected token). Convert data: URLs to Blob URLs — the browser
+  // handles Blob URLs of any size reliably, and CSP already allows blob: for scripts.
+  const loadModuleUrl = typeof config.importDataUrl === 'function' ? config.importDataUrl : url => {
+    if (/^data:text\/javascript;base64,/i.test(url)) {
+      try {
+        const b64 = url.slice(url.indexOf(',') + 1);
+        const text = atob(b64);
+        return import(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })));
+      } catch { /* fall through to direct import */ }
+    }
+    return import(url);
+  };
   window.__beownirDynamicImport = async spec => {
     const text = String(spec);
     if (/^data:/i.test(text)) return loadModuleUrl(text);
