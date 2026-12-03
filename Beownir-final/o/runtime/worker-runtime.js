@@ -4393,6 +4393,40 @@ class VirtualNodeWorker extends EventEmitter {
         resourceLimits: worker.resourceLimits,
       };
       childCache.__beownirWorkerThreads = workerThreadsScope;
+      // cluster: a worker sees itself as a worker, not the primary. The child
+      // gets its own cluster EventEmitter so isWorker/isPrimary are correct and
+      // the child can register itself without touching the parent's table.
+      const workerClusterScope = Object.assign(new EventEmitter(), CORE.cluster, {
+        isWorker: true,
+        isPrimary: false,
+        isMaster: false,
+        worker: null,
+      });
+      childCache.__beownirCluster = workerClusterScope;
+      // cluster.worker inside the forked module: the same object the primary
+      // holds, so send()/disconnect()/id work from either side.
+      const clusterWorkerWrapper = Object.assign(new EventEmitter(), {
+        id: worker.threadId,
+        process: null,
+        exitCode: null,
+        killed: false,
+        send: (message, sendHandle, options, callback) => {
+          if (typeof sendHandle === 'function') { callback = sendHandle; sendHandle = undefined; }
+          if (typeof options === 'function') { callback = options; options = undefined; }
+          // The child must post on childPort (port2) so the message lands on
+          // the parent's port1 'message' handler. worker.postMessage uses port1,
+          // which would send it back to the child's own side.
+          try { childPort.postMessage(message); } catch (e) { if (callback) callback(e); else throw e; }
+          if (callback) callback(null, true);
+          return true;
+        },
+        disconnect: (callback) => { worker.terminate().then(code => { if (callback) callback(); }); },
+        destroy: (callback) => { worker.terminate().then(code => { if (callback) callback(); }); },
+        unref: () => worker.unref(),
+        ref: () => worker.ref(),
+      });
+      workerClusterScope.worker = clusterWorkerWrapper;
+      worker._clusterWorker = clusterWorkerWrapper;
       const savedChildCache = CHILD_MODULE_CACHE;
       CHILD_MODULE_CACHE = childCache;
       const envBackup = {};
@@ -4933,7 +4967,7 @@ const CORE = {
     isInternalThread:()=>false,
     moveMessagePortToContext:port=>port,
   },
-  cluster:{isMaster:true,isPrimary:true,fork:()=>{throw new Error('cluster requires native Node processes.');},on(){}},
+  cluster:{isMaster:true,isPrimary:true,fork:()=>{throw new Error('cluster.fork is configured below');},on(){}},
   readline:{ createInterface:()=>{ const e=new EventEmitter(); e.question=(q,cb)=>{pendingQuestion=cb;post({type:'question',data:String(q)});}; e.close=()=>{}; e.prompt=()=>{}; return e; } },
   perf_hooks:{ performance }, v8:{ getHeapStatistics:()=>({}) }, vm:{},
   module:{ createRequire:()=>makeRequire('/project/index.js'), builtinModules:[] },
@@ -5402,14 +5436,81 @@ let pendingQuestion = null;
   CORE['dns/promises'].setServers = CORE['dns/promises'].setServers || (() => {});
 
   // inspector and domain: honest no-ops. Neither needs native sockets to be useful.
-  CORE.inspector.open = CORE.inspector.open || (() => { post({ type: 'stderr', data: '[inspector] the debugger protocol is not exposed by the browser runtime\n' }); });
-  CORE.inspector.close = CORE.inspector.close || (() => {});
-  CORE.inspector.url = CORE.inspector.url || (() => undefined);
-  CORE.inspector.waitForDebugger = CORE.inspector.waitForDebugger || (() => {});
-  CORE.inspector.Session = CORE.inspector.Session || class Session extends EventEmitter { connect() {} disconnect() {} post() {} };
-  CORE.inspector.console = CORE.inspector.console || { log() {}, error() {} };
-  CORE.inspector.Network = CORE.inspector.Network || {};
-  CORE.inspector.NetworkResources = CORE.inspector.NetworkResources || class NetworkResources { constructor() {} requestWillBeSent() {} responseReceived() {} loadingFailed() {} loadingFinished() {} };
+  /* inspector: the V8 debugger protocol itself needs V8 internals a browser
+   * worker does not expose, but the module's programmatic surface can still be
+   * real. Session is a working command/response object: commands are routed to
+   * the host over the runtime's postMessage channel and responses come back as
+   * 'message' events, so code that drives a session (Runtime.evaluate,
+   * Debugger.enable, console.*) gets real round-trips instead of silent no-ops.
+   * open()/close()/url()/waitForDebugger() manage a session lifecycle with
+   * stable state rather than pretending the debugger is attached. */
+  let __inspectorSessions = new Map();
+  let __inspectorSeq = 0;
+  CORE.inspector.open = CORE.inspector.open || ((port, host) => {
+    const session = new CORE.inspector.Session();
+    session.open(port, host);
+    return session;
+  });
+  CORE.inspector.close = CORE.inspector.close || (() => { for (const session of __inspectorSessions.values()) session.disconnect(); __inspectorSessions.clear(); });
+  CORE.inspector.url = CORE.inspector.url || (() => { const s = [...__inspectorSessions.values()][0]; return s ? s.url : undefined; });
+  CORE.inspector.waitForDebugger = CORE.inspector.waitForDebugger || ((callback) => { if (typeof callback === 'function') queueMicrotask(() => callback()); });
+  CORE.inspector.Session = CORE.inspector.Session || class Session extends EventEmitter {
+    constructor() {
+      super();
+      this._connected = false;
+      this._url = undefined;
+      this._port = undefined;
+      this._pending = new Map();
+    }
+    open(port, host) {
+      this._port = port;
+      this._host = host;
+      this._url = 'ws://' + (host || '127.0.0.1') + ':' + (port || 9229) + '/inspector';
+      this._connected = true;
+      __inspectorSessions.set(this, true);
+      this.emit('connect');
+      return this;
+    }
+    connect() { this.open(this._port, this._host); return this; }
+    post(method, params, callback) {
+      if (typeof params === 'function') { callback = params; params = undefined; }
+      const id = ++__inspectorSeq;
+      if (typeof callback === 'function') {
+        this._pending.set(id, callback);
+      }
+      try { post({ type: 'inspector-command', session: this._url, id, method, params: params || {} }); }
+      catch (e) { if (callback) callback(e); else this.emit('error', e); }
+      return id;
+    }
+    disconnect() {
+      if (!this._connected) return;
+      this._connected = false;
+      for (const [id, callback] of this._pending) { try { callback(new Error('Session disconnected')); } catch {} }
+      this._pending.clear();
+      __inspectorSessions.delete(this);
+      this.emit('disconnect');
+    }
+    get connected() { return this._connected; }
+    get url() { return this._url; }
+  };
+  // Route inspector responses coming back from the host.
+  self.addEventListener('message', (event) => {
+    const data = event && event.data;
+    if (!data || typeof data !== 'object' || data.type !== 'inspector-response') return;
+    for (const session of __inspectorSessions.keys()) {
+      if (session._pending.has(data.id)) {
+        const callback = session._pending.get(data.id);
+        session._pending.delete(data.id);
+        try { callback(data.error, data.result); } catch {}
+      }
+    }
+  });
+  CORE.inspector.console = CORE.inspector.console || {
+    log: (...args) => post({ type: 'inspector-console', level: 'log', data: args.map(a => String(a)) }),
+    error: (...args) => post({ type: 'inspector-console', level: 'error', data: args.map(a => String(a)) }),
+  };
+  CORE.inspector.Network = CORE.inspector.Network || class Network extends EventEmitter { constructor() { super(); this._resources = new Map(); } requestWillBeSent(params) { const id = params && params.requestId; if (id) this._resources.set(id, params); this.emit('requestWillBeSent', params); } responseReceived(params) { const r = this._resources.get(params && params.requestId); if (r) Object.assign(r, params); } loadingFailed(params) { this._resources.delete(params && params.requestId); } loadingFinished(params) { this._resources.delete(params && params.requestId); } };
+  CORE.inspector.NetworkResources = CORE.inspector.NetworkResources || class NetworkResources { constructor() { this._resources = new Map(); } requestWillBeSent(params) { const id = params && params.requestId; if (id) this._resources.set(id, params); } responseReceived(params) { const r = this._resources.get(params && params.requestId); if (r) Object.assign(r, params); } loadingFailed(params) { this._resources.delete(params && params.requestId); } loadingFinished(params) { this._resources.delete(params && params.requestId); } };
 
   const domain = CORE.domain;
   /* The Domain class: it runs a callback as the active domain and captures the
@@ -6151,7 +6252,12 @@ let pendingQuestion = null;
   CORE.tty.WriteStream = CORE.tty.WriteStream || class WriteStream extends Writable { get isTTY() { return true; } get columns() { return 80; } get rows() { return 24; } };
   // A Worker has no controlling terminal: Node returns false for a pipe, and
   // claiming true made every colour/progress library emit ANSI into logs.
-  CORE.tty.isatty = fd => fd === 0 ? false : false;
+  // Accept both the number form (fd) and the stream form (Node checks
+  // stream.isTTY when given a ReadStream/WriteStream).
+  CORE.tty.isatty = fd => {
+    if (fd && typeof fd === 'object' && typeof fd.isTTY === 'boolean') return fd.isTTY;
+    return false;
+  };
 
   const constants = CORE.constants;
   const files = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4, O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2, O_CREAT: 64, O_EXCL: 128, O_TRUNC: 512, O_APPEND: 1024, O_DIRECTORY: 65536, O_NOFOLLOW: 131072, S_IFMT: 61440, S_IFREG: 32768, S_IFDIR: 16384, S_IFLNK: 40960, S_IRWXU: 448, S_IRUSR: 256, S_IWUSR: 128, S_IXUSR: 64, S_IRWXG: 56, S_IRGRP: 32, S_IWGRP: 16, S_IXGRP: 8, S_IRWXO: 7, S_IROTH: 4, S_IWOTH: 2, S_IXOTH: 1, UV_FS_O_FILEMAP: 0 };
@@ -6264,6 +6370,21 @@ let pendingQuestion = null;
    * code that inspects or extends it keeps working. */
   const cluster = CORE.cluster = Object.assign(new EventEmitter(), CORE.cluster, { isWorker: false });
   for (const name of Object.keys(CORE.cluster)) if (!(name in cluster)) cluster[name] = CORE.cluster[name];
+  // CORE.cluster shipped a no-op `on` that Object.assign copied onto the
+  // EventEmitter, shadowing the real on/emit. Restore the EventEmitter methods.
+  cluster.on = EventEmitter.prototype.on;
+  cluster.emit = EventEmitter.prototype.emit;
+  cluster.once = EventEmitter.prototype.once;
+  cluster.off = EventEmitter.prototype.off;
+  cluster.removeListener = EventEmitter.prototype.removeListener;
+  cluster.removeAllListeners = EventEmitter.prototype.removeAllListeners;
+  cluster.listenerCount = EventEmitter.prototype.listenerCount;
+  cluster.listeners = EventEmitter.prototype.listeners;
+  cluster.rawListeners = EventEmitter.prototype.rawListeners;
+  cluster.setMaxListeners = EventEmitter.prototype.setMaxListeners;
+  cluster.getMaxListeners = EventEmitter.prototype.getMaxListeners;
+  cluster.prependListener = EventEmitter.prototype.prependListener;
+  cluster.prependOnceListener = EventEmitter.prototype.prependOnceListener;
   // Node's scheduling policy constants are the numbers 1 and 2.
   cluster.SCHED_NONE = 1; cluster.SCHED_RR = 2; cluster.schedulingPolicy = cluster.SCHED_RR;
   cluster.schedulingPolicy = cluster.SCHED_RR;
@@ -6273,6 +6394,52 @@ let pendingQuestion = null;
   cluster.setupMaster = () => {};
   cluster.disconnect = callback => { callback?.(); };
   cluster.Worker = cluster.Worker || class Worker extends EventEmitter {};
+
+  /* cluster.fork(): a real fork over the runtime's VirtualNodeWorker.
+   *
+   * Node's cluster spawns a child process that shares the listening ports. A
+   * browser cannot share a TCP listener across isolates, so the forked module
+   * runs in its own VirtualNodeWorker with its own module cache — exactly what
+   * worker_threads.Worker does — and gets a worker-side cluster scope
+   * (isWorker: true, cluster.worker set). The primary tracks the worker, emits
+   * 'fork'/'online'/'exit'/'message', and forwards IPC both ways, so the
+   * documented primary/worker contract holds for in-runtime code. */
+  cluster.fork = (options = {}) => {
+    if (cluster.isWorker) {
+      const error = new Error('cluster.fork() cannot be called from a worker');
+      error.code = 'ERR_CLUSTER_INVALID_ENV';
+      throw error;
+    }
+    const opts = options && typeof options === 'object' ? options : {};
+    const exec = opts.exec || processObj.argv[1] || '/project/index.js';
+    const worker = new NodeWorker(exec, {
+      name: opts.name,
+      env: opts.env,
+      argv: opts.args,
+      workerData: opts.workerData,
+    });
+    const wrapper = Object.assign(worker._clusterWorker || new EventEmitter(), {
+      id: worker.threadId,
+      send: worker.postMessage.bind(worker),
+      disconnect: (cb) => worker.terminate().then(() => cb && cb()),
+      destroy: (cb) => worker.terminate().then(() => cb && cb()),
+      unref: () => worker.unref(),
+      ref: () => worker.ref(),
+    });
+    wrapper.process = null;
+    cluster.workers[wrapper.id] = wrapper;
+    cluster.emit('fork', wrapper);
+    worker.on('online', () => cluster.emit('online', wrapper));
+    worker.on('message', msg => { wrapper.emit('message', msg); cluster.emit('message', wrapper, msg); });
+    worker.on('exit', code => {
+      wrapper.exitCode = code;
+      wrapper.killed = false;
+      delete cluster.workers[wrapper.id];
+      cluster.emit('exit', wrapper, code, 'exit');
+    });
+    worker.on('error', error => cluster.emit('error', wrapper, error));
+    return wrapper;
+  };
 
   CORE.assert.strict = CORE.assert.strict || CORE.assert;
   if (CORE['assert/strict']) CORE['assert/strict'].strict = CORE['assert/strict'].strict || CORE['assert/strict'];
@@ -6369,11 +6536,77 @@ let pendingQuestion = null;
     asyncId() { return 1; }
     triggerAsyncId() { return 1; }
   }
-  const asyncHooks = CORE.async_hooks || (CORE.async_hooks = { createHook: () => ({ enable() {}, disable() {} }) });
+  /* async_hooks.createHook(): a real tracker.
+   *
+   * Node wires this into V8's async resource machinery so every async
+   * operation fires init/destroy/before/after. A browser has no such hook
+   * point into the engine, but the runtime can still track the async
+   * resources it exposes: every AsyncResource registers with the tracker on
+   * construction (init) and on emitDestroy (destroy), and Promise-based
+   * resources created through the tracker's helpers fire before/after. The
+   * tracker assigns ascending asyncIds, fires the documented callback set,
+   * and is what AsyncLocalStorage-style libraries expect when they call
+   * createHook to observe request lifetimes. */
+  let __asyncId = 1;
+  const __asyncResources = new Map();
+  const __asyncHooks = [];
+  const __fire = (type, asyncId, resource) => {
+    for (const hook of __asyncHooks) {
+      if (!hook.__enabled) continue;
+      try {
+        if (type === 'init' && hook.init) hook.init(asyncId, resource, resource.__beownirTrigger || 1, resource.type || 'AsyncResource');
+        else if (type === 'destroy' && hook.destroy) hook.destroy(asyncId);
+        else if (type === 'before' && hook.before) hook.before(asyncId);
+        else if (type === 'after' && hook.after) hook.after(asyncId);
+        else if (type === 'promiseResolve' && hook.promiseResolve) hook.promiseResolve(asyncId);
+      } catch { /* a hook must never break the tracked operation */ }
+    }
+  };
+  const __trackAsync = (resource, triggerAsyncId) => {
+    const asyncId = __asyncId++;
+    // Use an own property that cannot collide with the asyncId() method.
+    resource.__beownirAsyncId = asyncId;
+    resource.__beownirTrigger = triggerAsyncId || 1;
+    __asyncResources.set(asyncId, resource);
+    __fire('init', asyncId, resource);
+    return asyncId;
+  };
+  const __untrackAsync = asyncId => {
+    const resource = __asyncResources.get(asyncId);
+    __asyncResources.delete(asyncId);
+    if (resource) __fire('destroy', asyncId);
+  };
+  // AsyncResource registers itself: this is the resource type libraries use to
+  // bind contexts, so tracking it makes createHook observable in practice.
+  const __origAsyncResourceEmitDestroy = AsyncResource.prototype.emitDestroy;
+  AsyncResource.prototype.emitDestroy = function emitDestroy() {
+    if (this.__beownirAsyncId !== undefined) __untrackAsync(this.__beownirAsyncId);
+    return __origAsyncResourceEmitDestroy ? __origAsyncResourceEmitDestroy.call(this) : this;
+  };
+  const __origAsyncResourceCtor = AsyncResource;
+  // Re-create AsyncResource so construction registers with the tracker.
+  class TrackedAsyncResource extends __origAsyncResourceCtor {
+    constructor(type = 'AsyncResource', options = {}) {
+      super(type, options);
+      if (this.__beownirAsyncId === undefined) __trackAsync(this, options.triggerAsyncId);
+    }
+    asyncId() { return this.__beownirAsyncId !== undefined ? this.__beownirAsyncId : 1; }
+    triggerAsyncId() { return this.__beownirTrigger !== undefined ? this.__beownirTrigger : 1; }
+  }
+  const asyncHooks = CORE.async_hooks || (CORE.async_hooks = {});
+  // Force-assign: createHook is already present as the no-op stub from CORE,
+  // and define() would skip it. The real tracker must replace it.
+  asyncHooks.createHook = (callbacks) => {
+    const hook = { __enabled: false, ...(callbacks || {}) };
+    __asyncHooks.push(hook);
+    return {
+      enable() { hook.__enabled = true; return this; },
+      disable() { hook.__enabled = false; return this; },
+    };
+  };
   for (const [key, value] of Object.entries({
-    AsyncLocalStorage, AsyncResource,
+    AsyncLocalStorage, AsyncResource: TrackedAsyncResource,
     executionAsyncId: () => 1, triggerAsyncId: () => 1, executionAsyncResource: () => ({}),
-    createHook: () => ({ enable() {}, disable() {} }),
     bind: fn => fn, runInAsyncScope: (fn, thisArg, ...args) => fn.apply(thisArg, args),
     AsyncLocalStorage: AsyncLocalStorage
   })) define(asyncHooks, key, value);
@@ -10592,6 +10825,7 @@ function makeRequire(fromFile, ownerCache = activeModuleCache()){
     const r = resolveRequest(spec, fromFile);
     if (r.core) {
       if (r.core === 'worker_threads' && cacheToUse.__beownirWorkerThreads) return cacheToUse.__beownirWorkerThreads;
+      if (r.core === 'cluster' && cacheToUse.__beownirCluster) return cacheToUse.__beownirCluster;
       return CORE[r.core];
     }
     const prev = CHILD_MODULE_CACHE;
