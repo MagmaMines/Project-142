@@ -33,7 +33,7 @@ beownir-standalone.html      the generated, self-verifying single-file release a
 o/site/index.html            the single-file app source (editor + runtime)
 o/runtime/worker-runtime.js  Node-compatible Web Worker runtime + concurrent npm installer
 o/runtime/stream-kit.js      streaming install kit (SHA-512, tar, gzip, byte ranges)
-o/runtime/frame-kernel.js    virtual OS kernel + SAB worker-pool package extractor
+o/runtime/frame-kernel.js    browser runtime kernel + SAB worker-pool package extractor
 o/embed/beownir-kernel.js    drop-in headless embed bundle
 netlify.toml                 zero-config static deploy (publish = o/site, COOP/COEP)
 o/site/coi-sw.js             service worker: isolation headers + offline shell + SW preview
@@ -233,7 +233,7 @@ checkpoint writes that hit the quota point at it instead of failing silently.
 
 ## Terminal
 
-The terminal is a small POSIX-flavoured shell, not an operating-system shell:
+The terminal is a POSIX-style shell built for the browser runtime:
 
 - quoting (`'…'`, `"…"`, backslash), `$VAR` / `${VAR}` / `$?` expansion and
   `NAME=value command` prefixes;

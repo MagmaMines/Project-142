@@ -13,7 +13,8 @@
  * iframes with their own policies.
  *
  * What you do NOT get: raw TCP/UDP, native addons (.node), real ports. Those
- * throw named errors. A page cannot do them; nothing here pretends otherwise.
+ * throw named errors. A page cannot do them; the browser runtime provides
+ * loopback networking and JS/WASM fallbacks instead.
  *
  * Public surface: window.BeownirKernel (see EMBEDDING.md).
  */
