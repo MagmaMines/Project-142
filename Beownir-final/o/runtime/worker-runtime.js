@@ -14177,6 +14177,13 @@ self.onmessage=async ev=>{
             post({type:'httpres',id:m.id,status:200,headers:{'content-type':'text/javascript'},body:te.encode(code)});return;}
         }catch{}
       }
+      /* Vite virtual modules: /@vite/client is injected into Vite-served HTML for
+       * HMR. It does not exist on the filesystem and the dev server would time out
+       * serving it through the virtual socket. Return a no-op module so the preview
+       * loads without the HMR client (HMR is not supported in single-file preview). */
+      if(m.asset==='module'&&/^\/@vite\/client/.test(m.url)){
+        post({type:'httpres',id:m.id,status:200,headers:{'content-type':'text/javascript'},body:te.encode('export default {};')});return;
+      }
       /* Routing order matters: a real server that owns the port always wins.
        * The static/compiled preview path is only a fallback for ports with no
        * listener, so an asset-module request can never hijack a response from a

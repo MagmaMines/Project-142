@@ -2,6 +2,9 @@
   'use strict';
   const config = window.__BEOWNIR_PREVIEW_CONFIG__;
   if (!config) return;
+  // Capture the native fetch before window.fetch is overridden below — loadModuleUrl
+  // needs it to decode data: URLs (the virtual fetch rejects non-virtual origins).
+  const nativeFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
   const virtualOrigin = 'http://localhost:' + config.port;
   const base = new URL(config.path, virtualOrigin);
   let port, sequence = 0;
@@ -936,11 +939,22 @@
     if (/^data:text\/javascript;base64,/i.test(url)) {
       // atob() throws on multi-MB base64 strings (React + react-dom bundles),
       // causing a fall-through to import(dataUrl) which Chrome rejects with
-      // SyntaxError for large data: URLs. fetch() decodes data: URLs natively
-      // without a size limit, and the blob: URL import handles any size.
-      return fetch(url).then(r => r.text()).then(text =>
-        import(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })))
-      );
+      // SyntaxError for large data: URLs. nativeFetch (captured before the
+      // virtual fetch override) decodes data: URLs without a size limit, and
+      // the blob: URL import handles any size.
+      if (nativeFetch) {
+        return nativeFetch(url).then(r => r.text()).then(text =>
+          import(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })))
+        );
+      }
+      // Fallback for environments without fetch (e.g. test sandboxes): atob
+      // works for small modules. Large bundles should not reach this path in
+      // production because nativeFetch is always available in the browser.
+      try {
+        const b64 = url.slice(url.indexOf(',') + 1);
+        const text = atob(b64);
+        return import(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })));
+      } catch { /* fall through to direct import */ }
     }
     return import(url);
   };
