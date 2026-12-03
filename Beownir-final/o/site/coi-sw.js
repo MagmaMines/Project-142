@@ -661,9 +661,15 @@ async function previewResponse(request, port, path, options = {}) {
       if (data && data.error) reject(new Error(data.error)); else resolve(data);
     };
   });
+  // Mark module requests so the runtime can intercept Vite's generated modules
+  // (/node_modules/.vite/deps/*, /@vite/client) and resolve them from the real
+  // node_modules instead of forwarding them to the dev server, which 504s with
+  // "Outdated Optimize Dep" while it re-optimizes dependencies.
+  const isModuleRequest = /\.(?:[cm]?js|jsx|tsx?|vue)$/.test(path) ||
+    path.startsWith('/@vite/') || path.startsWith('/node_modules/.vite/deps/');
   client.postMessage({
     type: 'beownir-sw-http', port, url: path, method: request.method,
-    headers: reqHeaders, body,
+    headers: reqHeaders, body, asset: isModuleRequest ? 'module' : undefined,
   }, [channel.port2]);
   const result = await reply;
   const respHeaders = new Headers();

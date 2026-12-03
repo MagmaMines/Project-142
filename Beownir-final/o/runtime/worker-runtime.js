@@ -14182,7 +14182,7 @@ self.onmessage=async ev=>{
        * serving it through the virtual socket. Return a no-op module so the preview
        * loads without the HMR client (HMR is not supported in single-file preview). */
       if(m.asset==='module'&&/^\/@vite\/client/.test(m.url)){
-        post({type:'httpres',id:m.id,status:200,headers:{'content-type':'text/javascript'},body:te.encode('export default {};')});return;
+        post({type:'httpres',id:m.id,status:200,headers:{'content-type':'text/javascript'},body:te.encode('const noop=()=>{};const ctx={accept:noop,dispose:noop,prune:noop,decline:noop,invalidate:noop,on:noop,send:noop,data:null};export function injectQuery(url,query){return url;}export function createHotContext(){return ctx;}export function removeColor(){return undefined;}export default {injectQuery,createHotContext,removeColor};')});return;
       }
       /* Routing order matters: a real server that owns the port always wins.
        * The static/compiled preview path is only a fallback for ports with no
