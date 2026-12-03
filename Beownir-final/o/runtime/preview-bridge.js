@@ -949,6 +949,10 @@
   };
   window.__beownirDynamicImport = async spec => {
     const text = String(spec);
+    // Blob URLs are modules this bridge already rewrote (loadModuleUrl converts
+    // large data: URLs to blob: URLs). They must be imported natively — fetching
+    // them through the virtual server would return the preview document instead.
+    if (/^blob:/i.test(text)) return import(text);
     if (/^data:/i.test(text)) return loadModuleUrl(text);
     const url = new URL(text, virtualOrigin + '/');
     if (/^https?:$/i.test(url.protocol) && url.origin !== virtualOrigin) throw new TypeError('External module imports are disabled in the preview: ' + text);
