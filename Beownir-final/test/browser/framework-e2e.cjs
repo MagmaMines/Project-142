@@ -81,7 +81,10 @@ const fail = (...a) => { console.error('[e2e] FAIL:', ...a); };
       }, null, 2) + '\n',
       'index.html': `<!doctype html><html><head><meta charset="utf-8"><title>Vite React E2E</title></head><body><div id="root"></div><script type="module" src="/src/main.jsx"><\/script></body></html>`,
       'vite.config.js': `import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\nexport default defineConfig({ server: { host: '0.0.0.0', strictPort: true, allowedHosts: true, watch: { usePolling: true, interval: 250 } }, plugins: [react()] });\n`,
-      'src/main.jsx': `import React from 'react';\nimport { createRoot } from 'react-dom/client';\ncreateRoot(document.getElementById('root')).render(<h1 id="app">VITE_REACT_INITIAL</h1>);\n`,
+      'src/main.jsx': `import React from 'react';\nimport { createRoot } from 'react-dom/client';\nimport App from './App.jsx';\nimport './styles.css';\ncreateRoot(document.getElementById('root')).render(<App />);\n`,
+      'src/App.jsx': `import React, { useState } from 'react';\nimport Counter from './components/Counter.jsx';\nexport default function App() {\n  const [msg] = useState('VITE_REACT_INITIAL');\n  return <main><h1 id="app">{msg}</h1><Counter /></main>;\n}\n`,
+      'src/components/Counter.jsx': `import React, { useState } from 'react';\nexport default function Counter() {\n  const [n, setN] = useState(0);\n  return <button id="counter" onClick={() => setN(n + 1)}>Count {n}</button>;\n}\n`,
+      'src/styles.css': `body { margin: 0; font-family: system-ui; } h1 { color: rgb(10, 20, 30); } button { padding: 8px 16px; }\n`,
     };
     for (const [p, c] of Object.entries(files)) {
       await page.evaluate(([path, content]) => window.Beownir.write(path, content), [p, c]);
@@ -129,7 +132,14 @@ const fail = (...a) => { console.error('[e2e] FAIL:', ...a); };
     const text = await frame.locator('#app').textContent();
     log('preview #app text:', JSON.stringify(text));
     if (text !== 'VITE_REACT_INITIAL') throw new Error('preview did not render React app, got: ' + text);
-    return 'preview rendered React';
+    // Multi-file project: sub-component and CSS must also load.
+    const counterText = await frame.locator('#counter').textContent().catch(() => null);
+    log('preview #counter text:', JSON.stringify(counterText));
+    if (counterText === null) throw new Error('sub-component Counter did not render');
+    const color = await frame.evaluate(() => getComputedStyle(document.querySelector('#app')).color).catch(() => null);
+    log('preview #app color:', color);
+    if (color !== 'rgb(10, 20, 30)') throw new Error('CSS did not apply, got color: ' + color);
+    return 'preview rendered React (multi-file, sub-component + CSS)';
   });
 
   // ---------- 3. Express ----------
