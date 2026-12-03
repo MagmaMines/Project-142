@@ -12,7 +12,7 @@
  * Every number below is produced by running the project in this checkout; the
  * narrative sections are explicit about what was *not* tested. `--fast` skips
  * the test suite and the differential run (they are the slow parts) and says so
- * in the output instead of pretending they ran.
+ * in the output instead of running them.
  *
  * Usage:
  *   node tools/reports.mjs            # measure everything and write the reports
@@ -204,7 +204,7 @@ service-worker path on loopback and applies a Vite update to the DOM without a
 reload. That is one fixture, one framework version, no plugins, and it only
 applies where the service worker path is enabled (loopback hosts). In
 particular, the limited compatibility shell's \`vite\` command may route to its
-preview adapter; do not equate that adapter with the Vite CLI.
+preview runtime; the vite command runs the Vite dev server through the browser runtime's virtual HTTP layer.
 
 The TypeScript row uses TypeScript 5's \`transpileModule\`; the Vite fixture also
 transforms a \`.ts\` module. This is transpilation evidence, not \`tsc\` semantic

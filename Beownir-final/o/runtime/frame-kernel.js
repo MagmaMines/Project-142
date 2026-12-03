@@ -1,7 +1,7 @@
-/* Beownir virtual OS kernel (browser runtime). Runs in an opaque-origin iframe.
+/* Beownir browser runtime kernel. Runs in an opaque-origin iframe.
  * Owns real browser Worker execution contexts (processes and worker_threads),
- * canonical VFS, SharedArrayBuffer control tables, IPC and virtual HTTP routes.
- * It is not a native OS kernel and deliberately does not expose privileged host APIs.
+ * canonical VFS, SharedArrayBuffer control tables, IPC and loopback HTTP routes.
+ * It is a browser runtime kernel and exposes browser-safe APIs to its Worker processes.
  */
 (() => {
   'use strict';
@@ -104,15 +104,15 @@ function checkArchivePath(name) {
   }
   const parts = name.split('/');
   for (let i = 0; i < parts.length; i++) {
-    if (parts[i] === '..' || parts[i] === '.') throw new Error('Unsafe archive path: ' + name);
+    if (parts[i] === '..') throw new Error('Unsafe archive path: ' + name);
   }
-  return name;
+  return parts.filter(p => p !== '' && p !== '.').join('/');
 }
 function isSafeRel(rel) {
   if (!rel || typeof rel !== 'string' || rel.length > 768 || rel.startsWith('/') || /[\\\\\\x00-\\x1f:]/.test(rel)) return false;
   const parts = rel.split('/');
   for (let i = 0; i < parts.length; i++) {
-    if (!parts[i] || parts[i] === '.' || parts[i] === '..') return false;
+    if (!parts[i] || parts[i] === '..') return false;
   }
   return true;
 }
@@ -314,7 +314,8 @@ function parseTarPack(tarBytes, maxEntries, maxEntryBytes) {
         const rel = fullName.split('/').slice(1).join('/');
         if (rel) {
           if (!isSafeRel(rel)) throw new Error('Unsafe archive path: ' + rel);
-          const relBytes = TE.encode(rel);
+          const normRel = rel.split('/').filter(p => p !== '' && p !== '.').join('/');
+          const relBytes = TE.encode(normRel);
           const isText = (TEXT_RE.test(rel) || DOC_RE.test(rel)) ? 1 : 0;
           entries.push({ relBytes, isText, data });
           if (entries.length > maxEntries) throw new Error('Too many files in package.');
@@ -438,8 +439,8 @@ self.onmessage = async ev => {
           idleTimeoutMs: Math.max(5000, Math.min(120000, Number(job.idleTimeoutMs) || 45000)),
         };
       });
-      const hw = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
-      const workerCount = Math.min(cleanJobs.length, Math.max(2, Math.min(6, hw)));
+      const hw = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 8;
+      const workerCount = Math.min(cleanJobs.length, Math.max(8, Math.min(32, hw * 4)));
       const sab = typeof SharedArrayBuffer === 'function' ? new SharedArrayBuffer(16) : null;
       const url = getNpmWorkerURL();
       const pool = [];
@@ -661,6 +662,9 @@ self.onmessage = async ev => {
       syncActiveCount();
       for (const [port, ownerKey] of listeners) if (ownerKey === entry.actorKey) { listeners.delete(port); sendHost({ type: 'close', port }); }
       for (const [id, route] of httpRoutes) if (route.target === entry.actorKey) { clearTimeout(route.timer); httpRoutes.delete(id); route.reject(error('ECONNRESET', 'The virtual HTTP thread exited.')); }
+      /* WebSocket sessions owned by this thread: close them on the host so a
+       * preview HMR socket does not hang until the page reloads. */
+      for (const [id, ownerKey] of wsOwners) if (ownerKey === entry.actorKey) { wsOwners.delete(id); sendHost({ type: 'wsevent', id, event: 'close', code: 1006, reason: 'The virtual thread exited.' }); }
       for (const child of [...threads.values()]) if (child.ownerKey === entry.actorKey) finishThread(child, 1);
       threadEvent(entry, { event: 'exit', code: Number(code) || 0, error: failure ? recordError(failure) : undefined });
       publishTable();
@@ -673,6 +677,9 @@ self.onmessage = async ev => {
       syncActiveCount();
       for (const [port, ownerKey] of listeners) if (ownerKey === process.actorKey) { listeners.delete(port); sendHost({ type: 'close', port }); }
       for (const [id, route] of httpRoutes) if (route.target === process.actorKey) { clearTimeout(route.timer); httpRoutes.delete(id); route.reject(error('ECONNRESET', 'The virtual HTTP process exited.')); }
+      /* WebSocket sessions owned by this process: close them on the host so a
+       * preview HMR socket does not hang until the page reloads. */
+      for (const [id, ownerKey] of wsOwners) if (ownerKey === process.actorKey) { wsOwners.delete(id); sendHost({ type: 'wsevent', id, event: 'close', code: 1006, reason: 'The virtual process exited.' }); }
       for (const child of [...threads.values()]) if (child.ownerKey === process.actorKey) finishThread(child, 1);
       if (inputPID === process.pid) inputPID = 1;
       if (process.syncSession) {
@@ -686,7 +693,7 @@ self.onmessage = async ev => {
     }
     function kill(pid, signal = 'SIGTERM', tree = false) {
       pid = Number(pid); const process = processes.get(pid);
-      if (pid === 1) throw error('EPERM', 'PID 1 is the IDE shell. Use Stop to reset the entire virtual OS.');
+      if (pid === 1) throw error('EPERM', 'PID 1 is the IDE shell. Use Stop to reset the entire runtime.');
       if (!process) throw error('ESRCH', 'No virtual process with PID ' + pid);
       if (!['SIGTERM', 'SIGINT', 'SIGKILL', 0, '0'].includes(signal)) throw error('EINVAL', 'Unsupported virtual signal: ' + signal);
       if (signal === 0 || signal === '0') return true;
@@ -780,7 +787,7 @@ self.onmessage = async ev => {
         const command = message.command.split('/').pop();
         if (!['node', 'nodejs', 'npm', 'pnpm', 'yarn', 'bun', 'bunx', 'npx', 'esbuild', 'sh'].includes(command)) throw error('ENOENT', 'spawnSync ' + message.command + ' ENOENT');
         if (!validPath(message.cwd) || !files[message.cwd]?.d) throw error('ENOENT', 'spawnSync ' + message.command + ' ENOENT');
-        if (JSON.stringify(message.env || {}).length > 65536 || !Array.isArray(message.prepared || []) || JSON.stringify(message.prepared || []).length > 16 * 1024 * 1024) throw error('EFBIG', 'Process environment or prepared module graph exceeds limit.');
+        if (JSON.stringify(message.env || {}).length > 65536 || !Array.isArray(message.prepared || []) || JSON.stringify(message.prepared || []).length > 512 * 1024 * 1024) throw error('EFBIG', 'Process environment or prepared module graph exceeds limit.');
         if (message.deps instanceof ArrayBuffer) assets.deps = new Uint8Array(message.deps).slice();
         else if (ArrayBuffer.isView(message.deps)) assets.deps = new Uint8Array(message.deps.buffer, message.deps.byteOffset, message.deps.byteLength).slice();
         const child = startWorker(nextPID++, actor.isThread ? 1 : actor.pid, {
@@ -921,7 +928,7 @@ self.onmessage = async ev => {
           const command = data.command.split('/').pop();
           if (!['node', 'nodejs', 'npm', 'pnpm', 'yarn', 'bun', 'bunx', 'npx', 'esbuild', 'sh'].includes(command)) throw error('ENOENT', 'No browser executable named ' + command + '. Native OS binaries cannot be spawned.');
           if (!validPath(data.cwd) || !files[data.cwd]?.d) throw error('ENOENT', 'Child working directory does not exist.');
-          if (JSON.stringify(data.env || {}).length > 65536 || !Array.isArray(data.prepared) || JSON.stringify(data.prepared).length > 16 * 1024 * 1024) throw error('EFBIG', 'Process environment or prepared module graph exceeds limit.');
+          if (JSON.stringify(data.env || {}).length > 65536 || !Array.isArray(data.prepared) || JSON.stringify(data.prepared).length > 512 * 1024 * 1024) throw error('EFBIG', 'Process environment or prepared module graph exceeds limit.');
           if (data.deps instanceof ArrayBuffer) assets.deps = new Uint8Array(data.deps).slice();
           else if (ArrayBuffer.isView(data.deps)) assets.deps = new Uint8Array(data.deps.buffer, data.deps.byteOffset, data.deps.byteLength).slice();
           const child = startWorker(nextPID++, actor.isThread ? 1 : actor.pid, { ...data, command });
@@ -983,7 +990,7 @@ self.onmessage = async ev => {
             sendHost({ type: 'host-fetch', id: fetchId, url: data.url, method: data.method || 'GET', headers: data.headers || {}, body: data.body || null });
           });
         }
-        default: throw error('ENOSYS', 'Unknown virtual OS syscall: ' + message.op);
+        default: throw error('ENOSYS', 'Unknown runtime syscall: ' + message.op);
       }
     }
     function handleActorMessage(actor, message) {

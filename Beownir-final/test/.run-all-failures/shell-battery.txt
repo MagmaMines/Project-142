@@ -1,0 +1,2 @@
+$ npm view express
+timed out with no output
