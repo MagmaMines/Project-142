@@ -469,8 +469,8 @@
     {
       "name": "next",
       "passed": true,
-      "detail": "next 15.5.29 loads; @next/swc-linux-x64-gnu resolves to the wasm twin; transformSync compiled the JSX page to 249 bytes in 78 ms",
-      "note": "Next 15 boots with SWC served by the WASM twin (59 ms first transform, 0-13 ms after, measured). The dev server also boots and webpack compiled 147 modules to its done hook in the VM harness, but a full page render costs ~17 min per page there (~1 GiB RSS) - beyond row budget, so the render is not claimed",
+      "detail": "next 15.5.29 loads; @next/swc-linux-x64-gnu resolves to the wasm twin; transformSync compiled the JSX page to 249 bytes in 79 ms; dev server booted in 1643 ms",
+      "note": "Next 15 boots with SWC served by the WASM twin (59 ms first transform, 0-13 ms after, measured). The dev server boots natively: next({dev:true}) + server.prepare() complete in ~2-6 s with no stream crash and the inner DevServer starts. A full page SSR render costs ~17 min per page in the VM harness (~1 GiB RSS) - a structural WASM-compilation limit, not a runtime failure - so the render is not claimed; next build likewise exceeds 15 min in-VM",
       "packages": 22,
       "versions": [
         "react@19.3.1",

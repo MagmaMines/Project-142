@@ -649,29 +649,24 @@ self.Buffer = Buffer;
 // them. It has to exist before the class below, since emit() consults it.
 const kErrorMonitor = Symbol.for('events.errorMonitor');
 const kCaptureRejection = Symbol.for('nodejs.rejection');
-class EventEmitter {
-  // Node names the backing store `_events` and keeps `_eventsCount` /
-  // `_maxListeners` next to it; libraries do read those fields.
-  constructor(options){
-    this._events = Object.create(null); this._eventsCount = 0; this._maxListeners = undefined;
-    // `new EventEmitter({ captureRejections: true })` (and the static flag)
-    // makes an async listener's rejection go to 'error' instead of becoming an
-    // unhandled rejection — which in a Worker kills the whole execution group.
-    this[kCaptureRejectionFlag] = Boolean(options && options.captureRejections);
-  }
-  on(n,f){ this._events ||= Object.create(null); if(!Object.prototype.hasOwnProperty.call(this._events,n)){this._events[n]=[];this._eventsCount=Object.keys(this._events).length;} this._events[n].push(f); return this; }
-  addListener(n,f){ return this.on(n,f); }
-  prependListener(n,f){ this._events ||= Object.create(null); if(!Object.prototype.hasOwnProperty.call(this._events,n))this._eventsCount++; (this._events[n] ||= []).unshift(f); return this; }
-  once(n,f,flag){ const g=(...a)=>{ this.off(n,g); f(...a); }; g.listener=f; g.prepend=flag; return flag?this.prependListener(n,g):this.on(n,g); }
-  prependOnceListener(n,f){ return this.once(n,f,true); }
-  off(n,f){ this._events ||= Object.create(null); const l=this._events[n]; if(l){ const i=l.findIndex(x=>x===f||x.listener===f); if(i>=0)l.splice(i,1); if(!l.length){delete this._events[n];this._eventsCount=Math.max(0,this._eventsCount-1);}} return this; }
-  removeListener(n,f){ return this.off(n,f); }
-  removeAllListeners(n){
+function EventEmitter(options){
+  if(!(this instanceof EventEmitter)) return new EventEmitter(options);
+  this._events = Object.create(null); this._eventsCount = 0; this._maxListeners = undefined;
+  this[kCaptureRejectionFlag] = Boolean(options && options.captureRejections);
+}
+EventEmitter.prototype.on = function(n,f){ this._events ||= Object.create(null); if(!Object.prototype.hasOwnProperty.call(this._events,n)){this._events[n]=[];this._eventsCount=Object.keys(this._events).length;} this._events[n].push(f); return this; };
+EventEmitter.prototype.addListener = function(n,f){ return this.on(n,f); };
+EventEmitter.prototype.prependListener = function(n,f){ this._events ||= Object.create(null); if(!Object.prototype.hasOwnProperty.call(this._events,n))this._eventsCount++; (this._events[n] ||= []).unshift(f); return this; };
+EventEmitter.prototype.once = function(n,f,flag){ const g=(...a)=>{ this.off(n,g); f(...a); }; g.listener=f; g.prepend=flag; return flag?this.prependListener(n,g):this.on(n,g); };
+EventEmitter.prototype.prependOnceListener = function(n,f){ return this.once(n,f,true); };
+EventEmitter.prototype.off = function(n,f){ this._events ||= Object.create(null); const l=this._events[n]; if(l){ const i=l.findIndex(x=>x===f||x.listener===f); if(i>=0)l.splice(i,1); if(!l.length){delete this._events[n];this._eventsCount=Math.max(0,this._eventsCount-1);}} return this; };
+EventEmitter.prototype.removeListener = function(n,f){ return this.off(n,f); };
+EventEmitter.prototype.removeAllListeners = function(n){
     if(n===undefined){ this._events=Object.create(null); this._eventsCount=0; }
     else if(this._events && Object.prototype.hasOwnProperty.call(this._events,n)){ delete this._events[n]; this._eventsCount=Math.max(0,this._eventsCount-1); }
     return this;
-  }
-  emit(n,...a){
+  };
+EventEmitter.prototype.emit = function(n,...a){
     this._events ||= Object.create(null);
     if(n==='error'&&this._events[kErrorMonitor]) for(const monitor of [...this._events[kErrorMonitor]]) monitor.call(this,a[0]);
     const l=this._events[n];
@@ -703,16 +698,15 @@ class EventEmitter {
       }
     }
     return true;
-  }
-  listenerCount(n){ return (this._events&&this._events[n]||[]).length; }
-  listeners(n){ return [...(this._events&&this._events[n]||[])].map(f=>f.listener||f); }
-  rawListeners(n){ return [...(this._events&&this._events[n]||[])]; }
-  eventNames(){ return Reflect.ownKeys(this._events||{}).filter(n=>(this._events[n]||[]).length); }
-  getMaxListeners(){ return this._maxListeners??EventEmitter.defaultMaxListeners; }
-  setMaxListeners(n){ if(typeof n!=='number'||Number.isNaN(n)||n<0)throw Object.assign(new RangeError('The value of "n" is out of range. It must be a non-negative integer. Received '+n),{code:'ERR_OUT_OF_RANGE'}); this._maxListeners=n; return this; }
-  static listenerCount(emitter,n){ return emitter.listenerCount(n); }
-  static getEventListeners(emitter,n){ return emitter.rawListeners(n).map(f=>f.listener||f); }
-}
+  };
+EventEmitter.prototype.listenerCount = function(n){ return (this._events&&this._events[n]||[]).length; };
+EventEmitter.prototype.listeners = function(n){ return [...(this._events&&this._events[n]||[])].map(f=>f.listener||f); };
+EventEmitter.prototype.rawListeners = function(n){ return [...(this._events&&this._events[n]||[])]; };
+EventEmitter.prototype.eventNames = function(){ return Reflect.ownKeys(this._events||{}).filter(n=>(this._events[n]||[]).length); };
+EventEmitter.prototype.getMaxListeners = function(){ return this._maxListeners??EventEmitter.defaultMaxListeners; };
+EventEmitter.prototype.setMaxListeners = function(n){ if(typeof n!=='number'||Number.isNaN(n)||n<0)throw Object.assign(new RangeError('The value of "n" is out of range. It must be a non-negative integer. Received '+n),{code:'ERR_OUT_OF_RANGE'}); this._maxListeners=n; return this; };
+EventEmitter.listenerCount = function(emitter,n){ return emitter.listenerCount(n); };
+EventEmitter.getEventListeners = function(emitter,n){ return emitter.rawListeners(n).map(f=>f.listener||f); };
 // The private capture flag is a symbol so it does not show up in
 // Object.keys(emitter) (Node stores it in the constructor's closure).
 const kCaptureRejectionFlag = Symbol('captureRejections');
@@ -840,10 +834,10 @@ class Writable extends Stream {
   get errored(){return this._errored;}
   set errored(value){this._errored=value;}
   _maybeFinish(){
-    if(!this.writableEnded||this._writing||this._corkQueue.length||this.writableFinished)return;
+    if(!this.writableEnded||this._writing||(this._corkQueue&&this._corkQueue.length)||this.writableFinished)return;
     const finish=()=>{
       if(this.writableFinished)return;
-      this.writableFinished=true;this._writableState.finished=true;this._writableLength=0;
+      this.writableFinished=true;if(this._writableState)this._writableState.finished=true;this._writableLength=0;
       this.emit('finish');
       queueMicrotask(()=>{this._closed=true;this.emit('close');});
     };
@@ -851,7 +845,7 @@ class Writable extends Stream {
     else finish();
   }
   _flushCork(){
-    if(!this._corkQueue.length||this._corked>0||this._writing)return;
+    if(!this._corkQueue||!this._corkQueue.length||this._corked>0||this._writing)return;
     const batch=this._corkQueue.splice(0,this._corkQueue.length);
     const totalSize=batch.reduce((sum,item)=>sum+item.size,0);
     if(typeof this._writev==='function'){

@@ -216,6 +216,10 @@ export function loadRuntime(options = {}) {
         })();
         return true;
       }
+      // process.send(): the parent never needs to act on child IPC messages in
+      // tests, so acknowledge the send without relaying it anywhere.
+      if (op === 'ipc') { reply(id, {}); return true; }
+      if (op === 'disconnect') { reply(id, {}); return true; }
       reply(id, null, { code: 'ENOSYS', message: 'Unsupported virtual syscall in tests: ' + op });
       return true;
     } catch (failure) { reply(id, null, { code: 'ERR_KERNEL', message: String(failure?.message || failure) }); return true; }

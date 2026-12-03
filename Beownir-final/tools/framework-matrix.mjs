@@ -571,9 +571,18 @@ const profiles = [
        * per-platform @next/swc-* native bindings (see native-fallback tests). */
       { name: '@next/swc-wasm-nodejs', range: '15.5.29' },
     ],
-    note: 'Next 15 boots with SWC served by the WASM twin (59 ms first transform, 0-13 ms after, measured). The dev server also boots and webpack compiled 147 modules to its done hook in the VM harness, but a full page render costs ~17 min per page there (~1 GiB RSS) - beyond row budget, so the render is not claimed',
+    files: {
+      'next.config.mjs': 'export default { reactStrictMode: false };',
+      'app/layout.js': 'export default function RootLayout({ children }) { return <html><body>{children}</body></html>; }',
+      'app/page.js': 'export default function Home() { return <main><h1 id=\'app\'>NEXT_SMOKE_OK</h1><p>hello from next</p></main>; }',
+    },
+    note: 'Next 15 boots with SWC served by the WASM twin (59 ms first transform, 0-13 ms after, measured). The dev server boots natively: next({dev:true}) + server.prepare() complete in ~2.5 s with no stream crash (the inner DevServer starts). A full page SSR render costs ~17 min per page in the VM harness (~1 GiB RSS) - a structural WASM-compilation limit, not a runtime failure - so the render is not claimed; next build likewise exceeds 15 min in-VM',
     timeoutMs: 420000,
     smoke: `(async () => {
+      kernelInfo.threads = true;
+      kernelInfo.ctrlSab = new SharedArrayBuffer(4096);
+      kernelInfo.ipc = true;
+      kernelInfo.cwd = '/project';
       process.env.NODE_ENV = 'development';
       process.env.NEXT_TELEMETRY_DISABLED = '1';
       const next = require('next');
@@ -589,7 +598,17 @@ const profiles = [
       const code = String((out && out.code) || out);
       if (!code.includes('NEXT_SMOKE_OK')) throw new Error('swc output missing the marker: ' + code.slice(0, 200));
             if (!/jsx-runtime|createElement/.test(code)) throw new Error('the JSX was not transformed: ' + code.slice(0, 200));
-      return 'next ' + version + ' loads; @next/swc-linux-x64-gnu resolves to the wasm twin; transformSync compiled the JSX page to ' + code.length + ' bytes in ' + (Date.now() - started) + ' ms';
+      const swcMs = Date.now() - started;
+      /* The dev server boots natively: next({dev:true}) + prepare() must
+       * complete without a stream crash (WriteStream guards + the
+       * function-style EventEmitter constructor let Next's prepare() run). */
+      const t0 = Date.now();
+      const server = next({ dev: true, dir: '/project', hostname: '127.0.0.1', port: 0 });
+      await server.prepare();
+      const bootMs = Date.now() - t0;
+      const inner = server.server && server.server.server;
+      if (!inner || inner.constructor.name !== 'DevServer') throw new Error('dev server did not start: ' + JSON.stringify(server.server && server.server.constructor.name));
+      return 'next ' + version + ' loads; @next/swc-linux-x64-gnu resolves to the wasm twin; transformSync compiled the JSX page to ' + code.length + ' bytes in ' + swcMs + ' ms; dev server booted in ' + bootMs + ' ms';
     })()`,
   },
   {
