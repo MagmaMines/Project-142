@@ -1,0 +1,58 @@
+$ npm start dev (reported failure)
+[2m> nuxt dev --host 0.0.0.0 --port 3400[0m
+│                                                                   6:11:20 PM
+▲  Changing NODE_ENV from production to development, to avoid unintended behavior.
+
+[6:11:21 PM]  ERROR  Cannot find native binding. npm has a bug related to optional dependencies (https://github.com/npm/cli/issues/4828). Please try npm i again after removing both package-lock.json and node_modules directory.
+
+    at eval (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:601:34)
+    at eval (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:9:49)
+    at Module.eval (node_modules/rolldown/dist/shared/parse-B7LUicIJ.mjs:3:46)
+    at loadEsmFile (runtime-source.js:11347:8)
+    at loadFile (runtime-source.js:11431:44)
+    at importModule (runtime-source.js:11252:25)
+    at importEsm (runtime-source.js:11261:79)
+    at runtime-source.js:11348:15
+    at Module.eval (node_modules/rolldown/dist/utils-index.mjs:1:178)
+    at loadEsmFile (runtime-source.js:11347:8)
+
+  [cause]: Cannot find module '@rolldown/binding-wasm32-wasi' from '/project/node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs'
+  → try: npm install @rolldown
+
+      at eval (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:495:18)
+      at Array.reduce (<anonymous>)
+      at createLoadErrorChain (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:488:17)
+      at eval (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:602:18)
+      at eval (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:9:49)
+      at Module.eval (node_modules/rolldown/dist/shared/parse-B7LUicIJ.mjs:3:46)
+      at loadEsmFile (runtime-source.js:11347:8)
+      at loadFile (runtime-source.js:11431:44)
+      at importModule (runtime-source.js:11252:25)
+      at importEsm (runtime-source.js:11261:79)
+
+    [cause]: Cannot find module './rolldown-binding.wasi.cjs' from '/project/node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs'
+  → try: npm install .
+
+        at eval (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:495:18)
+        at Array.reduce (<anonymous>)
+        at createLoadErrorChain (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:488:17)
+        at eval (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:602:18)
+        at eval (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:9:49)
+        at Module.eval (node_modules/rolldown/dist/shared/parse-B7LUicIJ.mjs:3:46)
+        at loadEsmFile (runtime-source.js:11347:8)
+        at loadFile (runtime-source.js:11431:44)
+        at importModule (runtime-source.js:11252:25)
+        at importEsm (runtime-source.js:11261:79)
+
+      [cause]: Unsupported OS: browser, architecture: wasm32
+
+          at eval (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:495:18)
+          at Array.reduce (<anonymous>)
+          at createLoadErrorChain (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:488:17)
+          at eval (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:602:18)
+          at eval (node_modules/rolldown/dist/shared/binding-BMtuZhvP.mjs:9:49)
+          at Module.eval (node_modules/rolldown/dist/shared/parse-B7LUicIJ.mjs:3:46)
+          at loadEsmFile (runtime-source.js:11347:8)
+          at loadFile (runtime-source.js:11431:44)
+          at importModule (runtime-source.js:11252:25)
+          at importEsm (runtime-source.js:11261:79)
