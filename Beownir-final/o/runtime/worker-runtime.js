@@ -11389,8 +11389,26 @@ function transformCjsDynamicImport(source) {
 
 /* Conditions Node tries, in order, for require(); `browser` wins over `import`
  * because this runtime runs in a browser worker. */
-const ESM_CONDITIONS = ['node', 'require', 'default', 'browser', 'import'];
-const ESM_IMPORT_CONDITIONS = ['node', 'import', 'default', 'browser', 'require'];
+/* `react-server` is an opt-in condition, exactly like Node's --conditions
+ * react-server flag. It must NOT be always-on: under it, react-dom/server
+ * resolves to the RSC-variant build whose renderToString expects a React
+ * Server environment and throws on 'recentlyCreatedOwnerStacks'. Regular SSR
+ * (renderToString / renderToReadableStream) uses the default conditions.
+ * Opt in with BEOWNIR_REACT_SERVER=1 (or --conditions react-server) when
+ * rendering React Server Component payloads via react-server-dom-webpack.
+ * Evaluated lazily (not as a const) so the env var can be set after boot. */
+function activeConditions(kind) {
+  const reactServer = String(processObj.env.BEOWNIR_REACT_SERVER || '') === '1';
+  if (kind === 'import') {
+    return reactServer
+      ? ['node', 'react-server', 'import', 'default', 'browser', 'require']
+      : ['node', 'import', 'default', 'browser', 'require'];
+  }
+  return reactServer
+    ? ['node', 'react-server', 'require', 'default', 'browser', 'import']
+    : ['node', 'require', 'default', 'browser', 'import'];
+}
+/* Evaluated lazily at each resolution site so the env var can be toggled after boot. */
 
 /* --- package.json resolution (exports, conditions, subpaths) --- */
 function readPackageJson(dir) {
@@ -11430,7 +11448,7 @@ function resolvePackageImport(spec, fromFile) {
   while (true) {
     const json = readPackageJson(dir);
     if (json) {
-      const target = json.imports ? packageExportsTarget(json.imports, spec, ESM_CONDITIONS) : null;
+      const target = json.imports ? packageExportsTarget(json.imports, spec, activeConditions('import')) : null;
       if (target) {
         /* An "imports" target may be a relative path or another bare package. */
         if (target.startsWith('.')) { const file = tryFiles(normalize(dir + '/' + target)); if (file) return file; }
@@ -11455,7 +11473,7 @@ function packageEntry(pkgDir, subpath) {
   const json = readPackageJson(pkgDir);
   if (!json) return null;
   if (json.exports) {
-    const target = packageExportsTarget(json.exports, subpath, ESM_CONDITIONS);
+    const target = packageExportsTarget(json.exports, subpath, activeConditions('require'));
     if (target) { const file = tryFiles(normalize(pkgDir + '/' + target)); if (file) return file; }
     if (subpath !== '.') return null; // "exports" is authoritative for subpaths
   }
