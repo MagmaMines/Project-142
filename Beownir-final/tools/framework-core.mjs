@@ -293,5 +293,24 @@ export async function installTree(packages, { concurrency = 6, log = () => {}, n
     }
   };
   await Promise.all(Array.from({ length: concurrency }, worker));
+  // Post-install patches for frameworks that need runtime accommodations in
+  // the browser. Next.js's SWC loader uses dynamic import() to load the WASM
+  // binding, which the browser runtime's eval-based execution cannot provide.
+  // Patch it to use require() instead and force the WASM fallback path.
+  const swcIndexKey = 'node_modules/next/dist/build/swc/index.js';
+  if (files[swcIndexKey]) {
+    let swcSrc = files[swcIndexKey];
+    const oldImport = 'const importedRawBindings = await import((0, _url.pathToFileURL)(pkgPath).toString());';
+    const newImport = 'const importedRawBindings = require(pkgPath);';
+    if (swcSrc.includes(oldImport)) {
+      swcSrc = swcSrc.replace(oldImport, newImport);
+    }
+    const oldCond = 'const shouldLoadWasmFallbackFirst = !disableWasmFallback && useWasmBinary || unsupportedPlatform || isWebContainer;';
+    const newCond = 'const shouldLoadWasmFallbackFirst = true;';
+    if (swcSrc.includes(oldCond)) {
+      swcSrc = swcSrc.replace(oldCond, newCond);
+    }
+    files[swcIndexKey] = swcSrc;
+  }
   return { files, installed, failures };
 }

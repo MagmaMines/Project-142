@@ -10,6 +10,33 @@ let FS = Object.create(null);          // path -> {c:string|Uint8Array, d:bool}
 FS['/'] = { d: true, m: Date.now() };  // the virtual root always exists, like a real filesystem
 let CWD = '/project';
 const te = new TextEncoder(), td = new TextDecoder();
+
+// The runtime's native TextEncoder.prototype.encodeInto reports read = arg.length
+// even when the target view is too small, which silently drops trailing bytes.
+// Patch the prototype so encodeInto correctly reports how many characters fit.
+if (typeof TextEncoder.prototype.encodeInto === 'function') {
+  const _origEncodeInto = TextEncoder.prototype.encodeInto;
+  TextEncoder.prototype.encodeInto = function (arg, view) {
+    const result = _origEncodeInto.call(this, arg, view);
+    if (result.read === arg.length && result.written < this.encode(arg).length) {
+      // The native implementation consumed the whole string but only wrote a
+      // partial encoding. Find the largest character prefix that fits.
+      let lo = 0, hi = arg.length;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (this.encode(arg.slice(0, mid)).length <= view.length) {
+          lo = mid;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      const fitted = this.encode(arg.slice(0, lo));
+      view.set(fitted);
+      return { read: lo, written: fitted.length };
+    }
+    return result;
+  };
+}
 const isSharedBuffer = buf => typeof SharedArrayBuffer !== 'undefined' && Boolean(buf && (buf instanceof SharedArrayBuffer || Object.prototype.toString.call(buf) === '[object SharedArrayBuffer]'));
 const unsharedView = bytes => (bytes && ArrayBuffer.isView(bytes) && isSharedBuffer(bytes.buffer)
   ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice()
@@ -2539,18 +2566,28 @@ function initBrotliWasm(wasmBytes) {
 
   let cachedTextEncoder = new TextEncoder('utf-8');
 
-  const encodeString = (typeof cachedTextEncoder.encodeInto === 'function'
-      ? function (arg, view) {
-      return cachedTextEncoder.encodeInto(arg, view);
-  }
-      : function (arg, view) {
+  const encodeString = function (arg, view) {
       const buf = cachedTextEncoder.encode(arg);
-      view.set(buf);
-      return {
-          read: arg.length,
-          written: buf.length
-      };
-  });
+      if (buf.length <= view.length) {
+          view.set(buf);
+          return { read: arg.length, written: buf.length };
+      }
+      // The runtime's native encodeInto may report read = arg.length even
+      // when the view is too small, which drops trailing bytes. Find the
+      // largest character prefix whose UTF-8 encoding fits in the view.
+      let lo = 0, hi = arg.length;
+      while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (cachedTextEncoder.encode(arg.slice(0, mid)).length <= view.length) {
+              lo = mid;
+          } else {
+              hi = mid - 1;
+          }
+      }
+      const fitted = cachedTextEncoder.encode(arg.slice(0, lo));
+      view.set(fitted);
+      return { read: lo, written: fitted.length };
+  };
 
   function passStringToWasm0(arg, malloc, realloc) {
 
@@ -6504,24 +6541,105 @@ let pendingQuestion = null;
     return ERRNO_BY_NUMBER.get(Math.abs(Math.trunc(value)));
   };
 
-  /* async_hooks: synchronous AsyncLocalStorage/AsyncResource so request context works. */
+  /* async_hooks: AsyncLocalStorage with async-boundary propagation.
+   *
+   * Node's AsyncLocalStorage propagates the store across await boundaries
+   * via V8's async-resource machinery. A browser has no such hook point, so
+   * the runtime patches Promise.prototype.then: every .then() captures the
+   * current ALS stack and restores it inside the callback. run() keeps the
+   * store on the stack until the callback's Promise resolves, so stores set
+   * inside async callbacks survive awaits. */
+  let __alsStack = [];
+  const __ALS_NO_RESTORE = Symbol('als-no-restore');
+  const __origThen = Promise.prototype.then;
+  Promise.prototype.then = function(onFulfilled, onRejected) {    const snapshot = __alsStack.slice();
+    const wrap = fn => {
+      if (typeof fn !== 'function') return fn;
+      return function(...cbArgs) {
+        const prev = __alsStack;
+        __alsStack = snapshot.slice();
+        let result;
+        try { result = fn.apply(this, cbArgs); }
+        catch (err) { __alsStack = prev; throw err; }
+        if (fn[__ALS_NO_RESTORE]) return result;
+        if (result && typeof result.then === 'function') {
+          return result.then(
+            v => { __alsStack = prev; return v; },
+            e => { __alsStack = prev; throw e; }
+          );
+        }
+        __alsStack = prev;
+        return result;
+      };
+    };
+    return __origThen.call(this, wrap(onFulfilled), wrap(onRejected));
+  };
   class AsyncLocalStorage {
     constructor() { this._store = undefined; this._enabled = true; }
-    getStore() { return this._enabled ? this._store : undefined; }
-    run(store, callback, ...args) {
-      const previous = this._store; this._store = store;
-      try { return callback(...args); } finally { this._store = previous; }
+    getStore() {
+      if (!this._enabled) return undefined;
+      for (let i = __alsStack.length - 1; i >= 0; i--) {
+        if (__alsStack[i].als === this) return __alsStack[i].store;
+      }
+      return this._store;
     }
-    enterWith(store) { this._store = store; }
+    run(store, callback, ...args) {
+      const entry = { als: this, store };
+      __alsStack.push(entry);
+      const prevStore = this._store; this._store = store;
+      const result = callback(...args);
+      if (result && typeof result.then === 'function') {
+        const self = this;
+        // Keep the entry on the stack after the promise resolves: async work
+        // started within this run (stream readers, etc.) may execute after
+        // the promise resolves and must still see the store.
+        const cleanup = v => { self._store = prevStore; return v; };
+        cleanup[__ALS_NO_RESTORE] = true;
+        return result.then(cleanup, e => { self._store = prevStore; throw e; });
+      }
+      // Synchronous run: the store is scoped to the call, like Node's sync ALS.
+      __alsStack = __alsStack.filter(e => e !== entry);
+      this._store = prevStore;
+      return result;
+    }
+    enterWith(store) {
+      const entry = { als: this, store };
+      __alsStack.push(entry);
+      this._store = store;
+    }
     exit(callback, ...args) {
-      const previous = this._store; this._store = undefined;
-      try { return callback(...args); } finally { this._store = previous; }
+      const entry = { als: this, store: undefined };
+      __alsStack.push(entry);
+      const prevStore = this._store; this._store = undefined;
+      const result = callback(...args);
+      if (result && typeof result.then === 'function') {
+        const self = this;
+        const cleanup = v => { __alsStack = __alsStack.filter(e => e !== entry); self._store = prevStore; return v; };
+        cleanup[__ALS_NO_RESTORE] = true;
+        return result.then(cleanup, e => { __alsStack = __alsStack.filter(e => e !== entry); self._store = prevStore; throw e; });
+      }
+      __alsStack = __alsStack.filter(e => e !== entry);
+      this._store = prevStore;
+      return result;
     }
     disable() { this._enabled = false; this._store = undefined; }
     bind(fn) { const self = this; return function bound(...args) { return self.run(self.getStore(), () => fn.apply(this, args)); }; }
     static bind(fn) { return fn; }
     static snapshot() { const store = this._store; return () => { this._store = store; }; }
   }
+  /* queueMicrotask: ReadableStream's internal reader scheduling uses
+   * queueMicrotask, which bypasses Promise.prototype.then. Patch it so the
+   * ALS stack captured at scheduling time is restored inside the callback. */
+  const __origQueueMicrotask = queueMicrotask;
+  queueMicrotask = function(callback) {
+    const snapshot = __alsStack.slice();
+    return __origQueueMicrotask(() => {
+      const prev = __alsStack;
+      __alsStack = snapshot.slice();
+      try { callback(); }
+      finally { __alsStack = prev; }
+    });
+  };
   class AsyncResource {
     constructor(type = 'AsyncResource') { this.type = type; }
     runInAsyncScope(fn, thisArg, ...args) { return fn.apply(thisArg, args); }
@@ -11391,14 +11509,20 @@ function transformCjsDynamicImport(source) {
  * Opt in with BEOWNIR_REACT_SERVER=1 (or --conditions react-server) when
  * rendering React Server Component payloads via react-server-dom-webpack.
  * Evaluated lazily (not as a const) so the env var can be set after boot. */
-function activeConditions(kind) {
+function activeConditions(kind, spec) {
   const reactServer = String(processObj.env.BEOWNIR_REACT_SERVER || '') === '1';
+  /* The react-server export condition is only meaningful for RSC bridge
+   * packages (react-server-dom-*). Applying it to react/react-dom itself
+   * would make require('react') resolve to react.react-server.js, which lacks
+   * server-only APIs like createContext — breaking Next's html-context and
+   * other server code that needs the full React API. */
+  const isRscSpec = reactServer && spec && /^react-server-dom-/.test(spec);
   if (kind === 'import') {
-    return reactServer
+    return isRscSpec
       ? ['node', 'react-server', 'import', 'default', 'browser', 'require']
       : ['node', 'import', 'default', 'browser', 'require'];
   }
-  return reactServer
+  return isRscSpec
     ? ['node', 'react-server', 'require', 'default', 'browser', 'import']
     : ['node', 'require', 'default', 'browser', 'import'];
 }
@@ -11442,7 +11566,7 @@ function resolvePackageImport(spec, fromFile) {
   while (true) {
     const json = readPackageJson(dir);
     if (json) {
-      const target = json.imports ? packageExportsTarget(json.imports, spec, activeConditions('import')) : null;
+      const target = json.imports ? packageExportsTarget(json.imports, spec, activeConditions('import', spec)) : null;
       if (target) {
         /* An "imports" target may be a relative path or another bare package. */
         if (target.startsWith('.')) { const file = tryFiles(normalize(dir + '/' + target)); if (file) return file; }
@@ -11467,7 +11591,10 @@ function packageEntry(pkgDir, subpath) {
   const json = readPackageJson(pkgDir);
   if (!json) return null;
   if (json.exports) {
-    const target = packageExportsTarget(json.exports, subpath, activeConditions('require'));
+    /* Derive the package name from the directory path for the RSC condition
+     * check (e.g. /project/node_modules/react-server-dom-webpack -> react-server-dom-webpack). */
+    const pkgName = pkgDir.split('/').filter(Boolean).pop();
+    const target = packageExportsTarget(json.exports, subpath, activeConditions('require', pkgName));
     if (target) { const file = tryFiles(normalize(pkgDir + '/' + target)); if (file) return file; }
     if (subpath !== '.') return null; // "exports" is authoritative for subpaths
   }
