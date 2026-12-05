@@ -5537,9 +5537,53 @@ function formatShellLine(line) {
  * JSX/TSX transformer). Pure TS without JSX uses the built-in stripTypes
  * tokenizer, which is faster and has no async overhead.
  *
+ * Mirrors NodePod's approach: esbuild-wasm for all TSX/JSX, with a
+ * per-module transform cache, tsconfig.json reading for JSX config,
+ * automatic runtime support, and sourcemaps.
+ *
  * Returns a string for pure TS, or a Promise<string> when esbuild is used
  * (JSX/TSX path). Callers should await the result to cover both paths.
  */
+// Per-module transform cache: key = src hash + options signature
+const __tsTransformCache = new Map();
+
+function __tsCacheKey(src, options) {
+  const loader = (options && options.loader) || '';
+  const filename = (options && options.filename) || '';
+  const jsx = (options && options.jsx) || '';
+  const format = (options && options.format) || '';
+  const target = (options && options.target) || '';
+  const sourcemap = (options && options.sourcemap) ? 'sm' : '';
+  return src.length + ':' + loader + ':' + filename + ':' + jsx + ':' + format + ':' + target + ':' + sourcemap + ':' + src.charCodeAt(0) + src.charCodeAt(src.length - 1 || 0);
+}
+
+function __readTsconfig(filename) {
+  if (!filename) return {};
+  // Walk up from the file's directory looking for tsconfig.json
+  const dir = filename.substring(0, filename.lastIndexOf('/')) || '/';
+  const paths = [dir + 'tsconfig.json'];
+  let cur = dir;
+  for (let i = 0; i < 5; i++) {
+    if (cur === '/' || cur === '') break;
+    cur = cur.substring(0, cur.lastIndexOf('/')) || '/';
+    paths.push(cur + 'tsconfig.json');
+  }
+  for (const p of paths) {
+    try {
+      const cfg = readFileSync(p, 'utf8');
+      const parsed = JSON.parse(cfg);
+      const co = parsed.compilerOptions || {};
+      return {
+        jsxFactory: co.jsxFactory || null,
+        jsxFragmentFactory: co.jsxFragmentFactory || null,
+        jsxImportSource: co.jsxImportSource || null,
+        jsx: co.jsx || null,
+      };
+    } catch (e) { /* not found or invalid */ }
+  }
+  return {};
+}
+
 function typescriptTranspile(src, options) {
   options = options || {};
   // Quick check: does the source contain JSX/TSX syntax?
@@ -5551,24 +5595,60 @@ function typescriptTranspile(src, options) {
 
 async function typescriptTranspileAsync(src, options) {
   options = options || {};
+  const cacheKey = __tsCacheKey(src, options);
+  if (__tsTransformCache.has(cacheKey)) {
+    return __tsTransformCache.get(cacheKey);
+  }
   try {
     const esbuild = await getEsbuildApi();
-    const loader = options.loader || (options.filename && /\.tsx$/.test(options.filename) ? 'tsx' :
-      (options.filename && /\.jsx$/.test(options.filename) ? 'jsx' :
-      (options.filename && /\.ts$/.test(options.filename) ? 'ts' :
+    const filename = options.filename || '';
+    // Read tsconfig.json for JSX config
+    const tscfg = __readTsconfig(filename);
+    const loader = options.loader || (filename && /\.tsx$/.test(filename) ? 'tsx' :
+      (filename && /\.jsx$/.test(filename) ? 'jsx' :
+      (filename && /\.ts$/.test(filename) ? 'ts' :
       /<[A-Za-z_$][\w$.\-]*[\s/>]/.test(src) ? 'tsx' : 'ts')));
-    const result = await esbuild.transform(src, {
+    // Determine JSX mode: 'automatic' if React 17+ detected, else 'transform'
+    const jsxMode = options.jsx || tscfg.jsx || (tryFiles('/project/node_modules/react/package.json') ? 'automatic' : 'transform');
+    const transformOpts = {
       loader,
-      format: 'cjs',
-      target: 'es2020',
-      jsx: 'transform',
-      jsxFragment: 'React.Fragment',
-      sourcemap: false,
-    });
-    return result.code;
+      format: options.format || 'cjs',
+      target: options.target || 'es2020',
+      jsx: jsxMode,
+      sourcemap: options.sourcemap ? 'inline' : false,
+    };
+    // Apply tsconfig JSX factory settings
+    if (tscfg.jsxFactory) transformOpts.jsxFactory = tscfg.jsxFactory;
+    if (tscfg.jsxFragmentFactory) transformOpts.jsxFragment = tscfg.jsxFragmentFactory;
+    if (tscfg.jsxImportSource) transformOpts.jsxImportSource = tscfg.jsxImportSource;
+    // Defaults for transform mode
+    if (!tscfg.jsxFactory && jsxMode === 'transform') transformOpts.jsxFactory = 'React.createElement';
+    if (!tscfg.jsxFragmentFactory && jsxMode === 'transform') transformOpts.jsxFragment = 'React.Fragment';
+    const result = await esbuild.transform(src, transformOpts);
+    const output = result.code || '';
+    if (__tsTransformCache.size > 200) __tsTransformCache.clear();
+    __tsTransformCache.set(cacheKey, output);
+    return output;
   } catch (e) {
     return stripTypes(src);
   }
+}
+
+// TypeScript transpileModule API — same as transpile but accepts the
+// full TypeScript transpile options shape.
+function typescriptTranspileModule(input, transpileOptions) {
+  transpileOptions = transpileOptions || {};
+  const compilerOptions = transpileOptions.compilerOptions || transpileOptions;
+  const options = {
+    filename: transpileOptions.fileName || compilerOptions.fileName || '',
+    loader: transpileOptions.loader || (compilerOptions.jsx === 2 ? 'tsx' : compilerOptions.jsx === 1 ? 'jsx' : 'ts'),
+    format: compilerOptions.module === 1 ? 'esm' : 'cjs',
+    jsx: compilerOptions.jsx === 2 ? 'automatic' : (compilerOptions.jsx === 1 ? 'transform' : 'transform'),
+    sourcemap: !!compilerOptions.sourceMap,
+  };
+  if (compilerOptions.jsxFactory) options.jsxFactory = compilerOptions.jsxFactory;
+  if (compilerOptions.jsxFragmentFactory) options.jsxFragmentFactory = compilerOptions.jsxFragmentFactory;
+  return typescriptTranspile(input, options);
 }
 
 const CORE = {
@@ -5659,7 +5739,7 @@ const CORE = {
   test: (name, fn) => TEST_MODULE.test(name, fn),
   test_module: TEST_MODULE,
   dws: { get DistributionWorkers() { return DistributionWorkers; }, get DWS_THRESHOLD_BYTES() { return DWS_THRESHOLD_BYTES; } },
-  typescript: { transpile: typescriptTranspile, compile: typescriptTranspile, stripTypes: stripTypes, version: '5.0.0' },
+  typescript: { transpile: typescriptTranspile, compile: typescriptTranspile, transpileModule: typescriptTranspileModule, stripTypes: stripTypes, version: '5.0.0' },
 };
 /* ---------- Node compatibility, pass 2 ----------
  * APIs that real frameworks, bundlers and CLIs import at load time. Every entry
