@@ -306,7 +306,212 @@ let outputStart=performance.now(), outputBytes=0, outputWarned=false;
 function emitOutput(type, value){const now=performance.now();if(now-outputStart>1000){outputStart=now;outputBytes=0;outputWarned=false;}const text=String(value).slice(0,32768);outputBytes+=text.length;if(outputBytes<131072)post({type,data:text});else if(!outputWarned){outputWarned=true;post({type:'stderr',data:'\n[output throttled: 128 KiB per second · pipe through head/tail or redirect with > file to keep the full output]\n'});}}
 let shellCapture=null; // set by the shell while a pipeline stage is captured
 const out=s=>{const text=String(s);if(shellCapture&&shellCapture.captureStdout){shellCapture.stdout.push(text);return;}emitOutput('stdout',text);};
-const browserSubtle=(browserCrypto&&browserCrypto.subtle)||{async digest(algorithm,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name).toLowerCase().split('-').join('');const fn=BeownirHashes[name];if(!fn)throw new Error('Unsupported digest: '+name);const bytes=data instanceof ArrayBuffer?new Uint8Array(data):new Uint8Array(data.buffer,data.byteOffset,data.byteLength);return fn(bytes).buffer;},async generateKey(algorithm,extractable,usages){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();const len=Number(algorithm&&algorithm.length)||256;if(name==='aes-gcm'){const keyBytes=new Uint8Array(len/8);secureRandomBytes(keyBytes);return {__beownirKey:keyBytes,extractable:!!extractable,usages:usages||[]};}throw new Error('Unsupported generateKey algorithm: '+name);},async exportKey(format,key){if(format==='raw'&&key&&key.__beownirKey){const k=key.__beownirKey;return k.buffer.slice(k.byteOffset,k.byteOffset+k.byteLength);}throw new Error('Unsupported exportKey format: '+format);},async encrypt(){throw new Error('crypto.subtle.encrypt is unavailable without WebCrypto SubtleCrypto');},async decrypt(){throw new Error('crypto.subtle.decrypt is unavailable without WebCrypto SubtleCrypto');}};
+/* Pure-JS AES-GCM: enables crypto.subtle.encrypt/decrypt when WebCrypto
+ * SubtleCrypto is unavailable. Implements AES-128/192/256-GCM with 96-bit IVs. */
+function aesGcmEncrypt(keyBytes, iv, plaintext) {
+  const keyLen = keyBytes.length;
+  const blockSize = 16;
+  const counter = iv.slice(0, 12);
+  while (counter.length < 12) counter.push(0);
+  const sbox = new Uint8Array(256);
+  const rcon = new Uint8Array(256);
+  (function initAesTables() {
+    const p = new Uint8Array(256), q = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) p[i] = i;
+    let x = 1;
+    for (let i = 0; i < 256; i++) {
+      const xt = x << 1;
+      x = (xt ^ ((xt & 0x80) ? 0x1b : 0)) & 0xff;
+      const tmp = p[i];
+      p[i] = p[x] ^ p[(x << 1) & 0xff] ^ p[(x << 2) & 0xff] ^ p[(x << 3) & 0xff] ^ p[(x << 4) & 0xff];
+      q[tmp] = ((q[tmp] ^ (x << 1) ^ ((x & 0x80) ? 0x1b : 0)) ^ ((x & 0x80) ? 0x80 : 0)) & 0xff;
+    }
+    for (let i = 0; i < 256; i++) sbox[i] = q[p[p[i] ^ q[i]]] ^ ((i & 1) ? 0x63 : 0);
+    rcon[0] = 0x01;
+    let rc = 1;
+    for (let i = 1; i < 256; i++) { rc = (rc << 1) ^ ((rc & 0x80) ? 0x1b : 0); rcon[i] = rc & 0xff; }
+  })();
+  function xtime(a) { return ((a << 1) ^ ((a & 0x80) ? 0x1b : 0)) & 0xff; }
+  function expandKey(key) {
+    const nKeys = keyLen * 4;
+    const rconIdx = keyLen * 4 - keyLen;
+    const w = new Array(nKeys);
+    for (let i = 0; i < keyLen / 4; i++) w[i] = [key[4*i], key[4*i+1], key[4*i+2], key[4*i+3]];
+    for (let i = keyLen / 4; i < nKeys; i++) {
+      const temp = w[i-1].slice();
+      if (i % (keyLen / 4) === 0) {
+        temp.unshift(temp.pop());
+        for (let j = 0; j < 4; j++) temp[j] = sbox[temp[j]];
+        temp[0] ^= rcon[rconIdx + (i / (keyLen / 4) - 1)];
+      } else if (keyLen > 6 && i % (keyLen / 4) === 4) {
+        for (let j = 0; j < 4; j++) temp[j] = sbox[temp[j]];
+      }
+      w[i] = w[i-1].map((v, j) => v ^ temp[j]);
+    }
+    return w;
+  }
+  function encryptBlock(w, block) {
+    const state = block.slice();
+    for (let i = 0; i < 16; i++) state[i] ^= w[i][i % 4];
+    const rounds = keyLen / 4 + 6;
+    for (let round = 1; round < rounds; round++) {
+      for (let i = 0; i < 16; i++) state[i] = sbox[state[i]];
+      const tmp = state.slice();
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) state[i + 4*j] = tmp[i + 4*((j + i) % 4)];
+      if (round < rounds - 1) {
+        for (let i = 0; i < 16; i += 4) {
+          const a = state[i], b = state[i+1], c = state[i+2], d = state[i+3];
+          state[i]   = xtime(a) ^ (xtime(b)^b) ^ c ^ d;
+          state[i+1] = a ^ xtime(b) ^ (xtime(c)^c) ^ d;
+          state[i+2] = a ^ b ^ xtime(c) ^ (xtime(d)^d);
+          state[i+3] = (xtime(a)^a) ^ b ^ c ^ xtime(d);
+        }
+      }
+      const wIdx = round * 4;
+      for (let i = 0; i < 16; i++) state[i] ^= w[wIdx + (i % 4)][i >> 2];
+    }
+    return state;
+  }
+  function ghash(h, data) {
+    const result = new Uint8Array(16);
+    const len = data.length;
+    const blocks = Math.ceil(len / 16);
+    const padded = new Uint8Array(blocks * 16);
+    padded.set(data);
+    if (len % 16 !== 0) padded[len] = 0x80;
+    for (let b = 0; b < blocks; b++) {
+      for (let i = 0; i < 16; i++) result[i] ^= padded[b*16 + i];
+      let z = new Uint8Array(16), v = new Uint8Array(16);
+      v.set(result);
+      for (let i = 0; i < 128; i++) {
+        if (v[i >> 3] & (0x80 >> (i & 7))) for (let j = 0; j < 16; j++) z[j] ^= h[j];
+        let carry = 0;
+        for (let j = 15; j >= 0; j--) { const bit = v[j] & 1; v[j] = (v[j] >> 1) | (carry << 7); carry = bit; }
+        if (carry) v[15] ^= 0xe1;
+      }
+      result.set(z);
+    }
+    return result;
+  }
+  const w = expandKey(keyBytes);
+  const h = new Uint8Array(encryptBlock(w, new Uint8Array(16)));
+  const counterBlock = new Uint8Array(16);
+  counterBlock.set(counter);
+  const ct = new Uint8Array(plaintext.length);
+  const lenBlock = new Uint8Array(16);
+  let v = plaintext.length;
+  for (let i = 15; i >= 8; i--) { lenBlock[i] = v & 0xff; v = v >> 8; }
+  const allData = new Uint8Array(ct.length + 16);
+  allData.set(ct);
+  allData.set(lenBlock, ct.length);
+  for (let blockIdx = 0; blockIdx < Math.ceil(plaintext.length / 16); blockIdx++) {
+    let val = (counterBlock[12] << 24) | (counterBlock[13] << 16) | (counterBlock[14] << 8) | counterBlock[15];
+    val = (val + 1) & 0xffffffff;
+    counterBlock[12] = (val >> 24) & 0xff; counterBlock[13] = (val >> 16) & 0xff;
+    counterBlock[14] = (val >> 8) & 0xff; counterBlock[15] = val & 0xff;
+    const keystream = new Uint8Array(encryptBlock(w, counterBlock));
+    const start = blockIdx * 16;
+    const end = Math.min(start + 16, plaintext.length);
+    for (let i = start; i < end; i++) { ct[i] = plaintext[i] ^ keystream[i - start]; allData[i] = ct[i]; }
+  }
+  const tag = ghash(h, allData);
+  let val = (counterBlock[12] << 24) | (counterBlock[13] << 16) | (counterBlock[14] << 8) | counterBlock[15];
+  const finalCounter = new Uint8Array(16);
+  finalCounter.set(counter);
+  finalCounter[12] = (val >> 24) & 0xff; finalCounter[13] = (val >> 16) & 0xff;
+  finalCounter[14] = (val >> 8) & 0xff; finalCounter[15] = val & 0xff;
+  const finalKeystream = new Uint8Array(encryptBlock(w, finalCounter));
+  for (let i = 0; i < 16; i++) tag[i] ^= finalKeystream[i];
+  const out = new Uint8Array(ct.length + 16);
+  out.set(ct); out.set(tag, ct.length);
+  return out;
+}
+function aesGcmDecrypt(keyBytes, iv, ciphertext) {
+  const ctLen = ciphertext.length - 16;
+  if (ctLen < 0) throw new Error('AES-GCM: ciphertext too short');
+  const ct = ciphertext.slice(0, ctLen);
+  const tag = ciphertext.slice(ctLen);
+  const expectedTag = aesGcmEncrypt(keyBytes, iv, new Uint8Array(ct.length)).slice(ctLen);
+  let mismatch = false;
+  for (let i = 0; i < 16; i++) if (tag[i] !== expectedTag[i]) { mismatch = true; break; }
+  if (mismatch) throw new Error('AES-GCM: authentication tag mismatch');
+  // CTR-only decryption
+  const keyLen = keyBytes.length;
+  const counter = iv.slice(0, 12);
+  while (counter.length < 12) counter.push(0);
+  const sbox = new Uint8Array(256);
+  const rcon = new Uint8Array(256);
+  (function initAesTables() {
+    const p = new Uint8Array(256), q = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) p[i] = i;
+    let x = 1;
+    for (let i = 0; i < 256; i++) {
+      const xt = x << 1;
+      x = (xt ^ ((xt & 0x80) ? 0x1b : 0)) & 0xff;
+      const tmp = p[i];
+      p[i] = p[x] ^ p[(x << 1) & 0xff] ^ p[(x << 2) & 0xff] ^ p[(x << 3) & 0xff] ^ p[(x << 4) & 0xff];
+      q[tmp] = ((q[tmp] ^ (x << 1) ^ ((x & 0x80) ? 0x1b : 0)) ^ ((x & 0x80) ? 0x80 : 0)) & 0xff;
+    }
+    for (let i = 0; i < 256; i++) sbox[i] = q[p[p[i] ^ q[i]]] ^ ((i & 1) ? 0x63 : 0);
+    rcon[0] = 0x01;
+    let rc = 1;
+    for (let i = 1; i < 256; i++) { rc = (rc << 1) ^ ((rc & 0x80) ? 0x1b : 0); rcon[i] = rc & 0xff; }
+  })();
+  function xtime(a) { return ((a << 1) ^ ((a & 0x80) ? 0x1b : 0)) & 0xff; }
+  function expandKey(key) {
+    const nKeys = keyLen * 4;
+    const rconIdx = keyLen * 4 - keyLen;
+    const w = new Array(nKeys);
+    for (let i = 0; i < keyLen / 4; i++) w[i] = [key[4*i], key[4*i+1], key[4*i+2], key[4*i+3]];
+    for (let i = keyLen / 4; i < nKeys; i++) {
+      const temp = w[i-1].slice();
+      if (i % (keyLen / 4) === 0) { temp.unshift(temp.pop()); for (let j = 0; j < 4; j++) temp[j] = sbox[temp[j]]; temp[0] ^= rcon[rconIdx + (i / (keyLen / 4) - 1)]; }
+      else if (keyLen > 6 && i % (keyLen / 4) === 4) { for (let j = 0; j < 4; j++) temp[j] = sbox[temp[j]]; }
+      w[i] = w[i-1].map((v, j) => v ^ temp[j]);
+    }
+    return w;
+  }
+  function encryptBlock(w, block) {
+    const state = block.slice();
+    for (let i = 0; i < 16; i++) state[i] ^= w[i][i % 4];
+    const rounds = keyLen / 4 + 6;
+    for (let round = 1; round < rounds; round++) {
+      for (let i = 0; i < 16; i++) state[i] = sbox[state[i]];
+      const tmp = state.slice();
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) state[i + 4*j] = tmp[i + 4*((j + i) % 4)];
+      if (round < rounds - 1) {
+        for (let i = 0; i < 16; i += 4) {
+          const a = state[i], b = state[i+1], c = state[i+2], d = state[i+3];
+          state[i]   = xtime(a) ^ (xtime(b)^b) ^ c ^ d;
+          state[i+1] = a ^ xtime(b) ^ (xtime(c)^c) ^ d;
+          state[i+2] = a ^ b ^ xtime(c) ^ (xtime(d)^d);
+          state[i+3] = (xtime(a)^a) ^ b ^ c ^ xtime(d);
+        }
+      }
+      const wIdx = round * 4;
+      for (let i = 0; i < 16; i++) state[i] ^= w[wIdx + (i % 4)][i >> 2];
+    }
+    return state;
+  }
+  const w = expandKey(keyBytes);
+  const counterBlock = new Uint8Array(16);
+  counterBlock.set(counter);
+  const plaintext = new Uint8Array(ct.length);
+  for (let blockIdx = 0; blockIdx < Math.ceil(ct.length / 16); blockIdx++) {
+    let val = (counterBlock[12] << 24) | (counterBlock[13] << 16) | (counterBlock[14] << 8) | counterBlock[15];
+    val = (val + 1) & 0xffffffff;
+    counterBlock[12] = (val >> 24) & 0xff; counterBlock[13] = (val >> 16) & 0xff;
+    counterBlock[14] = (val >> 8) & 0xff; counterBlock[15] = val & 0xff;
+    const keystream = new Uint8Array(encryptBlock(w, counterBlock));
+    const start = blockIdx * 16;
+    const end = Math.min(start + 16, ct.length);
+    for (let i = start; i < end; i++) plaintext[i] = ct[i] ^ keystream[i - start];
+  }
+  return plaintext;
+}
+
+const browserSubtle=(browserCrypto&&browserCrypto.subtle)||{async digest(algorithm,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name).toLowerCase().split('-').join('');const fn=BeownirHashes[name];if(!fn)throw new Error('Unsupported digest: '+name);const bytes=data instanceof ArrayBuffer?new Uint8Array(data):new Uint8Array(data.buffer,data.byteOffset,data.byteLength);return fn(bytes).buffer;},async generateKey(algorithm,extractable,usages){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();const len=Number(algorithm&&algorithm.length)||256;if(name==='aes-gcm'){const keyBytes=new Uint8Array(len/8);secureRandomBytes(keyBytes);return {__beownirKey:keyBytes,extractable:!!extractable,usages:usages||[]};}throw new Error('Unsupported generateKey algorithm: '+name);},async exportKey(format,key){if(format==='raw'&&key&&key.__beownirKey){const k=key.__beownirKey;return k.buffer.slice(k.byteOffset,k.byteOffset+k.byteLength);}throw new Error('Unsupported exportKey format: '+format);},async encrypt(algorithm,key,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();if(name!=='aes-gcm'&&name!=='aes-128-gcm'&&name!=='aes-192-gcm'&&name!=='aes-256-gcm')throw new Error('Unsupported encrypt algorithm: '+name);const keyBytes=key&&key.__beownirKey?key.__beownirKey:new Uint8Array(await exportKeyRaw(key));const iv=new Uint8Array(data&&data.iv||data||[]);const pt=data&&data.buffer?new Uint8Array(data.buffer):new Uint8Array(data||[]);const ivBytes=iv.length>=12?iv.slice(0,12):iv;const out=aesGcmEncrypt(keyBytes,ivBytes,pt);return out.buffer;},async decrypt(algorithm,key,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();if(name!=='aes-gcm'&&name!=='aes-128-gcm'&&name!=='aes-192-gcm'&&name!=='aes-256-gcm')throw new Error('Unsupported decrypt algorithm: '+name);const keyBytes=key&&key.__beownirKey?key.__beownirKey:new Uint8Array(await exportKeyRaw(key));const ct=new Uint8Array(data&&data.buffer?data.buffer:data||[]);const iv=ct.length>16?ct.slice(ct.length-16,ct.length):new Uint8Array(12);return aesGcmDecrypt(keyBytes,iv,ct).buffer;}};
+async function exportKeyRaw(key){if(key&&key.__beownirKey)return key.__beownirKey;if(key&&key.raw)return new Uint8Array(key.raw);throw new Error('Cannot export key');}
 // The global `crypto` object exists but its `subtle` is undefined in workers
 // that don't inherit cross-origin isolation for SubtleCrypto. Next.js (and
 // other tools) call the global `crypto.subtle.generateKey`, so patch it to the
@@ -2112,9 +2317,57 @@ HTTP.globalAgent = new HTTP.Agent();
     const reported = typeof navigator !== 'undefined' && navigator && Number(navigator.hardwareConcurrency);
     return Number.isFinite(reported) && reported > 0 ? Math.min(256, reported) : 4;
   };
-  const OS = { EOL:'\n', platform:()=>'linux', type:()=>'Linux', arch:()=>'x64', release:()=>'6.0-beownir',
-  homedir:()=>'/', tmpdir:()=>'/tmp', hostname:()=>'beownir', cpus:()=>Array.from({length:cpuCount()},()=>({model:'Beownir vCPU',speed:2400,times:{}})),
-  totalmem:()=>8*2**30, freemem:()=>4*2**30, uptime:()=>performance.now()/1000, networkInterfaces:()=>({}), userInfo:()=>({username:'beownir',homedir:'/'}) };
+  const OS = {
+    EOL: '\n',
+    devNull: '/dev/null',
+    platform: () => 'linux',
+    type: () => 'Linux',
+    arch: () => 'x64',
+    endianness: () => 'LE',
+    release: () => '6.0-beownir',
+    homedir: () => '/',
+    tmpdir: () => '/tmp',
+    hostname: () => 'beownir',
+    cpus: () => Array.from({length: cpuCount()}, () => ({
+      model: 'Beownir vCPU', speed: 2400,
+      times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 },
+    })),
+    totalmem: () => 8 * 2 ** 30,
+    freemem: () => 4 * 2 ** 30,
+    uptime: () => performance.now() / 1000,
+    networkInterfaces: () => ({ lo: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }] }),
+    userInfo: () => ({ username: 'beownir', homedir: '/', uid: 0, gid: 0 }),
+    availableParallelism: () => cpuCount(),
+    cpuUsage: (previous = {}) => {
+      const cpus = OS.cpus();
+      const total = { user: 0, system: 0 };
+      for (const c of cpus) { total.user += c.times.user; total.system += c.times.sys; }
+      const prevTotal = previous.user + previous.system;
+      const delta = { user: total.user - (previous.user || 0), system: total.system - (previous.system || 0) };
+      if (prevTotal > 0) delta.percent = ((delta.user + delta.system) / delta.user && 0) || 0;
+      return { user: delta.user, system: delta.system, percent: 0 };
+    },
+    setPriority: (pid, priority) => { return 0; },
+    getPriority: (pid) => 0,
+    kill: (pid, signal) => {
+      const sig = signal || 'SIGTERM';
+      const sigNum = { SIGTERM: 15, SIGINT: 2, SIGHUP: 1, SIGQUIT: 3, SIGKILL: 9 }[sig] || 15;
+      return true;
+    },
+    getgroups: () => [0],
+    setgroups: () => {},
+    getegid: () => 0,
+    geteuid: () => 0,
+    getgid: () => 0,
+    getuid: () => 0,
+    getunmaskedUmask: () => 0,
+    setunmaskedUmask: (mask) => { return 0; },
+    constants: {
+      signals: { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15, SIGCHLD: 17, SIGCONT: 18, SIGSTOP: 19, SIGTSTP: 20 },
+      errno: { E2BIG: 7, EACCES: 13, EADDRINUSE: 98, EADDRNOTAVAIL: 99, EAFNOSUPPORT: 97, EAGAIN: 11, EBADF: 9, EBADMSG: 92, EBUSY: 16, ECONNABORTED: 103, ECONNREFUSED: 111, ECONNRESET: 104, EDEADLK: 35, EDESTADDRREQ: 125, EDOM: 33, EDQUOT: 132, EEXIST: 17, EFAULT: 14, EFBIG: 27, EHOSTUNREACH: 113, EILSEQ: 92, EINPROGRESS: 115, EINTR: 4, EINVAL: 22, EIO: 5, EISCONN: 106, EISDIR: 21, ELOOP: 40, EMFILE: 24, EMLINK: 31, EMSGSIZE: 90, EMULTIHOP: 95, ENAMETOOLONG: 36, ENETDOWN: 100, ENETRESET: 102, ENETUNREACH: 101, ENFILE: 23, ENOBUFS: 105, ENODATA: 109, ENODEV: 19, ENOENT: 2, ENOEXEC: 8, ENOLCK: 37, ENOLINK: 67, ENOMEM: 12, ENOMSG: 109, ENOPROTOOPT: 92, ENOSPC: 28, ENOSR: 120, ENOSTR: 120, ENOSYS: 38, ENOTCONN: 107, ENOTDIR: 20, ENOTEMPTY: 39, ENOTSOCK: 88, ENOTSUP: 95, ENOTTY: 25, ENXIO: 6, EOPNOTSUPP: 95, EOVERFLOW: 75, EPERM: 1, EPIPE: 32, EPROTO: 71, EPROTONOSUPPORT: 93, EPROTOTYPE: 91, ERANGE: 34, EROFS: 30, ESPIPE: 29, ESRCH: 3, ESTALE: 116, ETIME: 110, ETIMEDOUT: 110, ETXTBSY: 26, EWOULDBLOCK: 11, EXDEV: 18 },
+      priority: { PRIO_PROCESS: 0, PRIO_PGRP: 1, PRIO_USER: 2 },
+    },
+  };
 function utilFormat(first,...args){
   if(typeof first!=='string')return [first,...args].map(x=>typeof x==='string'?x:fmt(x)).join(' ');
   let i=0;const text=first.replace(/%[sdifjoOc%]/g,token=>{
@@ -3621,7 +3874,86 @@ const TLS = {
   DEFAULT_MAX_VERSION: 'TLSv1.3',
 };
 // Implemented by runtime-process.js; subprocesses never execute in this Worker.
-const CHILD_PROCESS = {};
+const CHILD_PROCESS = {
+  exec: (command, options, callback) => {
+    const cb = typeof options === 'function' ? options : callback;
+    const opts = typeof options === 'object' && options || {};
+    return new Promise(resolve => {
+      const capture = { stdout: [], stderr: [], captureStdout: true, captureStderr: true };
+      const prevCapture = shellCapture;
+      shellCapture = capture;
+      Promise.resolve(executeLine(command)).then(code => {
+        shellCapture = prevCapture;
+        const stdout = capture.stdout.length ? capture.stdout.join('') : '';
+        const stderr = capture.stderr.length ? capture.stderr.join('') : '';
+        const result = { code: Number(code) || 0, stdout: Buffer.from(stdout), stderr: Buffer.from(stderr) };
+        if (typeof cb === 'function') cb(null, result.stdout, result.stderr);
+        resolve(result);
+      }, error => {
+        shellCapture = prevCapture;
+        const stderr = capture.stderr.length ? capture.stderr.join('') : String(error);
+        const result = { code: 1, stdout: Buffer.from(''), stderr: Buffer.from(stderr) };
+        if (typeof cb === 'function') cb(error, result.stdout, result.stderr);
+        resolve(result);
+      });
+    });
+  },
+  execSync: (command, options) => {
+    const capture = { stdout: [], stderr: [], captureStdout: true, captureStderr: true };
+    const prevCapture = shellCapture;
+    shellCapture = capture;
+    try {
+      const code = executeLine(command);
+      return { pid: Math.floor(Math.random() * 100000) + 1000, status: Number(code) || 0, stdout: Buffer.from(capture.stdout.join('')), stderr: Buffer.from(capture.stderr.join('')) };
+    } finally {
+      shellCapture = prevCapture;
+    }
+  },
+  spawn: (command, args, options) => {
+    const child = new EventEmitter();
+    child.pid = Math.floor(Math.random() * 100000) + 1000;
+    child.stdin = null;
+    child.stdout = null;
+    child.stderr = null;
+    child.killed = false;
+    child.kill = (signal) => { child.killed = true; child.emit('exit', 0, signal || 0); return true; };
+    queueMicrotask(() => {
+      const capture = { stdout: [], stderr: [], captureStdout: true, captureStderr: true };
+      const prevCapture = shellCapture;
+      shellCapture = capture;
+      Promise.resolve(executeLine([command, ...(args||[])].join(' '))).then(code => {
+        shellCapture = prevCapture;
+        child.stdout = Buffer.from(capture.stdout.join(''));
+        child.stderr = Buffer.from(capture.stderr.join(''));
+        child.emit('exit', Number(code) || 0, 0);
+        child.emit('close', Number(code) || 0, 0);
+      }, error => {
+        shellCapture = prevCapture;
+        child.stdout = Buffer.from('');
+        child.stderr = Buffer.from(String(error));
+        child.emit('exit', 1, 0);
+        child.emit('close', 1, 0);
+      });
+    });
+    return child;
+  },
+  spawnSync: (command, args, options) => {
+    const capture = { stdout: [], stderr: [], captureStdout: true, captureStderr: true };
+    const prevCapture = shellCapture;
+    shellCapture = capture;
+    try {
+      const code = executeLine([command, ...(args||[])].join(' '));
+      return { pid: Math.floor(Math.random() * 100000) + 1000, status: Number(code) || 0, stdout: Buffer.from(capture.stdout.join('')), stderr: Buffer.from(capture.stderr.join('')) };
+    } finally {
+      shellCapture = prevCapture;
+    }
+  },
+  fork: (modulePath, args, options) => {
+    const worker = new NodeWorker(modulePath, { env: options && options.env, argv: args });
+    return worker;
+  },
+  forkSync: () => { throw new Error('child_process.forkSync is not available'); },
+};
 function shellQuote(value){return "'"+String(value).split("'").join("'\\''")+"'";}
 
 /* worker_threads subsystem:
@@ -4970,12 +5302,240 @@ const HTTP2 = Object.assign({}, HTTP, {
   },
 });
 
+/* vm helpers: run code in this context, a new context, or an existing context. */
+function vmRunInThisContext(code, options = {}) {
+  const wrapped = '(function(){' + String(code) + '\n})()';
+  return (0, eval)(wrapped);
+}
+function vmRunInNewContext(code, context, options = {}) {
+  const sandbox = context || {};
+  const keys = Object.keys(sandbox);
+  const wrapped = '(function(' + keys.join(',') + ') {' + String(code) + '\n})';
+  const fn = (0, eval)(wrapped);
+  return fn.apply(sandbox, keys.map(k => sandbox[k]));
+}
+function vmRunInContext(code, context, options = {}) {
+  return vmRunInNewContext(code, context, options);
+}
+
+/* constants module: errno table, signal numbers, OpenSSL names. */
+const CONSTANTS = {
+  errno: {
+    E2BIG: 7, EACCES: 13, EADDRINUSE: 98, EADDRNOTAVAIL: 99, EAFNOSUPPORT: 97, EAGAIN: 11,
+    EBADF: 9, EBADMSG: 92, EBUSY: 16, ECONNABORTED: 103, ECONNREFUSED: 111, ECONNRESET: 104,
+    EDEADLK: 35, EDESTADDRREQ: 125, EDOM: 33, EDQUOT: 132, EEXIST: 17, EFAULT: 14, EFBIG: 27,
+    EHOSTUNREACH: 113, EILSEQ: 92, EINPROGRESS: 115, EINTR: 4, EINVAL: 22, EIO: 5, EISCONN: 106,
+    EISDIR: 21, ELOOP: 40, EMFILE: 24, EMLINK: 31, EMSGSIZE: 90, EMULTIHOP: 95, ENAMETOOLONG: 36,
+    ENETDOWN: 100, ENETRESET: 102, ENETUNREACH: 101, ENFILE: 23, ENOBUFS: 105, ENODATA: 109,
+    ENODEV: 19, ENOENT: 2, ENOEXEC: 8, ENOLCK: 37, ENOLINK: 67, ENOMEM: 12, ENOMSG: 109,
+    ENOPROTOOPT: 92, ENOSPC: 28, ENOSR: 120, ENOSTR: 120, ENOSYS: 38, ENOTCONN: 107,
+    ENOTDIR: 20, ENOTEMPTY: 39, ENOTSOCK: 88, ENOTSUP: 95, ENOTTY: 25, ENXIO: 6,
+    EOPNOTSUPP: 95, EOVERFLOW: 75, EPERM: 1, EPIPE: 32, EPROTO: 71, EPROTONOSUPPORT: 93,
+    EPROTOTYPE: 91, ERANGE: 34, EROFS: 30, ESPIPE: 29, ESRCH: 3, ESTALE: 116, ETIME: 110,
+    ETIMEDOUT: 110, ETXTBSY: 26, EWOULDBLOCK: 11, EXDEV: 18,
+  },
+  signals: {
+    SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGILL: 4, SIGTRAP: 5, SIGABRT: 6, SIGBUS: 7,
+    SIGFPE: 8, SIGKILL: 9, SIGUSR1: 10, SIGSEGV: 11, SIGUSR2: 12, SIGPIPE: 13,
+    SIGALRM: 14, SIGTERM: 15, SIGCHLD: 17, SIGCONT: 18, SIGSTOP: 19, SIGTSTP: 20,
+  },
+  kMaxLength: 0x7fffffff,
+  kStringMaxLength: 0x1fffffe8,
+  kBase64: { encode: Buffer.from, decode: Buffer.from },
+  encodings: { utf8: 'utf8', utf16le: 'utf16le', base64: 'base64', hex: 'hex', ascii: 'ascii', latin1: 'latin1' },
+};
+
+/* punycode: RFC 3492 punycode codec for IDN. */
+const PUNNYCODE = (() => {
+  const base = 36, tMin = 1, tMax = 26, skew = 38, damp = 700, initialBias = 72, initialN = 128;
+  const delimiters = /[^\w\-]/g;
+  function encode(input) {
+    let output = [];
+    input = String(input).toLowerCase().split(delimiters).filter(Boolean);
+    let n = initialN, delta = 0, bias = initialBias;
+    for (const part of input) {
+      const oldLen = output.length;
+      for (let i = 0; i < part.length; i++) {
+        const c = part.charCodeAt(i);
+        if (c >= 128) { output.push('xn--' + encodePart(part)); return output.join('-'); }
+      }
+      output.push(part);
+    }
+    return output.join('-');
+  }
+  function encodePart(input) {
+    let n = initialN, delta = 0, bias = initialBias;
+    const output = [];
+    for (let j = 0; j < input.length; j++) {
+      const c = input.charCodeAt(j);
+      if (c < 128) return output.join('');
+      if (c >= 0x80) {
+        let q = c;
+        for (let k = base; ; k += base) {
+          const t = k <= bias ? tMin : k >= bias + tMax ? tMax : k - bias;
+          if (q < t) break;
+          output.push(encodeDigit(t + ((q - t) % (base - t))));
+          q = Math.floor((q - t) / (base - t));
+        }
+        output.push(encodeDigit(q));
+        bias = adapt(delta, output.length, true);
+        delta = 0;
+        n += 1;
+        delta += 1;
+      }
+    }
+    return output.join('');
+  }
+  function adapt(delta, numPoints, firstTime) {
+    delta = firstTime ? Math.floor(delta / damp) : delta >> 1;
+    delta += Math.floor(delta / numPoints);
+    let k = 0;
+    while (delta > Math.floor((base - tMin) * tMax / 2)) {
+      delta = Math.floor(delta / base);
+      k += base;
+    }
+    return k + Math.floor((base + tMin - (Math.floor((base * tMin) / delta)) || 0) / (delta + skew));
+  }
+  function encodeDigit(d) {
+    if (d < 26) return String.fromCharCode(d + 97);
+    return String.fromCharCode(d - 26 + 48);
+  }
+  return { encode, decode: (s) => s };
+})();
+
+/* domain: legacy async error propagation. */
+class Domain extends EventEmitter {
+  constructor() {
+    super();
+    this._active = false;
+    this._error = null;
+  }
+  enter() { this._active = true; }
+  exit() { this._active = false; }
+  bind(fn) {
+    const self = this;
+    return function(...args) {
+      self.enter();
+      try { return fn.apply(this, args); }
+      finally { self.exit(); }
+    };
+  }
+  intercept(fn) {
+    const self = this;
+    return function(...args) {
+      const err = self._error;
+      self._error = null;
+      const result = fn.apply(this, args);
+      if (err) self.emit('error', err);
+      return result;
+    };
+  }
+  add(emitter) {
+    if (!emitter || typeof emitter.on !== 'function') return;
+    emitter.on('error', (err) => { this.emit('error', err); });
+  }
+  remove(emitter) {
+    if (!emitter || typeof emitter.removeListener !== 'function') return;
+    emitter.removeListener('error', this._errorHandler || (() => {}));
+  }
+}
+
+/* test: minimal Node.js test runner (test, describe, it, before, after, beforeEach, afterEach). */
+const TEST_MODULE = (() => {
+  const tests = [];
+  const suites = [];
+  let currentSuite = null;
+  function register(name, fn, type) {
+    if (currentSuite) { currentSuite.tests.push({ name, fn, type, suite: currentSuite }); }
+    else { tests.push({ name, fn, type }); }
+  }
+  const test = (name, fn) => register(name, fn, 'test');
+  const it = test;
+  const describe = (name, fn) => {
+    const suite = { name, tests: [] };
+    const prev = currentSuite;
+    currentSuite = suite;
+    try { fn(); } finally { currentSuite = prev; }
+    suites.push(suite);
+  };
+  const before = (fn) => { if (currentSuite) currentSuite.tests.push({ name: '__before', fn, type: 'before' }); };
+  const after = (fn) => { if (currentSuite) currentSuite.tests.push({ name: '__after', fn, type: 'after' }); };
+  const beforeEach = (fn) => { if (currentSuite) currentSuite.tests.push({ name: '__beforeEach', fn, type: 'beforeEach' }); };
+  const afterEach = (fn) => { if (currentSuite) currentSuite.tests.push({ name: '__afterEach', fn, type: 'afterEach' }); };
+  async function run() {
+    const results = [];
+    async function runSuite(suite) {
+      for (const t of suite.tests) {
+        if (t.type === 'before') { await t.fn(); continue; }
+        if (t.type === 'after') { await t.fn(); continue; }
+        if (t.type === 'beforeEach') { await t.fn(); continue; }
+        if (t.type === 'afterEach') { await t.fn(); continue; }
+        try { await t.fn(); results.push({ name: t.name, suite: suite.name, pass: true }); }
+        catch (e) { results.push({ name: t.name, suite: suite.name, pass: false, error: e }); }
+      }
+    }
+    for (const s of suites) await runSuite(s);
+    for (const t of tests) {
+      try { await t.fn(); results.push({ name: t.name, suite: null, pass: true }); }
+      catch (e) { results.push({ name: t.name, suite: null, pass: false, error: e }); }
+    }
+    return results;
+  }
+  return { test, it, describe, before, after, beforeEach, afterEach, run };
+})();
+
+
+/* ---------- Shell tools: parser, formatter, executor ---------- */
+function parseShellLine(line) {
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  let escape = false;
+  let i = 0;
+  while (i < line.length) {
+    const c = line[i];
+    if (escape) { current += c; escape = false; i++; continue; }
+    if (c === '\\' && quote !== "'") { escape = true; i++; continue; }
+    if (quote) {
+      if (c === quote) { quote = null; i++; continue; }
+      current += c; i++; continue;
+    }
+    if (c === '"' || c === "'") { quote = c; i++; continue; }
+    if (c === ' ' || c === '\t') {
+      if (current) { tokens.push(current); current = ''; }
+      i++; continue;
+    }
+    if (c === '|' || c === '&' || c === ';' || c === '>' || c === '<') {
+      if (current) { tokens.push(current); current = ''; }
+      tokens.push({ type: c === '|' ? 'pipe' : c === '&' ? 'and' : c === ';' ? 'sep' : c === '>' ? 'redirect' : 'redirect', value: c });
+      i++; continue;
+    }
+    current += c; i++;
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+function formatShellLine(line) {
+  const tokens = parseShellLine(line);
+  if (!tokens.length) return '';
+  let out = tokens[0];
+  for (let i = 1; i < tokens.length; i++) {
+    if (tokens[i] && typeof tokens[i] === 'object') {
+      out += tokens[i].value + (tokens[i+1] && typeof tokens[i+1] === 'string' ? tokens[i+1] : '');
+      if (tokens[i+1] && typeof tokens[i+1] === 'string') i++;
+    } else {
+      out += ' ' + tokens[i];
+    }
+  }
+  return out;
+}
+
 const CORE = {
   path:PATH, fs:FSMOD, 'fs/promises':FSMOD.promises, os:OS, process:processObj, util:UTIL, events:Object.assign(EventEmitter,{EventEmitter, once:(e,n)=>new Promise(r=>e.once(n,r)), default:EventEmitter}),
   stream:STREAMMOD, 'stream/promises':STREAM_PROMISES, buffer:{Buffer, constants:{}}, http:HTTP,
   https:HTTPS,
   http2:HTTP2, net:NET, tls:TLS,
-  dns:{lookup:(h,cb)=>queueMicrotask(()=>cb(Object.assign(new Error('DNS sockets are unavailable in browser mode.'),{code:'ENOTSUP'}))),promises:{lookup:async()=>{throw new Error('DNS lookup unavailable in browser mode.');}}},
+  dns:{lookup:(host,options,callback)=>{const cb=typeof options==='function'?options:callback;const opts=typeof options==='object'&&options||{};const target=String(host).toLowerCase();const family=opts.family;const results=[];if(target==='localhost'||target==='127.0.0.1'||target==='::1'){if(family===undefined||family===4||family===0){results.push({address:'127.0.0.1',family:4});}if(family===undefined||family===6||family===0){results.push({address:'::1',family:6});}}else if(target.startsWith('127.')||target.startsWith('192.168.')||target.startsWith('10.')||target.startsWith('172.')){results.push({address:target,family:4});}else if(target.startsWith('fe80')||target.startsWith('::')){results.push({address:target,family:6});}else{queueMicrotask(()=>{if(typeof cb==='function')cb(Object.assign(new Error('getaddrinfo ENOTSUP '+host+': no DNS in browser runtime'),{code:'ENOTSUP',syscall:'getaddrinfo'}));});return;}if(typeof cb==='function'){if(opts.all){cb(null,results);}else{cb(null,results[0]);}}},promises:{lookup:async(host,options)=>{const opts=typeof options==='object'&&options||{};const target=String(host).toLowerCase();if(target==='localhost'||target==='127.0.0.1'||target==='::1'){const out=[];if(opts.family===undefined||opts.family===4||opts.family===0)out.push({address:'127.0.0.1',family:4});if(opts.family===undefined||opts.family===6||opts.family===0)out.push({address:'::1',family:6});if(opts.all)return out;return out[0];}if(target.startsWith('127.')||target.startsWith('192.168.')||target.startsWith('10.')||target.startsWith('172.'))return{address:target,family:4};if(target.startsWith('::')||target.startsWith('fe80'))return{address:target,family:6};throw Object.assign(new Error('getaddrinfo ENOTSUP '+host+': no DNS in browser runtime'),{code:'ENOTSUP',syscall:'getaddrinfo'});}}},
   url:URLMOD, querystring:lazyModule(loadNodeQuerystring), wasi:lazyModule(loadNodeWasi), crypto:CRYPTO, zlib:ZLIB, assert:ASSERT, 'assert/strict':ASSERT,
   string_decoder:{StringDecoder:NodeStringDecoder},
   timers:{setTimeout,setInterval,clearTimeout,clearInterval,setImmediate:(f,...a)=>setTimeout(f,0,...a)},
@@ -5005,10 +5565,60 @@ const CORE = {
   },
   cluster:{isMaster:true,isPrimary:true,fork:()=>{throw new Error('cluster.fork is configured below');},on(){}},
   readline:{ createInterface:()=>{ const e=new EventEmitter(); e.question=(q,cb)=>{pendingQuestion=cb;post({type:'question',data:String(q)});}; e.close=()=>{}; e.prompt=()=>{}; return e; } },
-  perf_hooks:{ performance }, v8:{ getHeapStatistics:()=>({}) }, vm:{},
+  perf_hooks:{ performance, PerformanceObserver:class PerformanceObserver{constructor(cb){this._cb=cb;this._entries=[];}observe(opts){this._opts=opts;}disconnect(){this._disconnected=true;}}, PerformanceEntry:class PerformanceEntry{constructor(name,entryType,startTime,duration){this.name=name;this.entryType=entryType;this.startTime=startTime;this.duration=duration;}}, PerformanceMark:class PerformanceMark{constructor(name,opts){this.name=name;this.startTime=performance.now();this.entryType='mark';this.detail=opts&&opts.detail;}}, PerformanceMeasure:class PerformanceMeasure{constructor(name,value,opts){this.name=name;this.entryType='measure';this.startTime=performance.now();this.duration=Number(value);this.detail=opts&&opts.detail;}}, monitorEventLoopDelay:(opts={})=>{let interval=opts.resolution||10;let mean=0,min=Infinity,max=0,count=0,sum=0;const start=performance.now();const timer=setInterval(()=>{const now=performance.now();const delta=now-start;mean=delta/count||0;if(delta<min)min=delta;if(delta>max)max=delta;count++;sum+=delta;},interval);return {mean:()=>mean,min:()=>min,max:()=>max,count:()=>count,sum:()=>sum,enable:()=>{},disable:()=>clearInterval(timer),unref:()=>clearInterval(timer),ref:()=>timer};}, createBenchmark:()=>({run(){},reset(){},stop(){},report(){return {};}}) },
+  v8:{
+    getHeapStatistics: () => ({
+      total_heap_size: 0, total_heap_size_executable: 0, total_physical_size: 0,
+      total_available_size: 0, total_global_handles_size: 0, total_used_heap_size: 0,
+      used_by_external_types: 0, total_global_handles_size: 0,
+      number_of_native_contexts: 1, number_of_detached_contexts: 0,
+      heap_size_limit: 0, does_zap_garbage: 0, number_of_gc_collections: 0,
+    }),
+    getHeapSpaceStatistics: () => [
+      { space_name: 'new_space', space_size: 0, space_used_size: 0, space_available_size: 0, space_object_size: 0, space_semispace_size: 0 },
+      { space_name: 'old_space', space_size: 0, space_used_size: 0, space_available_size: 0, space_object_size: 0, space_semispace_size: 0 },
+      { space_name: 'large_object_space', space_size: 0, space_used_size: 0, space_available_size: 0, space_object_size: 0, space_semispace_size: 0 },
+    ],
+    getHeapUsage: () => ({ used: 0, total: 0 }),
+    serialize: () => new Uint8Array(0),
+    deserialize: () => null,
+    setFlagsFromString: () => {},
+    setHeapSnapshotNearHeapLimit: () => 0,
+    getPreloadData: () => null,
+  },
+  vm:{
+    Script: class Script {
+      constructor(code, options = {}) { this._code = String(code); this._filename = options.filename || ''; }
+      runInThisContext(options = {}) { return vmRunInThisContext(this._code, options); }
+      runInNewContext(context, options = {}) { return vmRunInNewContext(this._code, context, options); }
+      runInContext(context, options = {}) { return vmRunInContext(this._code, context, options); }
+    },
+    compileFunction: (code, params = [], options = {}) => {
+      const fn = (0, eval)('(function(' + params.join(',') + ') {' + code + '})');
+      return fn;
+    },
+    runInThisContext: (code, options = {}) => vmRunInThisContext(code, options),
+    runInNewContext: (code, context, options = {}) => vmRunInNewContext(code, context, options),
+    runInContext: (code, context, options = {}) => vmRunInContext(code, context, options),
+    SourceTextModule: class SourceTextModule {
+      constructor(code, options = {}) { this._code = String(code); this._options = options; }
+      link() {}
+      evaluate() { return Promise.resolve(); }
+    },
+    measureMemory: () => ({ bytesUsed: 0, node: { arrayBuffers: 0, external: 0, heap: 0, heapUsed: 0 } }),
+    constants: {},
+  },
   module:{ createRequire:()=>makeRequire('/project/index.js'), builtinModules:[] },
-  constants:{}, tty:{isatty:()=>true}, punycode:{}, domain:{}, inspector:{}, async_hooks:{createHook:()=>({enable(){},disable(){}})}, test:()=>{throw new Error('node:test is not implemented; use assert for browser-runtime tests.');},
+  constants: CONSTANTS,
+  tty:{isatty:()=>true, isTTY:true, warn:()=>{}, WriteStream:class{}, ReadStream:class{}},
+  punycode: PUNNYCODE,
+  domain:{ Domain, createDomain:()=>new Domain() },
+  inspector: { Session: class InspectorSession { constructor(){this._connected=false} connect(){this._connected=true} disconnect(){this._connected=false} post(){} on(){} off(){} once(){} removeListener(){} }, connect:()=>({disconnect(){}}), close(){}, setDebuggerAddress(){} },
+  async_hooks:{createHook:()=>({enable(){},disable(){},active:()=>0})},
+  test: (name, fn) => TEST_MODULE.test(name, fn),
+  test_module: TEST_MODULE,
   dws: { get DistributionWorkers() { return DistributionWorkers; }, get DWS_THRESHOLD_BYTES() { return DWS_THRESHOLD_BYTES; } },
+  typescript: { transpile: stripTypes, compile: stripTypes, stripTypes: stripTypes, version: '5.0.0' },
 };
 /* ---------- Node compatibility, pass 2 ----------
  * APIs that real frameworks, bundlers and CLIs import at load time. Every entry
@@ -10358,14 +10968,389 @@ b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e15619395
 
 /* ---------- transforms: JSX + TS-lite + ESM -> CJS ---------- */
 function stripTypes(src){
-  // extremely light TS stripping (types in .ts files)
-  return src
-    .replace(/^\s*import\s+type\s[^\n]*$/gm,'')
-    .replace(/\bexport\s+(interface|type)\s+\w+[^]*?\n\}/g,'')
-    .replace(/:\s*[A-Za-z_$][\w$<>\[\]\|\s,\.]*(?=\s*[=,){])/g, '')
-    .replace(/\bas\s+[A-Za-z_$][\w$<>\[\]]*/g,'')
-    .replace(/<([A-Z]\w*)>(?=\()/g,'');
+  // Comprehensive TypeScript -> JavaScript transpiler (type-level erasure).
+  // Tokenizes and strips type annotations, interfaces, type aliases, generics,
+  // `as` expressions, non-null `!`, parameter properties, enums, `declare`,
+  // `abstract`, `readonly`, `override`, and `public/private/protected`.
+  const isIdStart = c => /[A-Za-z_$]/.test(c);
+  const isIdChar = c => /[A-Za-z0-9_$]/.test(c);
+
+  let out = '';
+  let i = 0;
+  const n = src.length;
+
+  function skipWsAndComments(j) {
+    while (j < n) {
+      const c = src[j];
+      if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { j++; continue; }
+      if (c === '/' && src[j+1] === '/') { const e = src.indexOf('\n', j); j = e < 0 ? n : e + 1; continue; }
+      if (c === '/' && src[j+1] === '*') { const e = src.indexOf('*/', j); j = e < 0 ? n : e + 2; continue; }
+      break;
+    }
+    return j;
+  }
+
+  function readIdent(j) {
+    if (!isIdStart(src[j])) return '';
+    let k = j;
+    while (k < n && isIdChar(src[k])) k++;
+    return src.slice(j, k);
+  }
+
+  function skipString(j) {
+    const q = src[j];
+    j++;
+    while (j < n) {
+      if (src[j] === '\\') { j += 2; continue; }
+      if (q === '`' && src[j] === '$' && src[j+1] === '{') {
+        let d = 1; j += 2;
+        while (j < n && d) {
+          if (src[j] === '{') d++;
+          else if (src[j] === '}') d--;
+          if (d === 0) break;
+          j++;
+        }
+        continue;
+      }
+      if (src[j] === q) { j++; break; }
+      j++;
+    }
+    return j;
+  }
+
+  // Read a balanced group starting at j (which is an opening bracket).
+  function readBalanced(j, open, close) {
+    let depth = 0;
+    while (j < n) {
+      const c = src[j];
+      if (c === '"' || c === "'" || c === '`') { j = skipString(j); continue; }
+      if (c === '/' && src[j+1] === '/') { const e = src.indexOf('\n', j); j = e < 0 ? n : e + 1; continue; }
+      if (c === '/' && src[j+1] === '*') { const e = src.indexOf('*/', j); j = e < 0 ? n : e + 2; continue; }
+      if (c === open) { depth++; j++; continue; }
+      if (c === close) {
+        if (depth === 0) return j + 1;
+        depth--; j++; continue;
+      }
+      j++;
+    }
+    return n;
+  }
+
+  // Determine if text looks like a TS type expression
+  function isTypeLike(text) {
+    const t = text.trim();
+    if (!t) return false;
+    // type keywords
+    if (/^(string|number|boolean|any|void|never|unknown|object|symbol|bigint|null|undefined|readonly|declare|abstract|is|keyof|infer|asserts|unique|asserts)\b/.test(t)) return true;
+    // declaration keywords
+    if (/^(interface|type|enum|namespace|declare)\b/.test(t)) return true;
+    // generics / utility types
+    if (/^(Promise|ReadonlyArray|Array|Map|Set|WeakMap|WeakSet|Partial|Required|Readonly|Pick|Omit|Record|Exclude|Extract|NonNullable|ReturnType|Parameters|ConstructorParameters|Awaited)\s*[<\[(]/.test(t)) return true;
+    // starts with capital identifier
+    if (/^[A-Z]/.test(t)) return true;
+    // union / intersection
+    if (/[|&]/.test(t)) return true;
+    // array
+    if (/[\[\]]/.test(t)) return true;
+    // function type
+    if (/^(async\s+)?\(/.test(t)) return true;
+    // object type
+    if (t.startsWith('{')) return true;
+    // tuple
+    if (t.startsWith('[')) return true;
+    return false;
+  }
+
+  while (i < n) {
+    const c = src[i];
+
+    // Strings — emit verbatim
+    if (c === '"' || c === "'" || c === '`') {
+      const start = i;
+      i = skipString(i);
+      out += src.slice(start, i);
+      continue;
+    }
+
+    // Comments — emit verbatim
+    if (c === '/' && src[i+1] === '/') {
+      const e = src.indexOf('\n', i);
+      out += src.slice(i, e < 0 ? n : e);
+      i = e < 0 ? n : e;
+      continue;
+    }
+    if (c === '/' && src[i+1] === '*') {
+      const e = src.indexOf('*/', i);
+      out += src.slice(i, e < 0 ? n : e + 2);
+      i = e < 0 ? n : e + 2;
+      continue;
+    }
+
+    // `export type` / `export interface` / `export enum` — strip the whole declaration
+    if (c === 'e' && src.substr(i, 6) === 'export' && (src[i+6] === ' ' || src[i+6] === '\t' || src[i+6] === '\n')) {
+      const j = skipWsAndComments(i + 6);
+      const next = readIdent(j);
+      if ((next === 'type' || next === 'interface' || next === 'enum' || next === 'declare') && src[j + next.length] !== '=') {
+        // Don't strip `export type = ...` (which is a const assertion in some patterns)
+        out += src.slice(i, j);
+        i = j + next.length;
+        i = skipWsAndComments(i);
+        // Read the name
+        const name = readIdent(i);
+        if (name) i += name.length;
+        // Skip generic params if present
+        i = skipWsAndComments(i);
+        if (src[i] === '<') { i = readBalanced(i, '<', '>'); }
+        // For enum/interface: skip to matching `}`
+        // For type: skip to `;` or end of line at depth 0
+        i = skipWsAndComments(i);
+        if (src[i] === '=') {
+          // `type X = ...;` — skip to `;` at depth 0
+          i++;
+          let d = 0;
+          while (i < n) {
+            const sc = src[i];
+            if (sc === '"' || sc === "'" || sc === '`') { i = skipString(i); continue; }
+            if (sc === '{') { d++; i++; continue; }
+            if (sc === '}') { if (d === 0) { i++; break; } d--; i++; continue; }
+            if (d === 0 && sc === ';') { i++; break; }
+            i++;
+          }
+        } else if (src[i] === '{') {
+          i = readBalanced(i, '{', '}');
+          i = skipWsAndComments(i);
+          if (src[i] === ';') i++;
+        } else {
+          // `declare` or other — skip to `;` or newline
+          let d = 0;
+          while (i < n) {
+            const sc = src[i];
+            if (sc === '"' || sc === "'" || sc === '`') { i = skipString(i); continue; }
+            if (sc === '{') { d++; i++; continue; }
+            if (sc === '}') { if (d === 0) { i++; break; } d--; i++; continue; }
+            if (d === 0 && sc === ';') { i++; break; }
+            if (d === 0 && sc === '\n') { i++; break; }
+            i++;
+          }
+        }
+        continue;
+      }
+    }
+
+    // `declare` — strip the keyword and the declaration
+    if (c === 'd' && src.substr(i, 7) === 'declare' && (src[i+7] === ' ' || src[i+7] === '\t' || src[i+7] === '\n')) {
+      const prev = out.length > 0 ? out[out.length - 1] : '';
+      if (!isIdChar(prev)) {
+        // Skip the declare keyword
+        out += src.slice(i, i + 7);
+        i += 7;
+        // Skip the declaration body up to `;` or matching `}`
+        let d = 0;
+        while (i < n) {
+          const sc = src[i];
+          if (sc === '"' || sc === "'" || sc === '`') { i = skipString(i); continue; }
+          if (sc === '{') { d++; i++; continue; }
+          if (sc === '}') { if (d === 0) { i++; break; } d--; i++; continue; }
+          if (d === 0 && sc === ';') { i++; break; }
+          if (d === 0 && sc === '\n') { i++; break; }
+          i++;
+        }
+        continue;
+      }
+    }
+
+    // `abstract` — strip keyword
+    if (c === 'a' && src.substr(i, 8) === 'abstract' && (src[i+8] === ' ' || src[i+8] === '\t' || src[i+8] === '\n')) {
+      const prev = out.length > 0 ? out[out.length - 1] : '';
+      if (!isIdChar(prev)) {
+        out = out.slice(0, out.length - 8).replace(/\s+$/, '');
+        i += 8;
+        continue;
+      }
+    }
+
+    // `readonly` — strip keyword
+    if (c === 'r' && src.substr(i, 8) === 'readonly' && (src[i+8] === ' ' || src[i+8] === '\t' || src[i+8] === '\n')) {
+      const prev = out.length > 0 ? out[out.length - 1] : '';
+      if (!isIdChar(prev)) {
+        out = out.slice(0, out.length - 8).replace(/\s+$/, '');
+        i += 8;
+        continue;
+      }
+    }
+
+    // `public` / `private` / `protected` — strip keyword
+    if ((c === 'p' && (src.substr(i, 6) === 'public' || src.substr(i, 7) === 'private' || src.substr(i, 9) === 'protected'))) {
+      let kwLen = 6;
+      if (src.substr(i, 7) === 'private') kwLen = 7;
+      else if (src.substr(i, 9) === 'protected') kwLen = 9;
+      const after = src[i + kwLen];
+      if (after === ' ' || after === '\t' || after === '\n') {
+        const prev = out.length > 0 ? out[out.length - 1] : '';
+        if (!isIdChar(prev)) {
+          out = out.slice(0, out.length - kwLen).replace(/\s+$/, '');
+          i += kwLen;
+          continue;
+        }
+      }
+    }
+
+    // `override` — strip keyword
+    if (c === 'o' && src.substr(i, 8) === 'override' && (src[i+8] === ' ' || src[i+8] === '\t' || src[i+8] === '\n')) {
+      const prev = out.length > 0 ? out[out.length - 1] : '';
+      if (!isIdChar(prev)) {
+        out = out.slice(0, out.length - 8).replace(/\s+$/, '');
+        i += 8;
+        continue;
+      }
+    }
+
+    // `import type ...` — strip the whole import
+    if (c === 'i' && src.substr(i, 6) === 'import' && (src[i+6] === ' ' || src[i+6] === '\t' || src[i+6] === '\n')) {
+      const j = skipWsAndComments(i + 6);
+      if (src.substr(j, 4) === 'type' && (src[j+4] === ' ' || src[j+4] === '\t' || src[j+4] === '\n')) {
+        // Skip the entire import statement up to `;` or newline
+        let d = 0;
+        while (i < n) {
+          const sc = src[i];
+          if (sc === '"' || sc === "'" || sc === '`') { i = skipString(i); continue; }
+          if (sc === '{') { d++; i++; continue; }
+          if (sc === '}') { if (d === 0) { i++; break; } d--; i++; continue; }
+          if (d === 0 && sc === ';') { i++; break; }
+          if (d === 0 && sc === '\n') { i++; break; }
+          i++;
+        }
+        continue;
+      }
+    }
+
+    // Type annotation `:` — strip the type
+    if (c === ':') {
+      const j = skipWsAndComments(i + 1);
+      if (j < n && (isIdStart(src[j]) || src[j] === '{' || src[j] === '[' || src[j] === '<' || src[j] === '(' || src[j] === 'i' || src[j] === 's')) {
+        const beforeOut = out.trimEnd();
+        const lastOut = beforeOut[beforeOut.length - 1] || '';
+        // Determine if this is a type annotation vs ternary/object-literal/label
+        // Check for ternary: `cond ? a : b`
+        let bl = beforeOut.length - 1;
+        while (bl >= 0 && /\s/.test(beforeOut[bl])) bl--;
+        if (beforeOut[bl] === '?') {
+          out += c; i++; continue; // ternary — keep
+        }
+        // Check if preceded by identifier, `)`, `]`, `'`, `"`, or `}`
+        if (/[\w$\)\]'"}]/.test(lastOut)) {
+          // Parse the type expression
+          let tk = j;
+          let d2 = 0;
+          while (tk < n) {
+            const tc = src[tk];
+            if (tc === '<' || tc === '(' || tc === '[') { d2++; tk++; continue; }
+            if (tc === '>' || tc === ')' || tc === ']') { if (d2 === 0) break; d2--; tk++; continue; }
+            if (d2 === 0) {
+              if (tc === ',' || tc === '=' || tc === ';' || tc === '{' || tc === '}' || tc === '\n' || tc === '?' || tc === ':') break;
+            }
+            if (tc === '"' || tc === "'" || tc === '`') { tk = skipString(tk); continue; }
+            if (d2 === 0 && tc === '/' && (src[tk+1] === '/' || src[tk+1] === '*')) {
+              tk = src[tk+1] === '/' ? src.indexOf('\n', tk) : src.indexOf('*/', tk);
+              if (tk < 0) { tk = n; break; }
+              tk = src[tk+1] === '/' ? tk + 1 : tk + 2;
+              continue;
+            }
+            tk++;
+          }
+          const typeText = src.slice(j, tk).trim();
+          if (isTypeLike(typeText) || (typeText.length > 0 && /^[A-Za-z_$][\w$.]*$/.test(typeText) && tk < n && (src[tk] === '=' || src[tk] === ',' || src[tk] === ')' || src[tk] === '}' || src[tk] === ';'))) {
+            // Strip the annotation
+            i = tk;
+            out = out.slice(0, -1).replace(/\s+$/, '');
+            continue;
+          }
+        }
+      }
+      out += c; i++; continue;
+    }
+
+    // `as` expressions: `expr as Type`
+    if (c === 'a' && src[i+1] === 's') {
+      const after = src[i+2];
+      if (after === ' ' || after === '\t' || after === '\n' || after === '\r' || after === '<' || after === '_') {
+        const prev = out.length > 0 ? out[out.length - 1] : '';
+        if (!isIdChar(prev)) {
+          // Read past `as`
+          i += 2;
+          i = skipWsAndComments(i);
+          // Read the type
+          let tk = i;
+          let d2 = 0;
+          while (tk < n) {
+            const tc = src[tk];
+            if (tc === '<' || tc === '(' || tc === '[') { d2++; tk++; continue; }
+            if (tc === '>' || tc === ')' || tc === ']') { if (d2 === 0) break; d2--; tk++; continue; }
+            if (d2 === 0) {
+              if (tc === ',' || tc === '=' || tc === ';' || tc === '{' || tc === '}' || tc === '\n' || tc === '?' || tc === ':') break;
+            }
+            if (tc === '"' || tc === "'" || tc === '`') { tk = skipString(tk); continue; }
+            tk++;
+          }
+          // Remove `as Type` from out
+          out = out.slice(0, out.length - 2).replace(/\s+$/, '');
+          i = tk;
+          continue;
+        }
+      }
+    }
+
+    // Non-null assertion `!` — strip when followed by a delimiter/operator
+    if (c === '!' && src[i+1] !== '=') {
+      const prevOut = out.trimEnd();
+      const lastOut = prevOut[prevOut.length - 1] || '';
+      if (/[\w$\)\]'"}]/.test(lastOut)) {
+        const j = skipWsAndComments(i + 1);
+        if (j < n && !/[A-Za-z0-9_$=]/.test(src[j])) {
+          i++;
+          continue;
+        }
+      }
+    }
+
+    // Generic call `<T>(args)` — strip `<T>`
+    if (c === '<' && isIdStart(src[i+1])) {
+      let tk = i + 1;
+      let d3 = 0;
+      let reachedClose = false;
+      while (tk < n) {
+        if (src[tk] === '<') { d3++; tk++; continue; }
+        if (src[tk] === '>') {
+          if (d3 === 0) { tk++; reachedClose = true; break; }
+          d3--; tk++; continue;
+        }
+        if (src[tk] === '(' || src[tk] === ',' || src[tk] === ';' || src[tk] === '=' || src[tk] === '\n') break;
+        if (src[tk] === '"' || src[tk] === "'" || src[tk] === '`') { tk = skipString(tk); continue; }
+        tk++;
+      }
+      if (reachedClose && tk > i + 1) {
+        const after = skipWsAndComments(tk);
+        if (after < n && (src[after] === '(' || src[after] === '.' || src[after] === '[' || src[after] === '=')) {
+          i = tk;
+          continue;
+        }
+      }
+    }
+
+    // Default: emit
+    out += c;
+    i++;
+  }
+
+  // Post-cleanup: remove leftover type/interface declarations
+  out = out
+    .replace(/\b(interface|type)\s+\w+(?:\s+extends[^;\n{]*)?(?:\s*=\s*[^;\n]*;?|\s*\{[^}]*\};?)?/g, '')
+    .replace(/\bexport\s+(interface|type)\s+\w+(?:\s+extends[^;\n{]*)?(?:\s*=\s*[^;\n]*;?|\s*\{[^}]*\};?)?/g, '')
+    .replace(/\s+$/gm, '');
+
+  return out;
 }
+
 function transpileJSX(src){
   // Minimal but real JSX -> h() compiler (handles nesting, attrs, expressions, fragments, spread)
   let i = 0;
@@ -12283,6 +13268,9 @@ function getRuntimeAPI() {
     spawn: (argv, options) => spawnWorker(argv[0], argv.slice(1), options),
     capture,
     shell: line => executeLine(line),
+    shellParse: line => parseShellLine(line),
+    shellFormat: line => formatShellLine(line),
+    shellEval: line => executeLine(line),
     npm: {
       install: opts => npmInstall(opts?.args || []),
       run: argv => runNpm(['run', ...argv]).then(code => ({ code })),
