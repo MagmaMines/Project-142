@@ -1172,7 +1172,20 @@ self.onmessage = async ev => {
             catch (failure) { sendHost({ type: 'httpres', id: message.id, status: 502, headers: { 'content-type': 'text/plain' }, body: new TextEncoder().encode(failure.message) }); } return;
           }
           if (message.type === 'ws') { wsRoute(message); return; }
-          if (message.type === 'kill-process') { kill(message.pid, message.signal || 'SIGTERM', message.tree === true); return; }
+          if (message.type === 'kill-process') {
+            if (message.all === true) {
+              /* Kill every virtual process except the shell (pid 1). Iterate a
+               * snapshot: processes may exit mid-loop, so guard each kill. */
+              for (const pid of [...processes.keys()]) {
+                if (pid !== 1 && processes.has(pid)) {
+                  try { kill(pid, message.signal || 'SIGTERM', true); } catch { /* already gone */ }
+                }
+              }
+            } else {
+              kill(message.pid, message.signal || 'SIGTERM', message.tree === true);
+            }
+            return;
+          }
           if (['cmd', 'ping'].includes(message.type)) processes.get(1)?.worker.postMessage(message);
           if (message.type === 'stdin') (processes.get(inputPID) || processes.get(1))?.worker.postMessage(message);
         } catch (failure) { sendHost({ type: 'stderr', data: 'Virtual OS: ' + failure.message + '\n' }); }

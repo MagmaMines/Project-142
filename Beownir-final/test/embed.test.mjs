@@ -141,7 +141,8 @@ test('writeFileBytes, setFiles, removeFile and destroy maintain kernel/mirror in
   kernel._state = 'ready';
 
   await kernel.writeFileBytes('bin.dat', new Uint8Array([0x00, 0x80, 0xff, 0xfe]));
-  assert.equal(kernel.readFile('bin.dat'), '__BEOWNIR_WASM64__:AID//g==');
+  assert.equal(kernel.readFile('bin.dat'), null, 'binary files are not returned as raw text');
+  assert.deepEqual(kernel.readFileBytes('bin.dat'), new Uint8Array([0x00, 0x80, 0xff, 0xfe]), 'readFileBytes round-trips binary content');
 
   await kernel.removeFile('dir');
   assert.equal(kernel.exists('dir'), false);
@@ -274,4 +275,87 @@ test('BeownirKernel supports VirtualCookieJar, wildcard previewOrigin resolution
 
   kernel.destroy();
   tplKernel.destroy();
+});
+
+test('readFileBytes, kill(all), http URL normalisation and start() rejection are real', async () => {
+  const vm = await import('node:vm');
+  const source = fs.readFileSync(outputPath, 'utf8');
+  const posted = [];
+  let frameRemoved = false;
+  const context = {
+    document: {
+      createElement(tag) {
+        return {
+          tagName: tag.toUpperCase(), attrs: {}, style: {},
+          setAttribute(k, v) { this.attrs[k] = String(v); },
+          addEventListener() {}, remove() { frameRemoved = true; },
+          contentWindow: { postMessage() {} },
+        };
+      },
+      body: { appendChild() {} },
+      querySelector() { return null; },
+    },
+    setTimeout(fn) { return 1; }, clearTimeout() {},
+    Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, Promise, Error, TypeError, Object, Set, Map, URL,
+    btoa: globalThis.btoa, atob: globalThis.atob,
+  };
+  context.window = context;
+  context.globalThis = context;
+  const api = vm.runInNewContext(source + '\n;BeownirKernel;', context);
+
+  // readFileBytes round-trips binary; readFile returns null for binary
+  const k = api.create({ autostart: false });
+  k._state = 'ready'; k._ready.resolve(k); k._booted.resolve(k);
+  k._channel = { postMessage(m) { posted.push(m); }, close() {} };
+  await k.writeFileBytes('bin.dat', new Uint8Array([0x00, 0x80, 0xff, 0xfe]));
+  assert.equal(k.readFile('bin.dat'), null, 'binary files are not returned as text');
+  assert.deepEqual(k.readFileBytes('bin.dat'), new Uint8Array([0x00, 0x80, 0xff, 0xfe]));
+  await k.writeFile('note.txt', 'hello');
+  assert.equal(k.readFile('note.txt'), 'hello');
+  assert.equal(new TextDecoder().decode(k.readFileBytes('note.txt')), 'hello');
+
+  // kill(pid, signal, { all: true }) sends pid:0 + all:true; single kill sends the pid
+  posted.length = 0;
+  await k.kill(5, 'SIGTERM', { all: true });
+  assert.equal(posted[0].pid, 0);
+  assert.equal(posted[0].all, true);
+  posted.length = 0;
+  await k.kill(7, 'SIGKILL');
+  assert.equal(posted[0].pid, 7);
+  assert.notEqual(posted[0].all, true);
+
+  // http() normalises URLs without a scheme
+  const cases = [
+    ['http://localhost:5173/api', 5173, '/api'],
+    ['localhost:5173/api', 5173, '/api'],
+    ['localhost/api', 80, '/api'],
+    ['/api', 80, '/api'],
+  ];
+  for (const [input, port, path] of cases) {
+    posted.length = 0;
+    k.http(input).catch(() => {});
+    await new Promise(r => setTimeout(r, 5));
+    assert.equal(posted[0].port, port, 'http port for ' + input);
+    assert.equal(posted[0].url, path, 'http path for ' + input);
+  }
+
+  // start() rejects (does not throw synchronously) on a missing container
+  const bad = api.create({ autostart: false, container: '#missing' });
+  await assert.rejects(bad.start(), /container not found|failed/);
+  assert.equal(bad.state, 'failed');
+
+  // _fail tears down the frame, channel and ports
+  const k2 = api.create({ autostart: false });
+  k2._frame = { remove() { frameRemoved = true; } };
+  k2._channel = { postMessage() {}, close() {} };
+  k2._state = 'booting';
+  k2._fail(new Error('boom'));
+  assert.equal(k2.state, 'failed');
+  assert.equal(k2._frame, null);
+  assert.equal(k2._channel, null);
+  assert.equal(k2.ports.length, 0);
+
+  // VirtualCookieJar is part of the frozen public surface
+  assert.equal(typeof api.VirtualCookieJar, 'function');
+  assert.equal(typeof api.capabilities().decompressionStream, 'boolean');
 });

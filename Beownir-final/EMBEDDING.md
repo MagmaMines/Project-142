@@ -36,7 +36,8 @@ lives at `test/embed/index.html`. `npm run embed:e2e` drives it headless
 ## API
 
 `BeownirKernel.create([options])` → `kernel`. The global is frozen and carries
-`version`, `create`, `BeownirKernel`, `normalisePath` and `capabilities()`.
+`version`, `create`, `BeownirKernel`, `VirtualCookieJar`, `normalisePath` and
+`capabilities()`.
 
 Options:
 
@@ -58,10 +59,10 @@ Options:
 ### Files
 
 - `kernel.writeFile(path, content)` — writes a text file; parent directories are created. Relative paths resolve inside `/project`.
-- `kernel.writeFileBytes(path, bytes)` — writes binary content (`Uint8Array` or base64 string).
+- `kernel.writeFileBytes(path, bytes)` — writes binary content (`Uint8Array`, `ArrayBuffer`, typed array, or base64 string). Read it back with `readFileBytes`.
 - `kernel.removeFile(path)` — removes an entry.
 - `kernel.setFiles(map)` — replaces the whole filesystem.
-- `kernel.readFile(path)` / `kernel.exists(path)` — read the client-side mirror. The mirror updates when your programs write files (`fs.writeFileSync` inside `node` fires a `files` event the client applies). Binary files written by programs are stored base64-prefixed; `readFile` returns that record as-is.
+- `kernel.readFile(path)` / `kernel.exists(path)` — read the client-side mirror. The mirror updates when your programs write files (`fs.writeFileSync` inside `node` fires a `files` event the client applies). `readFile` returns text content, or `null` for binary files; use `readFileBytes(path)` to retrieve the raw bytes of any file (it decodes the base64 record that binary content is stored as).
 
 Only `/project` and `/tmp` exist. Anything else — `/etc/passwd`, `C:\…`, a bare
 `../escape` — normalises and then throws an `Error` with `code: 'EPERM'`
@@ -80,7 +81,7 @@ fails fast with a name you can branch on.
   if the program keeps a server listening — the server keeps serving while you
   keep running commands.
 - `kernel.sendInput(text)` — stdin for a program that is reading (prompts, REPLs).
-- `kernel.kill(pidOrPort?)` — sends a signal through the kernel.
+- `kernel.kill(pid, signal?, options?)` — sends a signal to a process. Pass `{ all: true }` as the third argument to kill every virtual process (the shell, pid 1, is never killed — use `stop()`/`destroy()` for that).
 
 ### Preview Mounting & Inspection
 
@@ -136,8 +137,10 @@ such as `pkgprogress` and `kernel-processes` passed through as-is.
 ### Probing
 
 `BeownirKernel.capabilities()` reports `worker`, `blob`, `iframe`,
-`webassembly`, `serviceWorker`, `crossOriginIsolated` — check it before
-offering a Run button on an odd browser.
+`webassembly`, `serviceWorker`, `crossOriginIsolated`, `decompressionStream` —
+check it before offering a Run button on an odd browser. `decompressionStream`
+tells you whether the esbuild wasm decompresses on the fast path or falls back
+to the bundled pako iframe.
 
 ---
 

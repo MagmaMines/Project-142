@@ -28,6 +28,11 @@
   const BUILD = __BEOWNIR_EMBED_BUILD__;
 
   const CONTAINER_ID = 'beownir-kernel-host';
+  /* Marker prefix that writeFileBytes puts on binary content so it can travel
+   * as a string through the structured-clone init/setfiles messages. The kernel
+   * decodes it via unpackFileData; the client mirror keeps it verbatim, so the
+   * readFile/readFileBytes pair must strip it before returning content. */
+  const BINARY_PREFIX = '__BEOWNIR_WASM64__:';
   const SANDBOX_POLICY = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src https://registry.npmjs.org; img-src data: blob:; style-src 'unsafe-inline'; base-uri 'none'; object-src 'none'; form-action 'none'";
 
   function normaliseNetworkConfig(network) {
@@ -299,43 +304,49 @@
 
     /* ------------------------------------------------------------- lifecycle */
 
-    /** Boots the kernel. Returns a promise resolved when the runtime is ready. */
+    /** Boots the kernel. Returns a promise resolved when the runtime is ready.
+     *  Synchronous setup failures (a missing container, a blocked iframe) are
+     *  funnelled through _fail so callers can always .catch() the result. */
     start() {
       if (this._destroyed) return Promise.reject(new Error('This kernel instance was destroyed.'));
       if (this._frame) return this._booted.promise;
-      this._bootPerfStart = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
-      this._setState('booting');
-      const container = this._resolveContainer();
-      const frame = document.createElement('iframe');
-      frame.id = CONTAINER_ID;
-      frame.title = 'Beownir kernel';
-      /* allow-scripts only: the kernel runs in an opaque origin, so project code
-       * cannot reach this page's storage, cookies or DOM. */
-      frame.setAttribute('sandbox', 'allow-scripts');
-      frame.setAttribute('allow', 'cross-origin-isolated');
-      frame.setAttribute('referrerpolicy', 'no-referrer');
-      frame.setAttribute('aria-hidden', 'true');
-      frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden';
-      const policyText = this._network ? buildSandboxPolicy(this._network) : SANDBOX_POLICY;
-      const policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"" + policyText + "\">";
-      frame.srcdoc = '<!doctype html><meta charset="utf-8">' + policy + '<script>' + BUILD.kernel.replace(/<\/script/gi, '<\\/script') + '<\/script>';
-      this._bootTimer = setTimeout(() => {
-        this._fail(new Error('The kernel frame did not report back within 600 s. Sandboxed iframes or blob workers may be blocked on this page.'));
-      }, 600000);
-      frame.addEventListener('load', () => {
-        if (this._destroyed || this._frame !== frame || !frame.contentWindow) return;
-        const pair = new MessageChannel();
-        this._channel = pair.port1;
-        this._channel.onmessage = event => this._receive(event.data);
-        this._channel.start();
-        frame.contentWindow.postMessage(
-          { type: 'beownir-runtime', source: BUILD.runtime, limits: this._options.limits || {}, network: this._network },
-          '*',
-          [pair.port2],
-        );
-      }, { once: true });
-      container.appendChild(frame);
-      this._frame = frame;
+      try {
+        this._bootPerfStart = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+        this._setState('booting');
+        const container = this._resolveContainer();
+        const frame = document.createElement('iframe');
+        frame.id = CONTAINER_ID;
+        frame.title = 'Beownir kernel';
+        /* allow-scripts only: the kernel runs in an opaque origin, so project code
+         * cannot reach this page's storage, cookies or DOM. */
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.setAttribute('allow', 'cross-origin-isolated');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.setAttribute('aria-hidden', 'true');
+        frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden';
+        const policyText = this._network ? buildSandboxPolicy(this._network) : SANDBOX_POLICY;
+        const policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"" + policyText + "\">";
+        frame.srcdoc = '<!doctype html><meta charset="utf-8">' + policy + '<script>' + BUILD.kernel.replace(/<\/script/gi, '<\\/script') + '<\/script>';
+        this._bootTimer = setTimeout(() => {
+          this._fail(new Error('The kernel frame did not report back within 600 s. Sandboxed iframes or blob workers may be blocked on this page.'));
+        }, 600000);
+        frame.addEventListener('load', () => {
+          if (this._destroyed || this._frame !== frame || !frame.contentWindow) return;
+          const pair = new MessageChannel();
+          this._channel = pair.port1;
+          this._channel.onmessage = event => this._receive(event.data);
+          this._channel.start();
+          frame.contentWindow.postMessage(
+            { type: 'beownir-runtime', source: BUILD.runtime, limits: this._options.limits || {}, network: this._network },
+            '*',
+            [pair.port2],
+          );
+        }, { once: true });
+        container.appendChild(frame);
+        this._frame = frame;
+      } catch (error) {
+        this._fail(error instanceof Error ? error : new Error(String(error)));
+      }
       return this._booted.promise;
     }
 
@@ -442,6 +453,13 @@
       this._emit('error', { error: wrapped });
       this._booted.reject(wrapped);
       this._ready.reject(wrapped);
+      /* The runtime is dead: drop the frame so it cannot keep running workers
+       * or timers, and so a later start() can boot a fresh one. */
+      try { this._channel?.close(); } catch {}
+      try { this._frame?.remove(); } catch {}
+      this._frame = null;
+      this._channel = null;
+      this._ports.clear();
     }
 
     /* ------------------------------------------------------------ filesystem */
@@ -490,11 +508,28 @@
       return this.writeFile(path, '__BEOWNIR_WASM64__:' + btoa(text));
     }
 
-    /** Current content of a file from the client-side mirror, or null. */
+    /** Current content of a file from the client-side mirror, or null.
+     *  Binary files (written via writeFileBytes) return null here — use
+     *  readFileBytes to retrieve their bytes instead. */
     readFile(path) {
       const entry = this._files[normalisePath(path)];
       if (!entry || entry.d) return null;
-      return entry.c ?? '';
+      const c = entry.c;
+      if (typeof c !== 'string') return null;
+      if (c.startsWith(BINARY_PREFIX)) return null;
+      return c;
+    }
+
+    /** Raw bytes of a file from the client-side mirror, or null if absent.
+     *  Decodes the base64 record that writeFileBytes stores for binary content;
+     *  text files are returned as their UTF-8 bytes. */
+    readFileBytes(path) {
+      const entry = this._files[normalisePath(path)];
+      if (!entry || entry.d) return null;
+      const c = entry.c;
+      if (typeof c !== 'string') return null;
+      if (c.startsWith(BINARY_PREFIX)) return decode64(c.slice(BINARY_PREFIX.length));
+      return new TextEncoder().encode(c);
     }
 
     /** Whether a path currently exists in the client-side mirror. */
@@ -549,11 +584,13 @@
       this._channel?.postMessage({ type: 'stdin', data });
     }
 
-    /** Kills a process by pid, or everything with `all: true`. */
-    async kill(pid, signal = 'SIGTERM') {
+    /** Kills a process by pid, or every virtual process when `all` is true.
+     *  PID 1 (the shell) is never killed; use stop()/destroy() for that. */
+    async kill(pid, signal = 'SIGTERM', options = {}) {
       await this._ready.promise;
       if (!this._channel || this._destroyed || this._state === 'stopped') throw new Error('Kernel is not running.');
-      this._channel.postMessage({ type: 'kill-process', pid, signal, tree: true });
+      const all = options && options.all === true;
+      this._channel.postMessage({ type: 'kill-process', pid: all ? 0 : pid, signal, tree: true, all });
       return true;
     }
 
@@ -567,7 +604,14 @@
       await this._ready.promise;
       if (!this._channel || this._destroyed || this._state === 'stopped') throw new Error('Kernel was stopped.');
       const pStart = this._profiler.enabled && typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
-      const url = new URL(String(input), 'http://localhost');
+      /* Users routinely omit the scheme ("localhost:5173/api"). Without this,
+       * the URL parser treats "localhost:" as a protocol and mangles the port
+       * and path. Normalise to an absolute http(s) URL first. */
+      const rawInput = String(input).trim();
+      const absolute = /^https?:\/\//i.test(rawInput) ? rawInput
+        : rawInput.startsWith('/') ? 'http://localhost' + rawInput
+        : 'http://' + rawInput;
+      const url = new URL(absolute);
       const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
       const reqPath = url.pathname + url.search;
       const method = String(init.method || 'GET').toUpperCase();
@@ -638,7 +682,11 @@
     async httpJson(input, init) {
       const response = await this.http(input, init);
       if (response.status >= 400) throw new Error('HTTP ' + response.status + ' from ' + String(input));
-      return JSON.parse(response.body);
+      try {
+        return JSON.parse(response.body);
+      } catch (error) {
+        throw new Error('Response from ' + String(input) + ' was not valid JSON: ' + error.message);
+      }
     }
 
     /**
@@ -649,7 +697,7 @@
       const deadline = Date.now() + timeoutMs;
       let lastError = null;
       while (Date.now() < deadline) {
-        if (this._state === 'stopped' || this._state === 'destroyed' || this._state === 'error') {
+        if (this._state === 'stopped' || this._state === 'destroyed' || this._state === 'failed') {
           throw new Error('Kernel stopped while waiting for port ' + port);
         }
         try {
@@ -853,7 +901,7 @@
         const timer = setTimeout(() => { this._pendingProfiler.delete(id); pending.resolve(workerReport); }, 1500);
         this._pendingProfiler.set(id, { resolve: pending.resolve, timer });
         this._channel.postMessage({ type: 'profiler', action, id });
-        workerReport = await pending.promise || workerReport;
+        workerReport = await pending.promise;
       }
       const hostSpans = this._profiler.hostSpans.slice();
       const spans = hostSpans.concat(Array.isArray(workerReport.spans) ? workerReport.spans : []);
@@ -1341,6 +1389,7 @@
       webassembly: typeof WebAssembly === 'object',
       serviceWorker: typeof navigator !== 'undefined' && 'serviceWorker' in navigator,
       crossOriginIsolated: typeof crossOriginIsolated !== 'undefined' && Boolean(crossOriginIsolated),
+      decompressionStream: typeof DecompressionStream === 'function',
     }),
   };
 

@@ -106,6 +106,26 @@ export interface MountedPreviewHandle {
   destroy(): void;
 }
 
+export interface BeownirCookie {
+  name: string;
+  value: string;
+  path: string;
+  domain: string;
+  expiresAt: number | null;
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: string;
+}
+
+export class VirtualCookieJar {
+  set(port: number, setCookieHeader: string | string[], requestPath?: string): void;
+  setDocumentCookie(port: number, raw: string, requestPath?: string): void;
+  getCookieHeader(port: number, requestPath?: string, options?: { includeHttpOnly?: boolean }): string;
+  getCookies(port: number): BeownirCookie[];
+  exportForBridge(port: number): string[];
+  clear(port?: number): void;
+}
+
 export class BeownirKernel {
   constructor(options?: BeownirKernelOptions);
   readonly state: string;
@@ -122,11 +142,12 @@ export class BeownirKernel {
   writeFile(path: string, content: string): Promise<{ path: string }>;
   writeFileBytes(path: string, bytes: Uint8Array | ArrayBuffer | ArrayBufferView | string): Promise<{ path: string }>;
   readFile(path: string): string | null;
+  readFileBytes(path: string): Uint8Array | null;
   exists(path: string): boolean;
   removeFile(path: string): Promise<{ path: string }>;
   run(command: string, options?: { timeoutMs?: number; onData?: (chunk: { stream: string; data: string }) => void }): Promise<{ code: number; stdout: string; stderr: string; cwd?: string }>;
   sendInput(data: string): void;
-  kill(pid: number, signal?: string): Promise<boolean>;
+  kill(pid: number, signal?: string, options?: { all?: boolean }): Promise<boolean>;
   http(input: string, init?: RequestInit): Promise<{ status: number; headers: Record<string, string | string[]>; bytes: Uint8Array; body: string }>;
   httpJson(input: string, init?: RequestInit): Promise<unknown>;
   waitForServer(port: number, options?: { path?: string; timeoutMs?: number; intervalMs?: number }): Promise<unknown>;
@@ -147,6 +168,7 @@ declare const BeownirApi: {
   version: string;
   create: typeof create;
   BeownirKernel: typeof BeownirKernel;
+  VirtualCookieJar: typeof VirtualCookieJar;
   PreviewInspector: typeof PreviewInspector;
   PreviewNotAttachedError: typeof PreviewNotAttachedError;
   PreviewInspectionTimeoutError: typeof PreviewInspectionTimeoutError;
