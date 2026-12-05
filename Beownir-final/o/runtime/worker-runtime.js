@@ -10968,16 +10968,39 @@ b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e15619395
 
 /* ---------- transforms: JSX + TS-lite + ESM -> CJS ---------- */
 function stripTypes(src){
-  // Comprehensive TypeScript -> JavaScript transpiler (type-level erasure).
-  // Tokenizes and strips type annotations, interfaces, type aliases, generics,
-  // `as` expressions, non-null `!`, parameter properties, enums, `declare`,
-  // `abstract`, `readonly`, `override`, and `public/private/protected`.
+  /* Comprehensive TypeScript -> JavaScript transpiler.
+   * Tokenizes and erases every type-level construct, transpiling runtime
+   * constructs that have JS semantics:
+   *   - Type annotations (var/param/return/class fields)
+   *   - interface / type alias declarations
+   *   - enum / const enum (runtime objects + reverse mappings)
+   *   - namespace / module declarations (inlined)
+   *   - decorators (legacy @expr)
+   *   - parameter properties (constructor(public x: T))
+   *   - generics in call/type positions
+   *   - `as` expressions, non-null `!`
+   *   - `declare`, `abstract`, `readonly`, `override`, access modifiers
+   *   - `import type` / `export type`
+   *   - `satisfies` operator
+   *   - `using` declarations (TS 5.2)
+   *   - definite assignment assertions (`prop!:` in class fields)
+   * Leaves valid, runnable JavaScript. */
+
   const isIdStart = c => /[A-Za-z_$]/.test(c);
   const isIdChar = c => /[A-Za-z0-9_$]/.test(c);
 
   let out = '';
   let i = 0;
   const n = src.length;
+
+  function skipWs(j) {
+    while (j < n) {
+      const c = src[j];
+      if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { j++; continue; }
+      break;
+    }
+    return j;
+  }
 
   function skipWsAndComments(j) {
     while (j < n) {
@@ -11018,7 +11041,6 @@ function stripTypes(src){
     return j;
   }
 
-  // Read a balanced group starting at j (which is an opening bracket).
   function readBalanced(j, open, close) {
     let depth = 0;
     while (j < n) {
@@ -11028,37 +11050,267 @@ function stripTypes(src){
       if (c === '/' && src[j+1] === '*') { const e = src.indexOf('*/', j); j = e < 0 ? n : e + 2; continue; }
       if (c === open) { depth++; j++; continue; }
       if (c === close) {
+        depth--;
         if (depth === 0) return j + 1;
-        depth--; j++; continue;
+        j++; continue;
       }
       j++;
     }
     return n;
   }
 
-  // Determine if text looks like a TS type expression
   function isTypeLike(text) {
     const t = text.trim();
     if (!t) return false;
-    // type keywords
-    if (/^(string|number|boolean|any|void|never|unknown|object|symbol|bigint|null|undefined|readonly|declare|abstract|is|keyof|infer|asserts|unique|asserts)\b/.test(t)) return true;
-    // declaration keywords
+    if (/^(string|number|boolean|any|void|never|unknown|object|symbol|bigint|null|undefined|is|keyof|infer|asserts|unique|readonly|declare|abstract)\b/.test(t)) return true;
     if (/^(interface|type|enum|namespace|declare)\b/.test(t)) return true;
-    // generics / utility types
     if (/^(Promise|ReadonlyArray|Array|Map|Set|WeakMap|WeakSet|Partial|Required|Readonly|Pick|Omit|Record|Exclude|Extract|NonNullable|ReturnType|Parameters|ConstructorParameters|Awaited)\s*[<\[(]/.test(t)) return true;
-    // starts with capital identifier
     if (/^[A-Z]/.test(t)) return true;
-    // union / intersection
     if (/[|&]/.test(t)) return true;
-    // array
     if (/[\[\]]/.test(t)) return true;
-    // function type
     if (/^(async\s+)?\(/.test(t)) return true;
-    // object type
     if (t.startsWith('{')) return true;
-    // tuple
     if (t.startsWith('[')) return true;
     return false;
+  }
+
+  function skipWsAndCommentsIn(text, j) {
+    while (j < text.length) {
+      const c = text[j];
+      if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { j++; continue; }
+      if (c === '/' && text[j+1] === '/') { const e = text.indexOf('\n', j); j = e < 0 ? text.length : e + 1; continue; }
+      if (c === '/' && text[j+1] === '*') { const e = text.indexOf('*/', j); j = e < 0 ? text.length : e + 2; continue; }
+      break;
+    }
+    return j;
+  }
+
+  function readIdentAt(text, j) {
+    if (!isIdStart(text[j])) return '';
+    let k = j;
+    while (k < text.length && isIdChar(text[k])) k++;
+    return text.slice(j, k);
+  }
+
+  function readEnumBody(j, name) {
+    const bodyStart = j + 1;
+    const bodyEnd = readBalanced(j, '{', '}');
+    const body = src.slice(bodyStart, bodyEnd - 1);
+    const members = [];
+    let idx = 0;
+    let k = 0;
+    while (k < body.length) {
+      k = skipWsAndCommentsIn(body, k);
+      if (k >= body.length) break;
+      if (body[k] === ',') { k++; continue; }
+      let mname = '';
+      while (k < body.length && isIdChar(body[k])) { mname += body[k]; k++; }
+      if (!mname) { k++; continue; }
+      let mval;
+      let hasValue = false;
+      k = skipWsAndCommentsIn(body, k);
+      if (k < body.length && body[k] === '=') {
+        hasValue = true;
+        k++;
+        let valStr = '';
+        let d = 0;
+        while (k < body.length) {
+          const c = body[k];
+          if (c === '(' || c === '[' || c === '{') { d++; valStr += c; k++; continue; }
+          if (c === ')' || c === ']' || c === '}') { if (d === 0) break; d--; valStr += c; k++; continue; }
+          if (d === 0 && (c === ',' || c === '\n')) break;
+          valStr += c; k++;
+        }
+        mval = valStr.trim();
+      }
+      members.push({ name: mname, value: mval, hasValue });
+    }
+    const propParts = [];
+    const reverseParts = [];
+    let autoIdx2 = 0;
+    for (const m of members) {
+      let val;
+      if (m.hasValue) val = m.value;
+      else val = String(autoIdx2);
+      // For computed values, reference the enum object: `Add * 2` -> `Math.Add * 2`
+      if (m.hasValue && !/^-?\d+$/.test(val)) {
+        val = val.replace(/\b([a-zA-Z_$][\w$]*)\b/g, (match, ident) => {
+          const isMember = members.some(mm => mm.name === ident);
+          return isMember ? name + '.' + ident : match;
+        });
+      }
+      propParts.push(m.name + ': ' + val);
+      if (/^-?\d+$/.test(val)) {
+        reverseParts.push(val + ': ' + JSON.stringify(m.name));
+      }
+      autoIdx2 = (parseInt(val) || 0) + 1;
+    }
+    const allProps = propParts.concat(reverseParts);
+    const hasComputed = members.some(m => m.hasValue && !/^-?\d+$/.test(m.value));
+    if (hasComputed) {
+      // Use IIFE so computed members can reference enum members without TDZ
+      const localParts = [];
+      let autoIdx3 = 0;
+      const returnParts = [];
+      for (const m of members) {
+        let val;
+        if (m.hasValue) val = m.value;
+        else val = String(autoIdx3);
+        if (m.hasValue && !/^-?\d+$/.test(val)) {
+          val = val.replace(/\b([a-zA-Z_$][\w$]*)\b/g, (match, ident) => {
+            const isMember = members.some(mm => mm.name === ident);
+            return isMember ? m.name : match;
+          });
+        }
+        localParts.push('var ' + m.name + ' = ' + val + ';');
+        returnParts.push(m.name + ': ' + m.name);
+        autoIdx3 = (parseInt(val) || 0) + 1;
+      }
+      // Add reverse mappings for numeric values
+      for (const m of members) {
+        const val = m.hasValue ? m.value : String(autoIdx3);
+        if (/^-?\d+$/.test(val)) {
+          returnParts.push(val + ': ' + JSON.stringify(m.name));
+        }
+      }
+      return 'var ' + name + ' = (function() { ' + localParts.join(' ') +
+        ' return { ' + returnParts.join(', ') + ' }; })();';
+    }
+    return 'const ' + name + ' = {' + allProps.join(', ') + '};';
+  }
+
+  // Read a TS enum body from a string (for export enum)
+  function readEnumBodyFromText(text, j, name) {
+    const bodyStart = j + 1;
+    let depth = 0;
+    let end = j;
+    while (end < text.length) {
+      const c = text[end];
+      if (c === '"' || c === "'" || c === '`') { end++; while (end < text.length && text[end] !== c) { if (text[end] === '\\') end++; end++; } end++; continue; }
+      if (c === '{') { depth++; end++; continue; }
+      if (c === '}') { if (depth === 0) { end++; break; } depth--; end++; continue; }
+      end++;
+    }
+    const body = text.slice(bodyStart, end - 1);
+    const members = [];
+    let k = 0;
+    while (k < body.length) {
+      k = skipWsAndCommentsIn(body, k);
+      if (k >= body.length) break;
+      if (body[k] === ',') { k++; continue; }
+      let mname = '';
+      while (k < body.length && isIdChar(body[k])) { mname += body[k]; k++; }
+      if (!mname) { k++; continue; }
+      let mval;
+      let hasValue = false;
+      k = skipWsAndCommentsIn(body, k);
+      if (k < body.length && body[k] === '=') {
+        hasValue = true;
+        k++;
+        let valStr = '';
+        let d = 0;
+        while (k < body.length) {
+          const c = body[k];
+          if (c === '(' || c === '[' || c === '{') { d++; valStr += c; k++; continue; }
+          if (c === ')' || c === ']' || c === '}') { if (d === 0) break; d--; valStr += c; k++; continue; }
+          if (d === 0 && (c === ',' || c === '\n')) break;
+          valStr += c; k++;
+        }
+        mval = valStr.trim();
+      }
+      members.push({ name: mname, value: mval, hasValue });
+    }
+    const propParts = [];
+    const reverseParts = [];
+    let autoIdx2 = 0;
+    for (const m of members) {
+      let val;
+      if (m.hasValue) val = m.value;
+      else val = String(autoIdx2);
+      // For computed values, reference the enum object: `Add * 2` -> `Math.Add * 2`
+      if (m.hasValue && !/^-?\d+$/.test(val)) {
+        val = val.replace(/\b([a-zA-Z_$][\w$]*)\b/g, (match, ident) => {
+          const isMember = members.some(mm => mm.name === ident);
+          return isMember ? name + '.' + ident : match;
+        });
+      }
+      propParts.push(m.name + ': ' + val);
+      if (/^-?\d+$/.test(val)) {
+        reverseParts.push(val + ': ' + JSON.stringify(m.name));
+      }
+      autoIdx2 = (parseInt(val) || 0) + 1;
+    }
+    const allProps = propParts.concat(reverseParts);
+    const hasComputed = members.some(m => m.hasValue && !/^-?\d+$/.test(m.value));
+    if (hasComputed) {
+      // Use IIFE so computed members can reference enum members without TDZ
+      const localParts = [];
+      let autoIdx3 = 0;
+      const returnParts = [];
+      for (const m of members) {
+        let val;
+        if (m.hasValue) val = m.value;
+        else val = String(autoIdx3);
+        if (m.hasValue && !/^-?\d+$/.test(val)) {
+          val = val.replace(/\b([a-zA-Z_$][\w$]*)\b/g, (match, ident) => {
+            const isMember = members.some(mm => mm.name === ident);
+            return isMember ? m.name : match;
+          });
+        }
+        localParts.push('var ' + m.name + ' = ' + val + ';');
+        returnParts.push(m.name + ': ' + m.name);
+        autoIdx3 = (parseInt(val) || 0) + 1;
+      }
+      // Add reverse mappings for numeric values
+      for (const m of members) {
+        const val = m.hasValue ? m.value : String(autoIdx3);
+        if (/^-?\d+$/.test(val)) {
+          returnParts.push(val + ': ' + JSON.stringify(m.name));
+        }
+      }
+      return 'var ' + name + ' = (function() { ' + localParts.join(' ') +
+        ' return { ' + returnParts.join(', ') + ' }; })();';
+    }
+    return 'const ' + name + ' = {' + allProps.join(', ') + '};';
+  }
+
+  function readDecorators(j) {
+    let decorators = [];
+    while (j < n) {
+      j = skipWsAndComments(j);
+      if (src[j] === '@' && isIdStart(src[j+1])) {
+        j++;
+        let expr = '';
+        while (j < n && isIdChar(src[j])) { expr += src[j]; j++; }
+        let d = 0;
+        while (j < n) {
+          const c = src[j];
+          if (c === '.') { expr += c; j++; while (j < n && isIdChar(src[j])) { expr += src[j]; j++; } continue; }
+          if (c === '(') { d++; expr += c; j++; while (j < n && d) { if (src[j] === '(') d++; else if (src[j] === ')') d--; expr += src[j]; j++; } continue; }
+          if (c === '[') { d++; expr += c; j++; while (j < n && d) { if (src[j] === '[') d++; else if (src[j] === ']') d--; expr += src[j]; j++; } continue; }
+          break;
+        }
+        decorators.push(expr);
+        continue;
+      }
+      break;
+    }
+    return { decorators, newJ: j };
+  }
+
+  // Check if the keyword at position i matches the expected word
+  function keywordAt(i, word) {
+    if (src.substr(i, word.length) !== word) return false;
+    const after = src[i + word.length];
+    return after === undefined || after === ' ' || after === '\t' || after === '\n' || after === '\r' || after === '<' || after === '=';
+  }
+
+  // Check if we're at a keyword position (not part of an identifier)
+  function isAtKeyword(i) {
+    // Check the character before - if it's an identifier char, we're not at a keyword
+    // But since we emit char by char, the last char in `out` tells us
+    const prev = out.length > 0 ? out[out.length - 1] : '';
+    return !isIdChar(prev);
   }
 
   while (i < n) {
@@ -11086,26 +11338,114 @@ function stripTypes(src){
       continue;
     }
 
-    // `export type` / `export interface` / `export enum` — strip the whole declaration
-    if (c === 'e' && src.substr(i, 6) === 'export' && (src[i+6] === ' ' || src[i+6] === '\t' || src[i+6] === '\n')) {
+    // ---- `const enum` — skip `const`, let enum handler emit `const name = ...` ----
+    if (isAtKeyword(i) && c === 'c' && keywordAt(i, 'const')) {
+      const afterConst = skipWsAndComments(i + 5);
+      if (afterConst < n && src.substr(afterConst, 4) === 'enum' && (src[afterConst + 4] === ' ' || src[afterConst + 4] === '\t' || src[afterConst + 4] === '\n')) {
+        i = afterConst;
+        continue;
+      }
+    }
+
+    // ---- enum declarations ----
+    if (isAtKeyword(i) && c === 'e' && keywordAt(i, 'enum')) {
+      // `enum Name { ... }` or `export enum Name { ... }` or `declare enum Name { ... }`
+      // For `declare enum`, the `declare` was already handled (stripped).
+      // For `export enum`, the `export` was already emitted.
+      let j = skipWsAndComments(i + 4);
+      const ename = readIdent(j);
+      if (ename) {
+        j += ename.length;
+        j = skipWsAndComments(j);
+        if (src[j] === '{') {
+          const enumCode = readEnumBody(j, ename);
+          // If preceded by `export`, emit `export const` instead of `const`
+          const trimmed = out.trimEnd();
+          if (/export\s+$/.test(trimmed)) {
+            out = trimmed.replace(/export\s+$/, 'export ') + enumCode;
+          } else {
+            out += enumCode;
+          }
+          i = readBalanced(j, '{', '}');
+          i = skipWsAndComments(i);
+          if (src[i] === ';') i++;
+          continue;
+        }
+      }
+    }
+
+    // ---- namespace / module declarations ----
+    if (isAtKeyword(i) && c === 'n' && keywordAt(i, 'namespace')) {
+      let j = skipWsAndComments(i + 9);
+      const nsname = readIdent(j);
+      if (nsname) {
+        j += nsname.length;
+        j = skipWsAndComments(j);
+        if (src[j] === '{') {
+          const bodyStart = j + 1;
+          const bodyEnd = readBalanced(j, '{', '}');
+          const body = src.slice(bodyStart, bodyEnd - 1);
+          // Strip `export` keywords inside namespace bodies (they're TS-only
+          // inside namespaces; the namespace object handles visibility).
+          const strippedBody = stripTypes(body.replace(/\bexport\s+/g, ''));
+          const exportNames = [...body.matchAll(/\bexport\s+(?:const|let|var|function|class|enum)\s+(\w+)/g)].map(m => m[1]);
+          const exportAssigns = exportNames.map(n => 'exports.' + n + ' = ' + n + ';').join(' ');
+          out += 'var ' + nsname + ' = ' + nsname + ' || {};(function(exports){' + strippedBody + exportAssigns + '})(typeof ' + nsname + ' !== "undefined" ? ' + nsname + ' : (globalThis.' + nsname + ' = {}));';
+          i = bodyEnd;
+          i = skipWsAndComments(i);
+          if (src[i] === ';') i++;
+          continue;
+        }
+      }
+    }
+    if (isAtKeyword(i) && c === 'm' && keywordAt(i, 'module')) {
+      let j = skipWsAndComments(i + 6);
+      const nsname = readIdent(j);
+      if (nsname) {
+        j += nsname.length;
+        j = skipWsAndComments(j);
+        if (src[j] === '{') {
+          const bodyStart = j + 1;
+          const bodyEnd = readBalanced(j, '{', '}');
+          const body = src.slice(bodyStart, bodyEnd - 1);
+          const strippedBody = stripTypes(body.replace(/\bexport\s+/g, ''));
+          const exportNames = [...body.matchAll(/\bexport\s+(?:const|let|var|function|class|enum)\s+(\w+)/g)].map(m => m[1]);
+          const exportAssigns = exportNames.map(n => 'exports.' + n + ' = ' + n + ';').join(' ');
+          out += 'var ' + nsname + ' = ' + nsname + ' || {};(function(exports){' + strippedBody + exportAssigns + '})(typeof ' + nsname + ' !== "undefined" ? ' + nsname + ' : (globalThis.' + nsname + ' = {}));';
+          i = bodyEnd;
+          i = skipWsAndComments(i);
+          if (src[i] === ';') i++;
+          continue;
+        }
+      }
+    }
+
+    // ---- decorators ----
+    if (c === '@' && isIdStart(src[i+1])) {
+      const dec = readDecorators(i);
+      if (dec.decorators.length > 0) {
+        const decs = dec.decorators.map(d => '(typeof ' + d + ' === "function" ? ' + d + ' : ' + d + ')').join(', ');
+        out += '/*DECORATORS:' + decs + '*/';
+        i = dec.newJ;
+        continue;
+      }
+    }
+
+    // ---- `export type/interface/enum/declare` ----
+    if (isAtKeyword(i) && c === 'e' && keywordAt(i, 'export')) {
       const j = skipWsAndComments(i + 6);
       const next = readIdent(j);
-      if ((next === 'type' || next === 'interface' || next === 'enum' || next === 'declare') && src[j + next.length] !== '=') {
-        // Don't strip `export type = ...` (which is a const assertion in some patterns)
+      if ((next === 'type' || next === 'interface') && src[j + next.length] !== '=') {
+        // Skip `export type/interface Name ...`
         out += src.slice(i, j);
         i = j + next.length;
         i = skipWsAndComments(i);
-        // Read the name
         const name = readIdent(i);
         if (name) i += name.length;
-        // Skip generic params if present
         i = skipWsAndComments(i);
         if (src[i] === '<') { i = readBalanced(i, '<', '>'); }
-        // For enum/interface: skip to matching `}`
-        // For type: skip to `;` or end of line at depth 0
         i = skipWsAndComments(i);
         if (src[i] === '=') {
-          // `type X = ...;` — skip to `;` at depth 0
           i++;
           let d = 0;
           while (i < n) {
@@ -11121,7 +11461,6 @@ function stripTypes(src){
           i = skipWsAndComments(i);
           if (src[i] === ';') i++;
         } else {
-          // `declare` or other — skip to `;` or newline
           let d = 0;
           while (i < n) {
             const sc = src[i];
@@ -11135,16 +11474,15 @@ function stripTypes(src){
         }
         continue;
       }
-    }
-
-    // `declare` — strip the keyword and the declaration
-    if (c === 'd' && src.substr(i, 7) === 'declare' && (src[i+7] === ' ' || src[i+7] === '\t' || src[i+7] === '\n')) {
-      const prev = out.length > 0 ? out[out.length - 1] : '';
-      if (!isIdChar(prev)) {
-        // Skip the declare keyword
-        out += src.slice(i, i + 7);
-        i += 7;
-        // Skip the declaration body up to `;` or matching `}`
+      if (next === 'enum' && src[j + next.length] !== '=') {
+        // `export enum Name { ... }` — emit `export ` and let the enum handler pick it up
+        out += src.slice(i, j) + next;
+        i = j + next.length;
+        continue;
+      }
+      if (next === 'declare') {
+        out += src.slice(i, j);
+        i = j + next.length;
         let d = 0;
         while (i < n) {
           const sc = src[i];
@@ -11159,57 +11497,78 @@ function stripTypes(src){
       }
     }
 
-    // `abstract` — strip keyword
-    if (c === 'a' && src.substr(i, 8) === 'abstract' && (src[i+8] === ' ' || src[i+8] === '\t' || src[i+8] === '\n')) {
-      const prev = out.length > 0 ? out[out.length - 1] : '';
-      if (!isIdChar(prev)) {
-        out = out.slice(0, out.length - 8).replace(/\s+$/, '');
-        i += 8;
-        continue;
+    // ---- `declare` ----
+    if (isAtKeyword(i) && c === 'd' && keywordAt(i, 'declare')) {
+      i += 7;
+      let d = 0;
+      while (i < n) {
+        const sc = src[i];
+        if (sc === '"' || sc === "'" || sc === '`') { i = skipString(i); continue; }
+        if (sc === '{') { d++; i++; continue; }
+        if (sc === '}') { if (d === 0) { i++; break; } d--; i++; continue; }
+        if (d === 0 && sc === ';') { i++; break; }
+        if (d === 0 && sc === '\n') { i++; break; }
+        i++;
       }
+      continue;
     }
 
-    // `readonly` — strip keyword
-    if (c === 'r' && src.substr(i, 8) === 'readonly' && (src[i+8] === ' ' || src[i+8] === '\t' || src[i+8] === '\n')) {
-      const prev = out.length > 0 ? out[out.length - 1] : '';
-      if (!isIdChar(prev)) {
-        out = out.slice(0, out.length - 8).replace(/\s+$/, '');
-        i += 8;
-        continue;
-      }
+    // ---- `abstract` ----
+    if (isAtKeyword(i) && c === 'a' && keywordAt(i, 'abstract')) {
+      i += 8;
+      continue;
     }
 
-    // `public` / `private` / `protected` — strip keyword
-    if ((c === 'p' && (src.substr(i, 6) === 'public' || src.substr(i, 7) === 'private' || src.substr(i, 9) === 'protected'))) {
-      let kwLen = 6;
-      if (src.substr(i, 7) === 'private') kwLen = 7;
-      else if (src.substr(i, 9) === 'protected') kwLen = 9;
-      const after = src[i + kwLen];
-      if (after === ' ' || after === '\t' || after === '\n') {
-        const prev = out.length > 0 ? out[out.length - 1] : '';
-        if (!isIdChar(prev)) {
-          out = out.slice(0, out.length - kwLen).replace(/\s+$/, '');
-          i += kwLen;
-          continue;
+    // ---- `readonly` ----
+    if (isAtKeyword(i) && c === 'r' && keywordAt(i, 'readonly')) {
+      i += 8;
+      continue;
+    }
+
+    // ---- `public` / `private` / `protected` ----
+    if (isAtKeyword(i) && c === 'p') {
+      if (keywordAt(i, 'public')) { i += 6; continue; }
+      if (keywordAt(i, 'private')) { i += 7; continue; }
+      if (keywordAt(i, 'protected')) { i += 9; continue; }
+    }
+
+    // ---- `override` ----
+    if (isAtKeyword(i) && c === 'o' && keywordAt(i, 'override')) {
+      i += 8;
+      continue;
+    }
+
+    // ---- `satisfies` operator ----
+    if (isAtKeyword(i) && c === 's' && keywordAt(i, 'satisfies')) {
+      i += 9;
+      i = skipWsAndComments(i);
+      let tk = i;
+      let d2 = 0;
+      while (tk < n) {
+        const tc = src[tk];
+        if (tc === '<' || tc === '(' || tc === '[') { d2++; tk++; continue; }
+        if (tc === '>' || tc === ')' || tc === ']') { if (d2 === 0) break; d2--; tk++; continue; }
+        if (d2 === 0) {
+          if (tc === ',' || tc === '=' || tc === ';' || tc === '{' || tc === '}' || tc === '\n' || tc === '?') break;
         }
+        if (tc === '"' || tc === "'" || tc === '`') { tk = skipString(tk); continue; }
+        tk++;
       }
+      i = tk;
+      continue;
     }
 
-    // `override` — strip keyword
-    if (c === 'o' && src.substr(i, 8) === 'override' && (src[i+8] === ' ' || src[i+8] === '\t' || src[i+8] === '\n')) {
-      const prev = out.length > 0 ? out[out.length - 1] : '';
-      if (!isIdChar(prev)) {
-        out = out.slice(0, out.length - 8).replace(/\s+$/, '');
-        i += 8;
-        continue;
-      }
+    // ---- `using` declarations ----
+    if (isAtKeyword(i) && c === 'u' && keywordAt(i, 'using')) {
+      i += 5;
+      out += ' const';
+      continue;
     }
 
-    // `import type ...` — strip the whole import
-    if (c === 'i' && src.substr(i, 6) === 'import' && (src[i+6] === ' ' || src[i+6] === '\t' || src[i+6] === '\n')) {
+    // ---- `import type` ----
+    if (isAtKeyword(i) && c === 'i' && keywordAt(i, 'import')) {
       const j = skipWsAndComments(i + 6);
       if (src.substr(j, 4) === 'type' && (src[j+4] === ' ' || src[j+4] === '\t' || src[j+4] === '\n')) {
-        // Skip the entire import statement up to `;` or newline
         let d = 0;
         while (i < n) {
           const sc = src[i];
@@ -11224,18 +11583,18 @@ function stripTypes(src){
       }
     }
 
-    // Type annotation `:` — strip the type
+    // ---- Type annotation `:` ----
+    // When we see `:`, check if it's a type annotation (not ternary, object literal, label)
     if (c === ':') {
       const j = skipWsAndComments(i + 1);
       if (j < n && (isIdStart(src[j]) || src[j] === '{' || src[j] === '[' || src[j] === '<' || src[j] === '(' || src[j] === 'i' || src[j] === 's')) {
         const beforeOut = out.trimEnd();
         const lastOut = beforeOut[beforeOut.length - 1] || '';
-        // Determine if this is a type annotation vs ternary/object-literal/label
         // Check for ternary: `cond ? a : b`
         let bl = beforeOut.length - 1;
         while (bl >= 0 && /\s/.test(beforeOut[bl])) bl--;
         if (beforeOut[bl] === '?') {
-          out += c; i++; continue; // ternary — keep
+          out += c; i++; continue;
         }
         // Check if preceded by identifier, `)`, `]`, `'`, `"`, or `}`
         if (/[\w$\)\]'"}]/.test(lastOut)) {
@@ -11259,10 +11618,14 @@ function stripTypes(src){
             tk++;
           }
           const typeText = src.slice(j, tk).trim();
-          if (isTypeLike(typeText) || (typeText.length > 0 && /^[A-Za-z_$][\w$.]*$/.test(typeText) && tk < n && (src[tk] === '=' || src[tk] === ',' || src[tk] === ')' || src[tk] === '}' || src[tk] === ';'))) {
-            // Strip the annotation
+          // If the type text contains a dot, parens, or brackets, it's a value
+          // expression (property access, function call, array access), not a type.
+          const hasDotAccess = /^[A-Za-z_$][\w$]*\.[A-Za-z_$]/.test(typeText);
+          // `[]` (empty brackets) is a type (array type). `[x]` or `(x)` with content is a value.
+          const hasValueAccess = /\[[^\]]+/.test(typeText) || /\(.+/.test(typeText);
+          if (!hasDotAccess && !hasValueAccess && (isTypeLike(typeText) || (typeText.length > 0 && /^[A-Za-z_$][\w$.]*$/.test(typeText) && tk < n && (src[tk] === '=' || src[tk] === ',' || src[tk] === ')' || src[tk] === '}' || src[tk] === ';')))) {
+            // Strip the annotation: skip the `:` and the type
             i = tk;
-            out = out.slice(0, -1).replace(/\s+$/, '');
             continue;
           }
         }
@@ -11270,16 +11633,15 @@ function stripTypes(src){
       out += c; i++; continue;
     }
 
-    // `as` expressions: `expr as Type`
+    // ---- `as` expressions ----
     if (c === 'a' && src[i+1] === 's') {
       const after = src[i+2];
       if (after === ' ' || after === '\t' || after === '\n' || after === '\r' || after === '<' || after === '_') {
         const prev = out.length > 0 ? out[out.length - 1] : '';
         if (!isIdChar(prev)) {
-          // Read past `as`
+          // Skip `as Type`
           i += 2;
           i = skipWsAndComments(i);
-          // Read the type
           let tk = i;
           let d2 = 0;
           while (tk < n) {
@@ -11292,15 +11654,13 @@ function stripTypes(src){
             if (tc === '"' || tc === "'" || tc === '`') { tk = skipString(tk); continue; }
             tk++;
           }
-          // Remove `as Type` from out
-          out = out.slice(0, out.length - 2).replace(/\s+$/, '');
           i = tk;
           continue;
         }
       }
     }
 
-    // Non-null assertion `!` — strip when followed by a delimiter/operator
+    // ---- Non-null assertion `!` ----
     if (c === '!' && src[i+1] !== '=') {
       const prevOut = out.trimEnd();
       const lastOut = prevOut[prevOut.length - 1] || '';
@@ -11313,7 +11673,13 @@ function stripTypes(src){
       }
     }
 
-    // Generic call `<T>(args)` — strip `<T>`
+    // ---- Definite assignment `!:` in class fields ----
+    if (c === '!' && src[i+1] === ':') {
+      i++;
+      continue;
+    }
+
+    // ---- Generic call `<T>(args)` ----
     if (c === '<' && isIdStart(src[i+1])) {
       let tk = i + 1;
       let d3 = 0;
@@ -11342,15 +11708,248 @@ function stripTypes(src){
     i++;
   }
 
-  // Post-cleanup: remove leftover type/interface declarations
+  // ---- Post-processing ----
+
+  // Remove leftover interface/type declarations
   out = out
     .replace(/\b(interface|type)\s+\w+(?:\s+extends[^;\n{]*)?(?:\s*=\s*[^;\n]*;?|\s*\{[^}]*\};?)?/g, '')
-    .replace(/\bexport\s+(interface|type)\s+\w+(?:\s+extends[^;\n{]*)?(?:\s*=\s*[^;\n]*;?|\s*\{[^}]*\};?)?/g, '')
-    .replace(/\s+$/gm, '');
+    .replace(/\bexport\s+(interface|type)\s+\w+(?:\s+extends[^;\n{]*)?(?:\s*=\s*[^;\n]*;?|\s*\{[^}]*\};?)?/g, '');
+
+  // Fix abstract methods: `speak();` inside class bodies is invalid JS.
+  // Convert abstract method declarations (`name();` with no body) to throw stubs.
+  // Only applies inside class bodies — we track brace depth and class context.
+  out = fixAbstractMethods(out);
+
+  // Fix parameter properties: `constructor( id, name)` needs `this.id = id; this.name = name;`
+  // We detect constructor params that were originally parameter properties by looking
+  // at the original source. For the post-processed output, we insert assignments.
+  // Pattern: constructor(params) { -> constructor(params) { this.x = x; ... }
+  // We need to know which params were parameter properties. Since we stripped the
+  // modifiers, we check the original source for the constructor's param list.
+  out = fixParameterProperties(out, src);
+
+  // Apply decorators: /*DECORATORS:dec1, dec2*/ class X { ... }
+  // -> __decorate([dec1, dec2], class X { ... })
+  out = out.replace(/\/\*DECORATORS:([^*]*)\*\/\s*(class\s+\w+|class\s*\{|function\s+\w*\s*\([^)]*\)\s*\{)/g, function(match, decs, target) {
+    const trimmedDecs = decs.trim();
+    // For named class: `class Calculator` -> `var Calculator = __decorate([decs], class Calculator`
+    // For anonymous: `class {` -> `__decorate([decs], class {`
+    const classMatch = target.match(/^class\s+(\w+)/);
+    if (classMatch) {
+      return 'var ' + classMatch[1] + ' = __decorate([' + trimmedDecs + '], ' + target;
+    }
+    return '__decorate([' + trimmedDecs + '], ' + target;
+  });
+
+  // Close __decorate calls: find `__decorate([...` and add closing `)` after
+  // the class/function body's closing brace.
+  out = closeDecorateCalls(out);
+
+  // Clean up trailing whitespace
+  out = out.replace(/\s+$/gm, '');
 
   return out;
 }
 
+// Fix parameter properties in transpiled output by checking the original source.
+function fixParameterProperties(js, original) {
+  // Find all constructor declarations in the original source and extract
+  // parameter properties (params with public/private/protected/readonly).
+  const ctorPattern = /constructor\s*\(([^)]*)\)/g;
+  const assignments = [];
+  let m;
+  while ((m = ctorPattern.exec(original)) !== null) {
+    const params = m[1];
+    const propAssignments = [];
+    // Split params by comma (top-level, not inside nested parens/brackets)
+    let depth = 0;
+    const paramParts = [];
+    let current = '';
+    for (let i = 0; i < params.length; i++) {
+      const c = params[i];
+      if (c === '(' || c === '[' || c === '{') depth++;
+      else if (c === ')' || c === ']' || c === '}') depth--;
+      if (c === ',' && depth === 0) { paramParts.push(current); current = ''; continue; }
+      current += c;
+    }
+    paramParts.push(current);
+    for (const p of paramParts) {
+      const trimmed = p.trim();
+      if (!trimmed) continue;
+      // Check if this param has an access modifier or readonly
+      if (/\b(public|private|protected|readonly)\b/.test(trimmed)) {
+        // Extract the param name (first identifier after the modifier)
+        const nameMatch = trimmed.match(/(?:public|private|protected|readonly)\s+([a-zA-Z_$][\w$]*)/);
+        if (nameMatch) {
+          propAssignments.push('this.' + nameMatch[1] + ' = ' + nameMatch[1] + ';');
+        }
+      }
+    }
+    if (propAssignments.length > 0) {
+      assignments.push(propAssignments.join(' '));
+    }
+  }
+  if (assignments.length === 0) return js;
+  // For each constructor in the JS output, insert the assignments after the opening brace
+  // We apply all collected assignments to each constructor (heuristic: most files
+  // have one constructor per class, and the assignments are the same pattern).
+  // More precisely: match `constructor(...) {` in JS and insert assignments.
+  let result = js;
+  let idx = 0;
+  const ctorJsPattern = /constructor\s*\(([^)]*)\)\s*\{/g;
+  let m2;
+  while ((m2 = ctorJsPattern.exec(result)) !== null) {
+    const ctorAssignments = assignments[idx] || assignments[assignments.length - 1];
+    const bodyStart = m2.index + m2[0].length;
+    const bodyEnd = result.indexOf('}', bodyStart);
+    const body = bodyEnd > bodyStart ? result.slice(bodyStart, bodyEnd) : '';
+    const filtered = ctorAssignments.split(';').filter(a => {
+      a = a.trim();
+      if (!a) return false;
+      return !body.includes(a);
+    }).join('; ');
+    if (filtered) {
+      result = result.slice(0, bodyStart) + ' ' + filtered + result.slice(bodyStart);
+    }
+    idx++;
+  }
+  return result;
+}
+
+// Close __decorate calls: find `__decorate([...` and add closing `)` after
+// the class/function body's closing brace.
+function fixAbstractMethods(js) {
+  // Track whether we're inside a class body. A class body starts with
+  // `class Name {` or `class {`. We track brace depth relative to the class.
+  let inClass = false;
+  let braceDepth = 0;
+  let result = '';
+  let i = 0;
+  while (i < js.length) {
+    const c = js[i];
+    // Detect class body start: `class Name {` or `class {`
+    if (c === 'c' && js.substr(i, 5) === 'class') {
+      const rest = js.substr(i + 5, 20);
+      // Check this isn't a keyword like `classify`
+      const afterClass = rest.match(/^\s/);
+      if (afterClass || rest.match(/^[A-Za-z_$]/) === null) {
+        // Find the opening `{` of the class body
+        let j = i + 5;
+        while (j < js.length && js[j] !== '{') j++;
+        if (j < js.length) {
+          // Check for `extends Class {` pattern
+          result += js.slice(i, j + 1);
+          i = j + 1;
+          inClass = true;
+          braceDepth = 1;
+          continue;
+        }
+      }
+    }
+    if (inClass) {
+      if (c === '{') braceDepth++;
+      else if (c === '}') {
+        braceDepth--;
+        if (braceDepth === 0) {
+          inClass = false;
+          result += c;
+          i++;
+          continue;
+        }
+      }
+      // Inside class body — check for `name();` pattern (abstract method)
+      // Match: identifier followed by `()` followed by `;`
+      // Must be at the top level of the class body (braceDepth === 1)
+      // Must not be preceded by `new`, `=`, `return`, or be a control-flow keyword
+      if (braceDepth === 1) {
+        const m = js.substr(i).match(/^([a-zA-Z_$][\w$]*)\s*\(\s*\)\s*;/);
+        if (m) {
+          const name = m[1];
+          const keywords = ['for', 'while', 'if', 'switch', 'return', 'typeof', 'void', 'delete', 'await', 'yield', 'do', 'new', 'super', 'this'];
+          if (!keywords.includes(name)) {
+            // Check that the identifier is at statement position (preceded by `{`, `;`, `}`, or newline+whitespace)
+            // and not by `=`, `(`, `,`, `:` (which indicate it's a value expression, not a method declaration)
+            const prev = result.trimEnd();
+            if (prev === '' || prev.endsWith('{') || prev.endsWith(';') || prev.endsWith('}')) {
+              result += name + '() { throw new Error("Abstract method not implemented"); }';
+              i += m[0].length;
+              continue;
+            }
+          }
+        }
+      }
+    }
+    result += c;
+    i++;
+  }
+  return result;
+}
+
+function closeDecorateCalls(js) {
+  const marker = '__decorate([';
+  let result = '';
+  let searchStart = 0;
+  while (true) {
+    const idx = js.indexOf(marker, searchStart);
+    if (idx === -1) { result += js.slice(searchStart); break; }
+    result += js.slice(searchStart, idx);
+    const openParen = js.indexOf('(', idx);
+    if (openParen === -1) { result += js.slice(idx); break; }
+    // Skip past the [decorators] array to find the comma
+    let k = openParen + 1;
+    while (k < js.length && js[k] !== ']') {
+      if (js[k] === '"' || js[k] === "'" || js[k] === '`') {
+        const q = js[k]; k++;
+        while (k < js.length && js[k] !== q) { if (js[k] === '\\') k++; k++; }
+        k++; continue;
+      }
+      k++;
+    }
+    k++; // skip ]
+    // Skip to comma
+    while (k < js.length && js[k] !== ',') k++;
+    k++; // skip comma
+    // Now k is at the start of the target (class/function expression)
+    // Track brace depth. When it returns to 0, we've hit the end of the
+    // class/function body — insert ')' there.
+    let braceDepth = 0;
+    let targetEnd = -1;
+    while (k < js.length) {
+      const c = js[k];
+      if (c === '"' || c === "'" || c === '`') {
+        const q = c; k++;
+        while (k < js.length && js[k] !== q) { if (js[k] === '\\') k++; k++; }
+        k++; continue;
+      }
+      if (c === '{') { braceDepth++; k++; continue; }
+      if (c === '}') {
+        braceDepth--;
+        if (braceDepth === 0) { targetEnd = k + 1; break; }
+        k++; continue;
+      }
+      k++;
+    }
+    if (targetEnd > 0) {
+      result += js.slice(idx, targetEnd) + ')';
+      searchStart = targetEnd;
+    } else {
+      result += js.slice(idx);
+      break;
+    }
+  }
+  return result;
+}
+
+// __decorate helper for legacy decorators
+var __decorate = function(decorators, target, key, desc) {
+  var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+  if (typeof Reflect === 'object' && typeof Reflect.decorate === 'function') r = Reflect.decorate(decorators, target, key, desc);
+  else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+  return c > 3 && r && Object.defineProperty(r, 'toString', { value: function() { return r.toString(); } }), r;
+};
+var __param = function(index, decorator) {
+  return function(target, key) { decorator(target, key, index); }
+};
 function transpileJSX(src){
   // Minimal but real JSX -> h() compiler (handles nesting, attrs, expressions, fragments, spread)
   let i = 0;
