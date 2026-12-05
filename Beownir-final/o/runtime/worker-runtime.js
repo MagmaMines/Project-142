@@ -4583,7 +4583,12 @@ function NodeWorker(filename, options = {}) {
    * virtual worker so the RPC bridge is available regardless of whether
    * kernel threads are active. */
   const wantsExposedMethods = Array.isArray(options.exposedMethods) && options.exposedMethods.length > 0;
-  if (wantsExposedMethods) return new VirtualNodeWorker(filename, options);
+  /* Even when kernelInfo.threads is true, the frame-kernel needs the browser
+   * Worker global to spawn real sibling workers. In environments where Worker
+   * is unavailable (Node VM tests, degraded contexts), fall back to the
+   * virtual worker so worker_threads still works. */
+  const realWorkerAvailable = typeof Worker === 'function';
+  if (wantsExposedMethods || !realWorkerAvailable) return new VirtualNodeWorker(filename, options);
   return (kernelInfo && kernelInfo.threads)
     ? new KernelThreadWorker(filename, options)
     : new VirtualNodeWorker(filename, options);
@@ -5003,6 +5008,7 @@ const CORE = {
   perf_hooks:{ performance }, v8:{ getHeapStatistics:()=>({}) }, vm:{},
   module:{ createRequire:()=>makeRequire('/project/index.js'), builtinModules:[] },
   constants:{}, tty:{isatty:()=>true}, punycode:{}, domain:{}, inspector:{}, async_hooks:{createHook:()=>({enable(){},disable(){}})}, test:()=>{throw new Error('node:test is not implemented; use assert for browser-runtime tests.');},
+  dws: { get DistributionWorkers() { return DistributionWorkers; }, get DWS_THRESHOLD_BYTES() { return DWS_THRESHOLD_BYTES; } },
 };
 /* ---------- Node compatibility, pass 2 ----------
  * APIs that real frameworks, bundlers and CLIs import at load time. Every entry
@@ -6298,7 +6304,7 @@ let pendingQuestion = null;
   Object.assign(constants, ssl);
   CORE.constants = constants;
 
-  const builtinNames = ['assert', 'async_hooks', 'buffer', 'child_process', 'cluster', 'console', 'constants', 'crypto', 'dgram', 'diagnostics_channel', 'dns', 'domain', 'events', 'fs', 'http', 'http2', 'https', 'inspector', 'module', 'net', 'os', 'path', 'perf_hooks', 'process', 'punycode', 'querystring', 'readline', 'repl', 'stream', 'string_decoder', 'sys', 'timers', 'tls', 'trace_events', 'tty', 'url', 'util', 'v8', 'vm', 'wasi', 'worker_threads', 'zlib'];
+  const builtinNames = ['assert', 'async_hooks', 'buffer', 'child_process', 'cluster', 'console', 'constants', 'crypto', 'dgram', 'diagnostics_channel', 'dns', 'domain', 'dws', 'events', 'fs', 'http', 'http2', 'https', 'inspector', 'module', 'net', 'os', 'path', 'perf_hooks', 'process', 'punycode', 'querystring', 'readline', 'repl', 'stream', 'string_decoder', 'sys', 'timers', 'tls', 'trace_events', 'tty', 'url', 'util', 'v8', 'vm', 'wasi', 'worker_threads', 'zlib'];
   // Derived from CORE so the advertised list cannot drift from what require()
   // resolves. node.js's own list also contains deprecated `_`-prefixed internals
   // (Node's http/stream implementation details); the runtime does not ship them,
@@ -10717,6 +10723,332 @@ function installEsbuildGoFs() {
     };
   }
 }
+/* ======================================================================
+ * DWS — Distribution Workers System
+ *
+ * Polyfills OS-kernel-style process management on top of the runtime's
+ * real Web Worker infrastructure, the same way WebContainers polyfills
+ * kernel modules. A parent worker acts as the distribution coordinator:
+ * it spawns child workers for heavy work, splits tasks across them,
+ * collects and re-processes results, and can replace workers mid-flight.
+ *
+ * Threshold: when estimated workload exceeds DWS_THRESHOLD_BYTES (150 MiB),
+ * the manager spawns a parent worker that orchestrates the distribution.
+ * Below the threshold, work runs in the calling worker directly.
+ * ====================================================================== */
+const DWS_THRESHOLD_BYTES = 150 * 1024 * 1024; // 150 MiB
+
+/* The coordinator script. Runs inside the parent worker. It receives a
+ * distribution plan (tasks + options) from the main worker via parentPort,
+ * spawns child workers using worker_threads.Worker, distributes tasks,
+ * collects results, replaces failed workers, and returns the aggregated
+ * result back via parentPort. */
+const DWS_COORDINATOR_SOURCE = `
+'use strict';
+/* DWS Coordinator — runs inside the parent worker. */
+const { Worker, parentPort, workerData } = require('worker_threads');
+
+const plan = workerData;
+if (!plan || !Array.isArray(plan.tasks)) {
+  parentPort.postMessage({ type: 'dws-error', error: 'Invalid DWS distribution plan.' });
+  process.exit(1);
+}
+
+const tasks = plan.tasks;
+const opts = plan.options || {};
+const maxChildren = Math.max(1, Math.min(opts.maxChildren || 4, 16));
+const retryLimit = opts.retryLimit != null ? opts.retryLimit : 2;
+const chunkSize = opts.chunkSize || 0; // 0 = one task per child
+
+/* Split tasks into work units. If chunkSize > 0, batch tasks into chunks. */
+let workUnits;
+if (chunkSize > 0 && tasks.length > 1) {
+  workUnits = [];
+  for (let i = 0; i < tasks.length; i += chunkSize) {
+    workUnits.push({ index: i, tasks: tasks.slice(i, i + chunkSize) });
+  }
+} else {
+  workUnits = tasks.map((task, i) => ({ index: i, tasks: [task] }));
+}
+
+const results = new Array(workUnits.length);
+const pending = new Set(); // indices still being processed
+const childMap = new Map(); // unitIndex -> { worker, attempt }
+const retryCount = new Map();
+
+function spawnChild(unitIndex) {
+  return new Promise((resolve, reject) => {
+    const unit = workUnits[unitIndex];
+    const worker = new Worker(plan.childSource || '', {
+      eval: true,
+      workerData: { unitIndex, tasks: unit.tasks, options: opts },
+    });
+    const entry = { worker, attempt: (retryCount.get(unitIndex) || 0) + 1 };
+    childMap.set(unitIndex, entry);
+    pending.add(unitIndex);
+
+    const cleanup = () => {
+      pending.delete(unitIndex);
+      childMap.delete(unitIndex);
+    };
+
+    worker.on('message', (msg) => {
+      if (msg && msg.type === 'dws-child-result') {
+        results[unitIndex] = msg.result;
+        cleanup();
+        resolve();
+      } else if (msg && msg.type === 'dws-child-error') {
+        cleanup();
+        reject(new Error(msg.error || 'Child worker error'));
+      }
+    });
+    worker.on('error', (err) => {
+      cleanup();
+      reject(err);
+    });
+    worker.on('exit', (code) => {
+      if (pending.has(unitIndex)) {
+        cleanup();
+        reject(new Error('Child worker exited with code ' + code));
+      }
+    });
+  });
+}
+
+async function runWithRetry(unitIndex) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retryLimit; attempt++) {
+    try {
+      await spawnChild(unitIndex);
+      return results[unitIndex];
+    } catch (err) {
+      lastErr = err;
+      retryCount.set(unitIndex, attempt + 1);
+    }
+  }
+  throw lastErr;
+}
+
+async function runDistribution() {
+  /* Determine parallelism: cap by work units and maxChildren. */
+  const parallelism = Math.min(maxChildren, workUnits.length);
+  const queue = [];
+  for (let i = 0; i < workUnits.length; i++) queue.push(i);
+
+  const workers = [];
+  const runWorker = async () => {
+    while (queue.length > 0) {
+      const unitIndex = queue.shift();
+      await runWithRetry(unitIndex);
+    }
+  };
+
+  for (let i = 0; i < parallelism; i++) {
+    workers.push(runWorker());
+  }
+  await Promise.all(workers);
+
+  /* Re-process / aggregate in the parent. */
+  let aggregated;
+  if (opts.aggregate) {
+    const aggFn = (0, eval)('(function(results, units, options) {' + opts.aggregate + '})');
+    aggregated = aggFn(results, workUnits, opts);
+  } else {
+    aggregated = results;
+  }
+
+  parentPort.postMessage({
+    type: 'dws-complete',
+    results,
+    aggregated,
+    unitCount: workUnits.length,
+  });
+}
+
+runDistribution().catch(err => {
+  parentPort.postMessage({
+    type: 'dws-error',
+    error: err && err.message ? err.message : String(err),
+  });
+});
+`;
+
+/* The child worker script. Runs inside each child worker. It receives a
+ * work unit via workerData, processes it by calling the user-provided
+ * handler function, and posts the result back to the parent. */
+const DWS_CHILD_SOURCE = `
+'use strict';
+/* DWS Child — runs inside a child worker. */
+const { parentPort, workerData } = require('worker_threads');
+
+const { unitIndex, tasks, options } = workerData;
+const handler = options && typeof options.handler === 'string'
+  ? (0, eval)('(function(task, index) {' + options.handler + '})')
+  : null;
+
+if (!handler) {
+  parentPort.postMessage({ type: 'dws-child-error', error: 'No handler provided.' });
+  process.exit(1);
+}
+
+(async () => {
+  try {
+    const result = await handler(tasks[0], unitIndex);
+    parentPort.postMessage({ type: 'dws-child-result', result });
+  } catch (err) {
+    parentPort.postMessage({
+      type: 'dws-child-error',
+      error: err && err.message ? err.message : String(err),
+    });
+    process.exit(1);
+  }
+})();
+`;
+
+/* DWS Manager: the API exposed to user code. Runs in the main worker.
+ * estimateWorkload() decides whether to distribute. distribute() spawns
+ * the parent coordinator worker and relays the plan. */
+class DistributionWorkers {
+  constructor(options = {}) {
+    this.threshold = options.threshold || DWS_THRESHOLD_BYTES;
+    this.maxChildren = options.maxChildren || 4;
+    this.retryLimit = options.retryLimit != null ? options.retryLimit : 2;
+    this._coordinatorWorker = null;
+    this._pending = new Map();
+    this._seq = 0;
+  }
+
+  /* Estimate the workload size in bytes from the task data. */
+  estimateWorkload(tasks) {
+    if (!tasks || !Array.isArray(tasks)) return 0;
+    let total = 0;
+    for (const task of tasks) {
+      try {
+        const json = JSON.stringify(task);
+        total += json.length;
+      } catch {
+        total += 1024; // fallback estimate
+      }
+    }
+    return total;
+  }
+
+  /* Should this workload be distributed to child workers? */
+  shouldDistribute(tasks) {
+    return this.estimateWorkload(tasks) >= this.threshold;
+  }
+
+  /* Distribute tasks across child workers. If the workload is below the
+   * threshold, run directly in the calling worker. Otherwise, spawn a
+   * parent coordinator that orchestrates the child workers. */
+  async distribute(tasks, options = {}) {
+    if (!Array.isArray(tasks) || tasks.length === 0) {
+      return [];
+    }
+    const handler = options.handler;
+    if (typeof handler !== 'string') {
+      throw new Error('DWS.distribute: options.handler (a function source string) is required.');
+    }
+    const maxChildren = options.maxChildren || this.maxChildren;
+    const retryLimit = options.retryLimit != null ? options.retryLimit : this.retryLimit;
+    const aggregate = typeof options.aggregate === 'function' ? options.aggregate : null;
+
+    if (!this.shouldDistribute(tasks)) {
+      /* Below threshold: run directly. */
+      const fn = (0, eval)('(function(task, index) {' + handler + '})');
+      const results = [];
+      for (let i = 0; i < tasks.length; i++) {
+        results.push(await fn(tasks[i], i));
+      }
+      let aggregated = results;
+      if (aggregate) {
+        const aggFn = (0, eval)('(function(results, units, options) {' + aggregate.toString() + '})');
+        aggregated = aggFn(results, tasks.map((_, i) => ({ index: i, tasks: [tasks[i]] })), options);
+      }
+      return aggregated;
+    }
+
+    /* Above threshold: spawn parent coordinator. */
+    return this._spawnCoordinator(tasks, { handler, maxChildren, retryLimit, aggregate });
+  }
+
+  _spawnCoordinator(tasks, options) {
+    return new Promise((resolve, reject) => {
+      const id = ++this._seq;
+      this._pending.set(id, { resolve, reject });
+
+      const workerData = {
+        tasks,
+        options: {
+          ...options,
+          aggregate: options.aggregate ? options.aggregate.toString() : null,
+        },
+        childSource: DWS_CHILD_SOURCE,
+      };
+
+      this._coordinatorWorker = new NodeWorker(
+        DWS_COORDINATOR_SOURCE,
+        {
+          eval: true,
+          workerData,
+          name: 'DWS Coordinator',
+        }
+      );
+
+      this._coordinatorWorker.on('message', (msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'dws-complete') {
+          const entry = this._pending.get(id);
+          if (entry) {
+            this._pending.delete(id);
+            entry.resolve(msg.aggregated !== undefined ? msg.aggregated : msg.results);
+          }
+          this._terminateCoordinator();
+        } else if (msg.type === 'dws-error') {
+          const entry = this._pending.get(id);
+          if (entry) {
+            this._pending.delete(id);
+            entry.reject(new Error(msg.error || 'DWS coordinator error'));
+          }
+          this._terminateCoordinator();
+        }
+      });
+
+      this._coordinatorWorker.on('error', (err) => {
+        const entry = this._pending.get(id);
+        if (entry) {
+          this._pending.delete(id);
+          entry.reject(err);
+        }
+        this._terminateCoordinator();
+      });
+
+      this._coordinatorWorker.on('exit', (code) => {
+        if (code !== 0 && this._pending.has(id)) {
+          const entry = this._pending.get(id);
+          this._pending.delete(id);
+          entry.reject(new Error('DWS coordinator exited with code ' + code));
+        }
+        this._terminateCoordinator();
+      });
+    });
+  }
+
+  _terminateCoordinator() {
+    if (this._coordinatorWorker) {
+      try { this._coordinatorWorker.terminate(); } catch {}
+      this._coordinatorWorker = null;
+    }
+  }
+
+  /* Replace a child worker mid-processing. The coordinator handles this
+   * via retry; this method allows the caller to force a re-distribution. */
+  async replaceWorker(tasks, options = {}) {
+    this._terminateCoordinator();
+    return this.distribute(tasks, options);
+  }
+}
+
 const ESBUILD_SHIM_SOURCE = `"use strict";
 const localApi = require("/.beownir/runtime/esbuild.js");
 /* Initialization is shared with the runtime's own embedded esbuild (see
