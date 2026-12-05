@@ -5530,6 +5530,47 @@ function formatShellLine(line) {
   return out;
 }
 
+/**
+ * TypeScript transpiler for the worker runtime.
+ *
+ * Detects JSX/TSX syntax and routes through esbuild-wasm (battle-tested
+ * JSX/TSX transformer). Pure TS without JSX uses the built-in stripTypes
+ * tokenizer, which is faster and has no async overhead.
+ *
+ * Returns a string for pure TS, or a Promise<string> when esbuild is used
+ * (JSX/TSX path). Callers should await the result to cover both paths.
+ */
+function typescriptTranspile(src, options) {
+  options = options || {};
+  // Quick check: does the source contain JSX/TSX syntax?
+  // Matches <Tag, </Tag, <>, and <Tag/>
+  const hasJSX = /<[A-Za-z_$][\w$.\-]*[\s/>]/.test(src) || /<>/.test(src) || /<\/[A-Za-z_$][\w$.\-]*/.test(src);
+  if (!hasJSX) return stripTypes(src);
+  return typescriptTranspileAsync(src, options);
+}
+
+async function typescriptTranspileAsync(src, options) {
+  options = options || {};
+  try {
+    const esbuild = await getEsbuildApi();
+    const loader = options.loader || (options.filename && /\.tsx$/.test(options.filename) ? 'tsx' :
+      (options.filename && /\.jsx$/.test(options.filename) ? 'jsx' :
+      (options.filename && /\.ts$/.test(options.filename) ? 'ts' :
+      /<[A-Za-z_$][\w$.\-]*[\s/>]/.test(src) ? 'tsx' : 'ts')));
+    const result = await esbuild.transform(src, {
+      loader,
+      format: 'cjs',
+      target: 'es2020',
+      jsx: 'transform',
+      jsxFragment: 'React.Fragment',
+      sourcemap: false,
+    });
+    return result.code;
+  } catch (e) {
+    return stripTypes(src);
+  }
+}
+
 const CORE = {
   path:PATH, fs:FSMOD, 'fs/promises':FSMOD.promises, os:OS, process:processObj, util:UTIL, events:Object.assign(EventEmitter,{EventEmitter, once:(e,n)=>new Promise(r=>e.once(n,r)), default:EventEmitter}),
   stream:STREAMMOD, 'stream/promises':STREAM_PROMISES, buffer:{Buffer, constants:{}}, http:HTTP,
@@ -5618,7 +5659,7 @@ const CORE = {
   test: (name, fn) => TEST_MODULE.test(name, fn),
   test_module: TEST_MODULE,
   dws: { get DistributionWorkers() { return DistributionWorkers; }, get DWS_THRESHOLD_BYTES() { return DWS_THRESHOLD_BYTES; } },
-  typescript: { transpile: stripTypes, compile: stripTypes, stripTypes: stripTypes, version: '5.0.0' },
+  typescript: { transpile: typescriptTranspile, compile: typescriptTranspile, stripTypes: stripTypes, version: '5.0.0' },
 };
 /* ---------- Node compatibility, pass 2 ----------
  * APIs that real frameworks, bundlers and CLIs import at load time. Every entry
@@ -11930,7 +11971,7 @@ function closeDecorateCalls(js) {
       k++;
     }
     if (targetEnd > 0) {
-      result += js.slice(idx, targetEnd) + ')';
+      result += js.slice(idx, targetEnd) + ');';
       searchStart = targetEnd;
     } else {
       result += js.slice(idx);
