@@ -263,7 +263,7 @@ test('preview module rewriter ignores strings, comments, regexes, templates, and
   assert.ok(rewritten.includes('err1 = "Render error from \\"" + componentName2 + "\\" component"'), 'string concatenation stays untouched');
   assert.ok(rewritten.includes("err2 = 'Try import \"' + componentName2 + '\" directly'"), 'single-quoted string stays untouched');
   assert.ok(rewritten.includes('err3 = "import(\'./fake-string.js\')"'), 'dynamic import inside string stays untouched');
-  assert.ok(rewritten.includes('globalThis.__beownirDynamicImport("/__web/dyn.js")'), 'template interpolation dynamic import is rewritten');
+  assert.ok(rewritten.includes('globalThis.__beownirDynamicImport(spec, "http://localhost:3300/__web/entry.jsx", options)'), 'template interpolation dynamic import is rewritten');
   assert.ok(rewritten.includes('const holder = { import(v) { return v; }'), 'method definition import(v) stays untouched');
   assert.ok(rewritten.includes('holder.import("./fake-method.js")'), 'member call .import() stays untouched');
   assert.ok(rewritten.includes('holder?.import("./fake-opt.js")'), 'optional chaining ?.import() stays untouched');

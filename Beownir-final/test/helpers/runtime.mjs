@@ -121,8 +121,10 @@ export function loadRuntime(options = {}) {
     if (message.type !== 'kernel-call') return false;
     const { id, op, data } = message;
     try {
+      if (op === 'bind-net' || op === 'unbind-net') { reply(id, true); return true; }
+      if (op === 'connect-net') { reply(id, null, { code: String(data.endpoint).startsWith('/') && !internal.getFS()[data.endpoint] ? 'ENOENT' : 'ECONNREFUSED', message: 'connect refused' }); return true; }
       if (op === 'http') {
-        const port = Number(data?.port);
+        const port = typeof data?.port === 'string' && data.port.startsWith('/') ? data.port : Number(data?.port);
         const handler = remoteServers.get(port);
         if (!handler) { reply(id, null, { code: 'ECONNREFUSED', message: 'connect ECONNREFUSED 127.0.0.1:' + port }); return true; }
         const result = handler({ url: data.url, method: data.method, headers: data.headers || {}, body: data.body ? Buffer.from(data.body) : null }) || {};
@@ -132,14 +134,14 @@ export function loadRuntime(options = {}) {
       if (op === 'bind-http') {
         // Mirror the page kernel: listen(0) asks for an ephemeral port, and
         // silently binding 3000 made `server.address().port` wrong in tests.
-        let port = Number(data?.port);
+        let port = typeof data?.port === 'string' && data.port.startsWith('/') ? data.port : Number(data?.port);
         if (!port) { port = 30000; while (kernelPorts.has(port) && port < 65535) port += 1; }
         if (kernelPorts.has(port)) { reply(id, null, { code: 'EADDRINUSE', message: 'Virtual port already in use: ' + port }); return true; }
         kernelPorts.set(port, id);
         reply(id, { port });
         return true;
       }
-      if (op === 'unbind-http') { kernelPorts.delete(Number(data?.port)); reply(id, {}); return true; }
+      if (op === 'unbind-http') { kernelPorts.delete(typeof data?.port === 'string' && data.port.startsWith('/') ? data.port : Number(data?.port)); reply(id, {}); return true; }
       // The filesystem barrier: the kernel acknowledges that synced files landed.
       if (op === 'barrier') { reply(id, { epoch: 1 }); return true; }
       // A full snapshot of the shared tree, the way the IDE kernel answers it.

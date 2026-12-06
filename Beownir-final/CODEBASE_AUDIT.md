@@ -1,5 +1,119 @@
 # Codebase audit: bugs, regressions, and release blockers
 
+## Runtime functionality follow-up — 2026-11-28
+
+This section supersedes the historical browser-HMR status below **for the current
+JavaScript/WASM runtime only**. It is not a line-by-line proof that every runtime
+function, npm package, browser, or native guest works.
+
+### Fixed and reproduced
+
+- Buffer method descriptors were not enumerable like Node's. `safer-buffer`
+  lost `isBuffer` while copying methods, crashing iconv-lite/Express POST parsing.
+- An installed TypeScript compiler was shadowed by the lightweight transpiler.
+- Preview fetch/XHR rejected a backend on another loopback port. Both IDE and SDK
+  now relay the explicit local port; external origins remain blocked.
+- Base64-to-Blob module conversion re-encoded raw bytes as text, corrupting Unicode.
+- Preview modules exposed blob/data `import.meta.url`, making Vite derive the
+  invalid `ws://:/` HMR URL. Metadata now describes the original virtual module.
+- Dynamic imports were resolved at the preview root rather than their importer.
+- SDK WebSocket events were filtered by a nonexistent port field. They are now
+  matched to the mounted preview's active socket IDs; selected backend ports are
+  preserved. Socket IDs no longer collide between preview documents/reloads, and
+  reload/destroy closes sockets owned by that SDK mount.
+- Static and dynamic imports instantiated separate copies of the Vite client.
+  A common executable-URL cache now preserves shared module identity.
+- Inline module preambles had inconsistent SDK/IDE handling; the IDE's regex
+  rewrite also reused temporary variable names for multiple combined imports.
+  Both now use the token-aware bridge loader and ordered document-module entries.
+- `waitForServer()` could accept a workspace static fallback before Vite listened.
+  It now requires the port's real listen event before probing HTTP readiness.
+- Preview bridge connection timeout timers were not cancelled after connection.
+
+- Active-file Run incorrectly browser-bundled plain server JavaScript, producing
+  Express core-module shim errors. Plain JS/TS entries now run under Node;
+  JSX/TSX and recognizable React component entries retain component mounting.
+- Run unconditionally restarted the kernel after an install or previous command,
+  dropping dependencies before the asynchronous checkpoint could finish and
+  stopping other full-stack servers. Only an unready runtime is now booted;
+  restart/stop is explicit.
+- Opaque srcdoc previews lacked accessible Web Storage. Project/port-scoped
+  local/session storage now supports synchronous basic operations with host-side
+  local persistence and a 2 MiB per-area bound. IndexedDB and cross-frame storage
+  events remain outside this implementation.
+- Child-process standard fd inheritance (`[0,1,2]`, standard streams, `overlapped`,
+  null defaults and asynchronous IPC selection) was rejected or incompletely
+  normalized. Matching standard descriptors are accepted, unsupported extra
+  descriptors are rejected explicitly.
+
+### Verification
+
+- Unit/integration suite: **448/448 pass** (`node --test --test-concurrency=2 'test/*.mjs'`).
+- Node differential checks: **123/123 pass**, against Node 22.22.3.
+- All **43 framework profiles** passed across the matrix run and isolated reruns.
+  The all-in-one matrix process exhausted the sandbox's memory; Nuxt, Astro,
+  SvelteKit, Remix and Angular were rerun in fresh processes. These are the exact
+  pinned/version-selected smoke scenarios in `tools/framework-matrix.mjs`, not
+  evidence of arbitrary full application compatibility or support for newer majors.
+- Real Chromium acceptance passed in **both SDK and IDE srcdoc mode**, without a
+  service worker: Vite 6.4.6 + React 19.1.0 + `@vitejs/plugin-react` 4.7.0 + Express
+  5.1.0; real Write/Read buttons, Unicode file persistence, XHR, four loopback
+  aliases, separate-port WebSocket echo, nested dynamic import, inline module
+  preamble, and a file edit updating mounted DOM through Vite HMR without reload.
+  Two simultaneous SDK previews both receive HMR without socket collisions.
+  Additional browser acceptance imports an actual Express ZIP, installs its
+  packages, uses the visible Active file and Run controls, receives HTTP on
+  port 5002, and verifies a child process using inherited standard descriptors
+  writes a file readable through Express. React localStorage/sessionStorage
+  buttons retain data across preview reloads. The IDE reports build
+  `2026-11-28-connected-sql-ipc` via `Beownir.status().build`.
+  Run `npm run e2e:react-api` and `npm run e2e:react-api:ide` with Chromium available.
+- Embedded-source, SDK bundle, standalone artifact, parser and DOM checks pass.
+  Both distributed artifacts were rebuilt from the same runtime sources.
+
+### Connected SDK/SQL/IPC follow-up
+
+See [DEV_WORKFLOWS.md](DEV_WORKFLOWS.md) and [ENTERPRISE_READINESS.md](ENTERPRISE_READINESS.md).
+`examples/index.html` now integrates file editing, terminal/stdin, process events,
+ports, preview, HTTP client, React/Vite, Express, real sql.js 1.17.0 SQLite WASM,
+and a separate background JS worker. Its Chromium acceptance verifies actual
+parameterized SQL inserts (including Unicode/SQL-looking text), SQLite export
+header, invalid-input rejection, HMR, cyclic module live bindings, background
+execution after other commands, and database retention across process restart.
+This is not persistence across closing/reloading the host example page.
+
+Shell `&` now creates a real worker process. Opaque preview forms dispatch JS
+submit events while CSP still denies native form navigation. Cross-worker raw
+loopback/Unix IPC now uses MessagePorts with owner cleanup and peer disconnect
+on worker termination. HTTP socket paths no longer become invalid numeric ports
+or published preview ports. These paths have real browser acceptance tests.
+
+Nuxt 4.4.8's previously failing raw IPC and client cyclic-graph paths are fixed.
+The passing browser fixture explicitly enables pages and memory history because
+opaque srcdoc cannot own the host URL/history. It checks SSR, actual hydration,
+counter interaction, localStorage, Nitro POST/GET file writes, and Vue HMR while
+retaining counter state. Default no-pages Nuxt routing, arbitrary projects,
+newer framework majors and other browser engines are not established by that
+fixture. Older-browser fallback still cannot faithfully load arbitrary cyclic
+module graphs; the native graph path probes merging import-map support.
+
+These are integration fixes and observed results, **not enterprise certification**.
+The readiness document lists outstanding security, durability, compatibility,
+supply-chain and operational release gates.
+
+### Remaining scope and limits
+
+This is a broad regression pass plus targeted source review, **not an exhaustive
+whole-codebase correctness guarantee**. Arbitrary cyclic browser-module graphs
+are still not faithfully supported on the older-browser fallback (which stubs
+an ancestor import); the tested native graph path preserves cycle live bindings. Native OS binaries/addons without JS/WASM fallbacks,
+external raw sockets, browser resource exhaustion, other browser engines, and
+arbitrary framework/plugin versions remain outside these passing checks. The
+historical native-guest findings below are not revalidated by this follow-up.
+No service-worker routing changes were made.
+
+---
+
 **Audit date:** 2026-11-17 (UTC, as supplied by the workspace)
 **Scope:** repository source, generated single-file artifact, runtime/deployment paths, test evidence, documented compatibility and security claims. This is a code review and targeted acceptance pass, not a penetration test or a proof of Node/WebContainers equivalence.
 

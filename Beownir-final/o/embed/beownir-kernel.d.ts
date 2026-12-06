@@ -11,6 +11,8 @@ export interface BeownirKernelOptions {
   network?: BeownirNetworkConfig;
   previewOrigin?: string;
   previewSessionId?: string;
+  /** Stable, project-specific namespace for preview localStorage persistence. */
+  storageNamespace?: string;
   profiler?: boolean | { enabled?: boolean; maxSpans?: number };
   hostFetch?: (url: string, init?: { method?: string; headers?: Record<string, string>; body?: unknown }) => Promise<Response>;
   autostart?: boolean;

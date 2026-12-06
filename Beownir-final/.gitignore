@@ -10,3 +10,5 @@ out/
 
 # Vendored SDK source is stored under o/native/vendor/wasmer-sdk/ so it is
 # retained by snapshots and tooling while being packed at its upstream URL.
+
+.cache/

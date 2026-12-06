@@ -2,6 +2,7 @@
   'use strict';
   const config = window.__BEOWNIR_PREVIEW_CONFIG__;
   if (!config) return;
+  window.__BEOWNIR_PREVIEW_BUILD__ = '2026-11-28-connected-sql-ipc';
   const virtualOrigin = 'http://localhost:' + config.port;
   const base = new URL(config.path, virtualOrigin);
   let port, sequence = 0;
@@ -90,7 +91,7 @@
         const message = event.data, request = waiting.get(message?.id);
         if (!request) return;
         waiting.delete(message.id); clearTimeout(request.timer);
-        if (Array.isArray(message.setCookies)) {
+        if (request.port === Number(config.port) && Array.isArray(message.setCookies)) {
           for (const c of message.setCookies) applyVirtualCookie(c, false);
         }
         if (message.error) request.reject(new Error(message.error)); else request.resolve(message);
@@ -99,16 +100,56 @@
     });
   });
   async function send(message) {
-    const channel = await Promise.race([connected, new Promise((_, reject) => setTimeout(() => reject(new Error('Preview bridge did not connect.')), 60000))]);
+    let timer;
+    const channel = await Promise.race([connected, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Preview bridge did not connect.')), 60000);
+    })]).finally(() => clearTimeout(timer));
     channel.postMessage(message);
+  }
+  // srcdoc has an opaque origin: native Web Storage throws SecurityError.
+  // Keep synchronous Storage semantics locally and persist only this preview's
+  // namespaced data through its private channel (never expose host storage).
+  for (const [property, area] of [['localStorage', 'local'], ['sessionStorage', 'session']]) {
+    const entries = new Map(Object.entries(config.storage?.[area] || {}).map(([k, v]) => [k, String(v)]));
+    const update = (op, key, value) => {
+      const next = new Map(entries);
+      if (op === 'set') next.set(key, value);
+      else if (op === 'remove') next.delete(key);
+      else next.clear();
+      if (JSON.stringify([...next]).length > 2 * 1024 * 1024) throw new DOMException('Preview storage quota exceeded.', 'QuotaExceededError');
+      entries.clear(); for (const [k, v] of next) entries.set(k, v);
+      send({ type: 'storage', area, op, key, value }).catch(error => console.error('Preview storage persistence failed:', error));
+    };
+    const methods = {
+      getItem(key) { return entries.has(String(key)) ? entries.get(String(key)) : null; },
+      setItem(key, value) { update('set', String(key), String(value)); },
+      removeItem(key) { update('remove', String(key)); },
+      clear() { update('clear'); },
+      key(index) { return [...entries.keys()][Number(index) >>> 0] ?? null; },
+    };
+    const storage = new Proxy(methods, {
+      get(target, key) { if (key === 'length') return entries.size; if (key in target || typeof key === 'symbol') return target[key]; return entries.get(key); },
+      set(target, key, value) { update('set', String(key), String(value)); return true; },
+      deleteProperty(target, key) { update('remove', String(key)); return true; },
+      ownKeys() { return [...entries.keys()]; },
+      has(target, key) { return key === 'length' || key in target || entries.has(key); },
+      getOwnPropertyDescriptor(target, key) { if (entries.has(key)) return { configurable: true, enumerable: true, writable: true, value: entries.get(key) }; },
+    });
+    try { Object.defineProperty(window, property, { configurable: true, value: storage }); }
+    catch (error) { console.error('Could not install preview ' + property, error); }
   }
   window.fetch = async function virtualFetch(input, init = {}) {
     const url = new URL(typeof input === 'string' || input instanceof URL ? String(input) : input.url, base);
-    if (url.origin !== virtualOrigin) throw new TypeError('External preview requests are disabled. Use a backend or a browser-compatible API integration outside single-file mode.');
+    // Local backend ports are virtual runtime servers, not external network
+    // requests. React/Vite commonly calls an Express API on a different port.
+    if (!['http:', 'https:'].includes(url.protocol) || !['localhost', '127.0.0.1', '0.0.0.0', '[::1]'].includes(url.hostname) || url.username || url.password) {
+      throw new TypeError('External preview requests are disabled. Use a local runtime backend.');
+    }
+    const targetPort = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
     const request = new Request(url.href, { ...(input instanceof Request ? { method: input.method, headers: input.headers, body: ['GET', 'HEAD'].includes(input.method) ? undefined : await input.clone().arrayBuffer() } : {}), ...init });
     if (request.signal.aborted) throw new DOMException('Request aborted', 'AbortError');
     const reqHeaders = Object.fromEntries(request.headers);
-    if (!reqHeaders.cookie && (request.credentials === 'include' || request.credentials === 'same-origin' || !init.credentials)) {
+    if (targetPort === Number(config.port) && !reqHeaders.cookie && (request.credentials === 'include' || request.credentials === 'same-origin' || !init.credentials)) {
       const jarCookie = readVirtualDocumentCookies();
       if (jarCookie) reqHeaders.cookie = jarCookie;
     }
@@ -117,9 +158,9 @@
     const id = ++sequence;
     const response = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => { waiting.delete(id); reject(new Error('Virtual request timed out.')); }, 600000);
-      waiting.set(id, { resolve, reject, timer });
+      waiting.set(id, { resolve, reject, timer, port: targetPort });
       request.signal.addEventListener('abort', () => { const item = waiting.get(id); if (item) { clearTimeout(item.timer); waiting.delete(id); reject(new DOMException('Request aborted', 'AbortError')); } }, { once: true });
-      send({ type: 'request', id, path: url.pathname + url.search, method: request.method, headers: reqHeaders, body, asset: init.asset }).catch(error => { clearTimeout(timer); waiting.delete(id); reject(error); });
+      send({ type: 'request', id, port: targetPort, path: url.pathname + url.search, method: request.method, headers: reqHeaders, body, asset: init.asset }).catch(error => { clearTimeout(timer); waiting.delete(id); reject(error); });
     });
     if (response.status >= 400) pushInspectItem(inspectNetworkFailures, { method: request.method, url: url.pathname + url.search, status: response.status, timestamp: Date.now() });
     const noBody = [101, 204, 205, 304].includes(response.status) || request.method === 'HEAD';
@@ -450,7 +491,10 @@
     console.error(msg);
   });
   try { parent.postMessage({ type: 'beownir-inspect-ready', port: config.port, path: base.pathname + base.search }, '*'); } catch {}
-  document.addEventListener('click', event => {
+  // Run after target/root handlers. An app-owned event must not also cause
+  // a host preview navigation (which destroys its pending fetch and form state).
+  window.addEventListener('click', event => {
+    if (event.defaultPrevented) return;
     const link = event.target.closest?.('a[href]'); if (!link) return;
     if (link.getAttribute('href')?.startsWith('#')) return;
     event.preventDefault();
@@ -459,8 +503,9 @@
       if (url.origin !== virtualOrigin) return console.warn('External navigation blocked in preview.');
       send({ type: 'navigate', path: url.pathname + url.search }).catch(error => console.error(error));
     } catch (error) { console.error(error); }
-  }, true);
-  document.addEventListener('submit', event => {
+  }, false);
+  window.addEventListener('submit', event => {
+    if (event.defaultPrevented) return;
     const form = event.target; event.preventDefault();
     try {
       const url = new URL(form.getAttribute('action') || base.href, base), method = (form.method || 'GET').toUpperCase();
@@ -469,7 +514,7 @@
       if (method === 'GET') url.search = data.toString();
       send({ type: 'navigate', path: url.pathname + url.search, method, body: method === 'GET' ? null : data.toString(), headers: { 'content-type': 'application/x-www-form-urlencoded' } }).catch(error => console.error(error));
     } catch (error) { console.error(error); }
-  }, true);
+  }, false);
   class VirtualXHR extends EventTarget {
     constructor() { super(); this.readyState = 0; this.status = 0; this.responseType = ''; this.response = null; this.responseText = ''; this.timeout = 0; this.withCredentials = false; this._headers = {}; this._controller = new AbortController(); }
     _event(name) { const event = new Event(name); this.dispatchEvent(event); this['on' + name]?.(event); }
@@ -498,6 +543,9 @@
   const NativeWebSocket = window.WebSocket;
   const sockets = new Map();
   let socketSequence = 0;
+  // Several preview documents can share one kernel; their socket IDs must not
+  // collide, including when a document reloads and resets its counter.
+  const socketPrefix = 'ws-' + Math.random().toString(36).slice(2) + '-';
   const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]']);
   function virtualSocketTarget(url) {
     try {
@@ -520,7 +568,7 @@
       const target = virtualSocketTarget(url);
       this.url = target.href; this.readyState = 0; this.protocol = ''; this.extensions = ''; this.binaryType = 'blob'; this.bufferedAmount = 0;
       this.onopen = null; this.onmessage = null; this.onerror = null; this.onclose = null;
-      this.id = 'ws-' + (++socketSequence);
+      this.id = socketPrefix + (++socketSequence);
       this._sendQueue = Promise.resolve();
       this._queued = 0;
       sockets.set(this.id, this);
@@ -835,6 +883,19 @@
         i++;
         while (i < code.length && isIdentPart(code.charCodeAt(i))) i++;
         const word = code.slice(start, i);
+        // Modules execute from blob:/data: URLs, but import.meta must describe
+        // the virtual HTTP module. Vite derives its HMR hostname/port from
+        // import.meta.url; a blob URL otherwise produces the invalid ws://:/.
+        if (!prevDot && word === 'import') {
+          const dot = skipTrivia(code, i);
+          const meta = code.charCodeAt(dot) === 46 ? skipTrivia(code, dot + 1) : -1;
+          if (meta >= 0 && code.slice(meta, meta + 4) === 'meta' && !isIdentPart(code.charCodeAt(meta + 4))) {
+            i = meta + 4;
+            ops.push({ kind: 'meta', start, end: i });
+            pending = null; prevDot = false; regexAllowed = false;
+            continue;
+          }
+        }
         pending = !prevDot && (word === 'import' || word === 'from') ? { kind: word, start, end: i } : null;
         prevDot = false;
         regexAllowed = REGEX_BEFORE_KEYWORDS.has(word);
@@ -886,11 +947,12 @@
     const resolved = new URL(spec, importer);
     if (/^https?:$/i.test(resolved.protocol) && resolved.origin !== virtualOrigin) return spec; // external: leave, CSP will refuse it
     const key = moduleKey(resolved);
-    if (seen.has(key)) {
+    await nativeGraphReady;
+    if (seen.has(key) && !useNativeModuleGraph) {
       console.warn('[preview] circular module import stubbed: ' + key);
       return 'data:text/javascript;base64,' + toBase64('export {}');
     }
-    return loadModule(resolved, depth + 1, seen);
+    return executableModuleUrl(await loadModule(resolved, depth + 1, seen));
   }
   async function rewriteModule(code, importer, depth, seen) {
     if (depth > DEPTH_LIMIT) throw new Error('Module graph nesting limit reached at ' + importer);
@@ -905,13 +967,15 @@
     for (const op of ops) {
       pieces.push(code.slice(lastIndex, op.start));
       if (op.kind === 'static') pieces.push(JSON.stringify(results[staticIdx++]));
-      else pieces.push('globalThis.__beownirDynamicImport');
+      else if (op.kind === 'meta') pieces.push('globalThis.__beownirImportMeta(' + JSON.stringify(importer) + ')');
+      else pieces.push('((spec, options) => globalThis.__beownirDynamicImport(spec, ' + JSON.stringify(importer) + ', options))');
       lastIndex = op.end;
     }
     pieces.push(code.slice(lastIndex));
     return pieces.join('');
   }
   function loadModule(url, depth, seen) {
+    if (useNativeModuleGraph) return loadNativeModuleGraph(url);
     const key = moduleKey(url);
     let entry = moduleCache.get(key);
     if (!entry) {
@@ -932,7 +996,12 @@
   // data: URLs that the browser's dynamic import() mis-parses inside about:srcdoc
   // (SyntaxError: Unexpected token). Convert data: URLs to Blob URLs — the browser
   // handles Blob URLs of any size reliably, and CSP already allows blob: for scripts.
-  const loadModuleUrl = typeof config.importDataUrl === 'function' ? config.importDataUrl : url => {
+  // Static and dynamic imports of the same virtual module must share one
+  // executable URL, or /@vite/client runs twice with separate hot contexts.
+  const executableModuleUrls = new Map();
+  function executableModuleUrl(url) {
+    if (typeof config.importDataUrl === 'function') return url;
+    if (executableModuleUrls.has(url)) return executableModuleUrls.get(url);
     if (/^data:text\/javascript;base64,/i.test(url)) {
       // atob() can throw on multi-MB base64 strings (React + react-dom bundles),
       // and fetch() of data: URLs is blocked by CSP in sandboxed iframes.
@@ -941,21 +1010,133 @@
       // blob: URL import then handles the full text reliably at any size.
       const b64 = url.slice(url.indexOf(',') + 1);
       const CHUNK = 0x8000; // 32768, a multiple of 4
-      let text = '';
-      for (let i = 0; i < b64.length; i += CHUNK) text += atob(b64.slice(i, i + CHUNK));
-      return import(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })));
+      // atob returns raw bytes, not Unicode text. Passing that binary string
+      // to Blob re-encodes every non-ASCII byte and corrupts source literals.
+      const chunks = [];
+      for (let i = 0; i < b64.length; i += CHUNK) {
+        const binary = atob(b64.slice(i, i + CHUNK));
+        chunks.push(Uint8Array.from(binary, ch => ch.charCodeAt(0)));
+      }
+      const executable = URL.createObjectURL(new Blob(chunks, { type: 'text/javascript' }));
+      executableModuleUrls.set(url, executable);
+      return executable;
     }
-    return import(url);
+    return url;
+  }
+  // Stable import-map aliases let the browser instantiate strongly-connected
+  // graphs itself. Replacing an ancestor by `export {}` loses exports and live
+  // bindings (Nuxt/h3 are cyclic); recursive blob/data URLs cannot encode cycles.
+  let useNativeModuleGraph = false;
+  const nativeGraphReady = (async () => {
+    if (typeof config.importDataUrl === 'function' || typeof HTMLScriptElement === 'undefined' ||
+        typeof HTMLScriptElement.supports !== 'function' || !HTMLScriptElement.supports('importmap')) return;
+    // Older import-map implementations accept only one map. HMR adds graphs
+    // after startup, so detect merging instead of breaking those browsers.
+    const prefix = 'beownir-map-probe-' + Math.random().toString(36).slice(2);
+    for (const suffix of ['a', 'b']) {
+      const map = document.createElement('script'); map.type = 'importmap';
+      map.textContent = JSON.stringify({ imports: { [prefix + suffix]: 'data:text/javascript,export default true' } });
+      document.head.appendChild(map);
+    }
+    try { const probe = await import(prefix + 'b'); useNativeModuleGraph = probe.default === true; } catch {}
+  })();
+  const nativeGraphNodes = new Map();
+  const nativeGraphPrefix = 'beownir-module-' + Math.random().toString(36).slice(2) + '-';
+  let nativeGraphSequence = 0, nativeGraphTail = Promise.resolve();
+  function loadNativeModuleGraph(root) {
+    const build = nativeGraphTail.then(async () => {
+      const pending = [], created = [];
+      const nodeFor = url => {
+        const key = moduleKey(url);
+        let node = nativeGraphNodes.get(key);
+        if (!node) {
+          if (nativeGraphNodes.size >= 2048) throw new Error('Preview module graph exceeds 2048 modules.');
+          node = { key, url, alias: nativeGraphPrefix + (++nativeGraphSequence), executable: null };
+          nativeGraphNodes.set(key, node); pending.push(node); created.push(node);
+        }
+        return node;
+      };
+      try {
+        const entry = nodeFor(root);
+        while (pending.length) {
+          const batch = pending.splice(0, 8);
+          const outcomes = await Promise.allSettled(batch.map(async node => {
+            node.code = await fetchModule(node.url);
+            totalModuleBytes += node.code.length;
+            if (node.code.length > MODULE_BYTES_LIMIT || totalModuleBytes > TOTAL_MODULE_BYTES_LIMIT) throw new Error('Preview module graph exceeds source byte budget: ' + node.key);
+            node.ops = scanModuleImports(node.code);
+            node.imports = node.ops.filter(op => op.kind === 'static').map(op => {
+              if (/^(data:|blob:)/i.test(op.spec)) return op.spec;
+              const url = new URL(op.spec, node.url);
+              if (url.origin !== virtualOrigin) throw new TypeError('External module imports are disabled in the preview: ' + op.spec);
+              return nodeFor(url).alias;
+            });
+          }));
+          const failed = outcomes.find(item => item.status === 'rejected');
+          if (failed) throw failed.reason;
+        }
+        const imports = Object.create(null);
+        for (const node of created) {
+          let last = 0, index = 0; const pieces = [];
+          for (const op of node.ops) {
+            pieces.push(node.code.slice(last, op.start));
+            if (op.kind === 'static') pieces.push(JSON.stringify(node.imports[index++]));
+            else if (op.kind === 'meta') pieces.push('globalThis.__beownirImportMeta(' + JSON.stringify(node.url.href) + ')');
+            else pieces.push('((spec, options) => globalThis.__beownirDynamicImport(spec, ' + JSON.stringify(node.url.href) + ', options))');
+            last = op.end;
+          }
+          pieces.push(node.code.slice(last));
+          node.executable = URL.createObjectURL(new Blob([pieces.join('')], { type: 'text/javascript' }));
+          imports[node.alias] = node.executable;
+          delete node.code; delete node.ops; delete node.imports;
+        }
+        if (created.length) {
+          const map = document.createElement('script'); map.type = 'importmap';
+          map.textContent = JSON.stringify({ imports }); document.head.appendChild(map);
+        }
+        return entry.executable;
+      } catch (failure) {
+        for (const node of created) { nativeGraphNodes.delete(node.key); if (node.executable) URL.revokeObjectURL(node.executable); }
+        throw failure;
+      }
+    });
+    nativeGraphTail = build.catch(() => {});
+    return build;
+  }
+  const loadModuleUrl = typeof config.importDataUrl === 'function' ? config.importDataUrl : url => import(executableModuleUrl(url));
+  // Serialize document module entries so injected preambles run before app
+  // entries. The same token-aware rewriter handles inline and external modules.
+  let documentModules = Promise.resolve();
+  window.__beownirRunInlineModule = (code, importer = base.href) => {
+    const result = documentModules.then(async () => {
+      const rewritten = await rewriteModule(String(code), importer, 0, new Set());
+      return loadModuleUrl('data:text/javascript;base64,' + toBase64(rewritten));
+    });
+    documentModules = result.catch(() => {});
+    return result;
   };
-  window.__beownirDynamicImport = async spec => {
+  const importMetaCache = new Map();
+  window.__beownirImportMeta = importer => {
+    const url = new URL(String(importer), base).href;
+    if (!importMetaCache.has(url)) {
+      const meta = Object.assign(Object.create(null), {
+        url,
+        resolve: spec => new URL(String(spec), url).href,
+      });
+      importMetaCache.set(url, meta);
+    }
+    return importMetaCache.get(url);
+  };
+  window.__beownirDynamicImport = async (spec, importer = base.href) => {
     const text = String(spec);
     // Blob URLs are modules this bridge already rewrote (loadModuleUrl converts
     // large data: URLs to blob: URLs). They must be imported natively — fetching
     // them through the virtual server would return the preview document instead.
     if (/^blob:/i.test(text)) return import(text);
     if (/^data:/i.test(text)) return loadModuleUrl(text);
-    const url = new URL(text, virtualOrigin + '/');
+    const url = new URL(text, importer);
     if (/^https?:$/i.test(url.protocol) && url.origin !== virtualOrigin) throw new TypeError('External module imports are disabled in the preview: ' + text);
+    await nativeGraphReady;
     const dataUrl = await loadModule(url, 0, new Set([moduleKey(url)]));
     return loadModuleUrl(dataUrl);
   };

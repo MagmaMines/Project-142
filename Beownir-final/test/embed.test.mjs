@@ -359,3 +359,21 @@ test('readFileBytes, kill(all), http URL normalisation and start() rejection are
   assert.equal(typeof api.VirtualCookieJar, 'function');
   assert.equal(typeof api.capabilities().decompressionStream, 'boolean');
 });
+
+test('waitForServer ignores static fallback responses until a process actually listens', async () => {
+  const vm = await import('node:vm');
+  const context = { document: {}, setTimeout, clearTimeout, Uint8Array, TextEncoder, TextDecoder, URL, console };
+  context.window = context;
+  const api = vm.runInNewContext(fs.readFileSync(outputPath, 'utf8') + '\n;BeownirKernel;', context);
+  const kernel = api.create({ autostart: false });
+  let calls = 0;
+  kernel.http = async () => { calls++; return { status: 200, body: 'static fallback' }; };
+  const pending = kernel.waitForServer(5173, { timeoutMs: 1000, intervalMs: 5 });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(calls, 0, 'must not probe the static fallback and mistake it for Vite');
+  kernel._receive({ type: 'listen', port: 5173 });
+  assert.equal((await pending).status, 200);
+  assert.equal(calls, 1);
+  await assert.rejects(kernel.waitForServer(5999, { timeoutMs: 15, intervalMs: 5 }), /Nothing answered/);
+  kernel.destroy();
+});

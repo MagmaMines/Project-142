@@ -25,13 +25,42 @@ const profiles = [
     smoke: `(async () => {
       const express = require('express');
       const app = express();
+      app.use(express.json());
+      app.use(express.urlencoded({ extended: false }));
+      app.use(express.text());
       app.get('/hello', (req, res) => res.json({ ok: true, query: req.query, path: req.path }));
+      app.post('/echo', (req, res) => res.json({ body: req.body }));
+      app.use((error, req, res, next) => res.status(error.status || 500).json({ error: error.type }));
       const server = app.listen(0);
       await once(server, 'listening');
-      const response = await probe(server.port, '/hello?name=beownir');
-      await new Promise(resolve => server.close(resolve));
-      const body = JSON.parse(response.body);
-      return 'express ' + require('express/package.json').version + ' served ' + response.status + ' ' + body.path + '?name=' + body.query.name;
+      try {
+        const response = await probe(server.port, '/hello?name=beownir');
+        const body = JSON.parse(response.body);
+        if (response.status !== 200 || body.query.name !== 'beownir') throw new Error('GET failed');
+        // These streaming body parsers exercise raw-body -> iconv-lite ->
+        // safer-buffer, unlike a GET-only smoke test.
+        for (const [type, payload, expected] of [
+          ['application/json', JSON.stringify({ message: 'नमस्ते 🌍' }), { message: 'नमस्ते 🌍' }],
+          ['application/x-www-form-urlencoded', 'name=hello+world&count=2', { name: 'hello world', count: '2' }],
+          ['text/plain', 'plain UTF-8 🌍', 'plain UTF-8 🌍'],
+        ]) {
+          const result = await probe(server.port, '/echo', { method: 'POST', headers: {
+            'content-type': type + '; charset=utf-8', 'content-length': String(Buffer.byteLength(payload)),
+          }, body: payload });
+          if (result.status !== 200 || JSON.stringify(JSON.parse(result.body).body) !== JSON.stringify(expected)) {
+            throw new Error(type + ' POST failed: ' + result.status + ' ' + result.body);
+          }
+        }
+        const invalid = await probe(server.port, '/echo', { method: 'POST', headers: {
+          'content-type': 'application/json', 'content-length': '1',
+        }, body: '{' });
+        if (invalid.status !== 400) throw new Error('invalid JSON did not return 400');
+        const alive = await probe(server.port, '/hello?name=still-alive');
+        if (alive.status !== 200) throw new Error('server stopped after invalid JSON');
+        return 'express ' + require('express/package.json').version + ' served GET, JSON/form/text POST and invalid-JSON 400; remained alive';
+      } finally {
+        await new Promise(resolve => server.close(resolve));
+      }
     })()`,
   },
   {
@@ -650,7 +679,7 @@ const profiles = [
   {
     name: 'nuxt',
     packages: [{ name: 'nuxt', range: '4.4.8' }],
-    note: 'Nuxt 4.4.8 (last Rollup-based line; >=4.5.0 needs vite 8 / rolldown whose @rolldown/binding-wasm32-wasi spawns a real worker_threads WASI thread pool at require time - impossible in a single-threaded browser worker). Installs cleanly with Vite 7, runs loadNuxt + build(nuxt) in-VM, connects Vite-node over Unix socket IPC to Nitro in its virtual worker_threads Worker, and SSR-renders app/app.vue over loopback HTTP. Nuxt >=4.5.0 recorded as blocked, not claimed',
+    note: 'Nuxt 4.4.8 selected Rollup-based dev SSR VM smoke only. Separate real-browser acceptance now covers SSR, hydration, Nitro APIs and HMR with pages enabled and explicit memory history for opaque srcdoc. Raw Unix IPC and cyclic preview graphs have browser tests. Default no-pages browser routing, arbitrary projects, newer Vite8/rolldown versions and other engines are not implied by this VM row',
     files: {
       'package.json': '{"name":"nuxt-smoke","private":true,"type":"module"}\n',
       'nuxt.config.js': 'export default { devtools: { enabled: false }, telemetry: false, compatibilityDate: \'2026-11-01\' };\n',

@@ -434,3 +434,36 @@ test('SSE text/event-stream responses flush without hanging virtual HTTP and PID
   assert.ok(settle.elapsed < 1000, 'server + watchFile settled in ' + settle.elapsed + 'ms');
 });
 
+
+test('HTTP Unix-domain endpoint preserves address, request path and close/rebind', async () => {
+  const socketPath = '/tmp/runtime-http.sock';
+  const server = http.createServer((req, res) => res.end(req.method + ' ' + req.url));
+  assert.equal(server.address(), null);
+  await new Promise(resolve => server.listen({ path: socketPath }, resolve));
+  assert.equal(server.address(), socketPath);
+  try {
+    const response = await request({ socketPath, path: '/api/items?q=1', method: 'POST' }, 'body');
+    assert.equal(response.status, 200);
+    assert.equal(response.body, 'POST /api/items?q=1');
+    const duplicate = http.createServer();
+    const collision = new Promise(resolve => duplicate.once('error', resolve));
+    duplicate.listen(socketPath);
+    assert.equal((await collision).code, 'EADDRINUSE');
+  } finally { await new Promise(resolve => server.close(resolve)); }
+  assert.equal(server.address(), null);
+  const second = http.createServer((req, res) => res.end('rebound'));
+  await new Promise(resolve => second.listen(socketPath, resolve));
+  try { assert.equal((await request({ socketPath, path: '/' })).body, 'rebound'); }
+  finally { second.close(); }
+});
+
+test('background parser distinguishes jobs from quotes, && and fd redirection', () => {
+  const chunks = rt.evaluate(`commandChunks('node task.cjs & echo "a&b" && node server.cjs 2>&1 &> out.txt')`);
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].background, true);
+  assert.equal(chunks[0].text.trim(), 'node task.cjs');
+  assert.equal(chunks[1].text.trim(), 'echo "a&b"');
+  assert.equal(chunks[2].operator, '&&');
+  assert.equal(chunks[2].background, undefined);
+  assert.equal(chunks[2].text.trim(), 'node server.cjs 2>&1 &> out.txt');
+});

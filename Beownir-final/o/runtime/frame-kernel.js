@@ -72,7 +72,7 @@
     function syncActiveCount() {
       if (ctrlI32) Atomics.store(ctrlI32, 2, processes.size + threads.size);
     }
-    function table() { return [...processes.values()].map(p => ({ pid: p.pid, ppid: p.ppid, state: p.state, command: [p.command, ...p.args].join(' ').slice(0, 180), cwd: p.cwd, startedAt: p.startedAt, ports: [...listeners].filter(([, ownerKey]) => ownerKey === p.actorKey).map(([port]) => port) })); }
+    function table() { return [...processes.values()].map(p => ({ pid: p.pid, ppid: p.ppid, state: p.state, command: [p.command, ...p.args].join(' ').slice(0, 180), cwd: p.cwd, startedAt: p.startedAt, ports: [...listeners].filter(([, ownerKey]) => ownerKey === p.actorKey).map(([port]) => port).filter(port => typeof port === 'number') })); }
     function publishTable() {
       const data = table(); sendHost({ type: 'kernel-processes', processes: data, maxProcesses: MAX_PROCESSES, fsEpoch: epoch });
       for (const p of processes.values()) p.worker.postMessage({ type: 'kernel-table', processes: data });
@@ -657,10 +657,11 @@ self.onmessage = async ev => {
       if (!threads.has(entry.threadId)) return;
       clearTimeout(entry.bootTimeout);
       entry.worker.terminate();
+      releaseNetActor(entry.actorKey);
       threads.delete(entry.threadId);
       actors.delete(entry.actorKey);
       syncActiveCount();
-      for (const [port, ownerKey] of listeners) if (ownerKey === entry.actorKey) { listeners.delete(port); sendHost({ type: 'close', port }); }
+      for (const [port, ownerKey] of listeners) if (ownerKey === entry.actorKey) { listeners.delete(port); closeHTTPNotice(port); }
       for (const [id, route] of httpRoutes) if (route.target === entry.actorKey) { clearTimeout(route.timer); httpRoutes.delete(id); route.reject(error('ECONNRESET', 'The virtual HTTP thread exited.')); }
       /* WebSocket sessions owned by this thread: close them on the host so a
        * preview HMR socket does not hang until the page reloads. */
@@ -672,10 +673,11 @@ self.onmessage = async ev => {
     function finish(process, code = 0, signal = null, failure) {
       if (!processes.has(process.pid)) return;
       clearTimeout(process.bootTimeout); clearTimeout(process.killTimeout); process.worker.terminate();
+      releaseNetActor(process.actorKey);
       processes.delete(process.pid);
       actors.delete(process.actorKey);
       syncActiveCount();
-      for (const [port, ownerKey] of listeners) if (ownerKey === process.actorKey) { listeners.delete(port); sendHost({ type: 'close', port }); }
+      for (const [port, ownerKey] of listeners) if (ownerKey === process.actorKey) { listeners.delete(port); closeHTTPNotice(port); }
       for (const [id, route] of httpRoutes) if (route.target === process.actorKey) { clearTimeout(route.timer); httpRoutes.delete(id); route.reject(error('ECONNRESET', 'The virtual HTTP process exited.')); }
       /* WebSocket sessions owned by this process: close them on the host so a
        * preview HMR socket does not hang until the page reloads. */
@@ -709,6 +711,15 @@ self.onmessage = async ev => {
     }
     // WebSocket sessions are owned by the worker that accepted the open, so later frames follow it.
     const wsOwners = new Map();
+    const netListeners = new Map(), netConnections = new Map();
+    function releaseNetActor(actorKey) {
+      for (const [endpoint, owner] of netListeners) if (owner === actorKey) netListeners.delete(endpoint);
+      for (const [id, pair] of netConnections) {
+        if (!pair.includes(actorKey)) continue;
+        netConnections.delete(id);
+        for (const owner of pair) if (owner !== actorKey) actors.get(owner)?.worker.postMessage({ type: 'net-disconnect', id });
+      }
+    }
     function wsRoute(message) {
       if (message.op === 'open') {
         const ownerKey = listeners.get(Number(message.port)) || 'p:1';
@@ -726,8 +737,13 @@ self.onmessage = async ev => {
       if (message.op === 'close') wsOwners.delete(message.id);
       if (owner) owner.worker.postMessage({ ...message, type: 'ws' });
     }
+    // Numeric TCP ports and private, absolute Unix-domain HTTP socket names
+    // share owner routing, without publishing socket names as preview ports.
+    const httpEndpoint = value => typeof value === 'string' && value.startsWith('/') ? value : Number(value);
+    const closeHTTPNotice = port => { if (typeof port === 'number') sendHost({ type: 'close', port }); };
     function routeHTTP(message) {
-      const ownerKey = listeners.get(Number(message.port)) || 'p:1';
+      const endpoint = httpEndpoint(message.port);
+      const ownerKey = listeners.get(endpoint) || (typeof endpoint === 'number' ? 'p:1' : null);
       const target = actors.get(ownerKey);
       if (!target) return Promise.reject(error('ECONNREFUSED', 'No virtual runtime is available.'));
       if (typeof message.url !== 'string' || !message.url.startsWith('/') || message.url.startsWith('//') || message.url.length > 4096) return Promise.reject(error('EINVAL', 'Invalid virtual HTTP path.'));
@@ -968,14 +984,43 @@ self.onmessage = async ev => {
           target.worker.postMessage({ type: 'thread-direct-message', fromThreadId: fromId, value: data.value, transferredPorts: ports }, transfer);
           return true;
         }
+        case 'bind-net': {
+          const endpoint = httpEndpoint(data.endpoint);
+          if (typeof endpoint === 'string' ? endpoint.includes('\0') || endpoint.length > 4096 : !Number.isInteger(endpoint) || endpoint < 1 || endpoint > 65535) throw error('EINVAL', 'Invalid virtual net endpoint.');
+          if (netListeners.has(endpoint) || listeners.has(endpoint)) throw error('EADDRINUSE', 'Virtual endpoint already in use: ' + endpoint);
+          netListeners.set(endpoint, actor.actorKey); return true;
+        }
+        case 'unbind-net': {
+          const endpoint = httpEndpoint(data.endpoint);
+          if (netListeners.get(endpoint) === actor.actorKey) netListeners.delete(endpoint);
+          return true;
+        }
+        case 'connect-net': {
+          const endpoint = httpEndpoint(data.endpoint), owner = netListeners.get(endpoint), target = actors.get(owner);
+          if (!target) throw error('ECONNREFUSED', 'connect ECONNREFUSED ' + endpoint);
+          if (netConnections.size >= 256) throw error('EMFILE', 'Virtual raw socket connection limit reached.');
+          const channel = new MessageChannel(), id = 'net-' + ++sequence;
+          netConnections.set(id, [actor.actorKey, owner]);
+          target.worker.postMessage({ type: 'net-connection', endpoint, id, port: channel.port2 }, [channel.port2]);
+          return { id, port: channel.port1, __transfer: [channel.port1] };
+        }
+        case 'close-net': {
+          const pair = netConnections.get(data.id);
+          if (pair?.includes(actor.actorKey)) {
+            netConnections.delete(data.id);
+            for (const owner of pair) if (owner !== actor.actorKey) actors.get(owner)?.worker.postMessage({ type: 'net-disconnect', id: data.id });
+          }
+          return true;
+        }
         case 'bind-http': {
-          let port = Number(data.port);
-          if (port === 0) { port = 30000; while (listeners.has(port) && port < 65535) port++; }
-          if (!Number.isInteger(port) || port < 1 || port > 65535) throw error('EINVAL', 'Invalid virtual port.');
-          if (listeners.has(port)) throw error('EADDRINUSE', 'Virtual port already in use: ' + port);
+          let port = httpEndpoint(data.port);
+          if (typeof port === 'string' && (port.includes('\0') || port.length > 4096)) throw error('EINVAL', 'Invalid virtual socket path.');
+          if (port === 0) { port = 30000; while ((listeners.has(port) || netListeners.has(port)) && port < 65535) port++; }
+          if (typeof port !== 'string' && (!Number.isInteger(port) || port < 1 || port > 65535)) throw error('EINVAL', 'Invalid virtual port.');
+          if (listeners.has(port) || netListeners.has(port)) throw error('EADDRINUSE', 'Virtual port already in use: ' + port);
           listeners.set(port, actor.actorKey); publishTable(); return { port };
         }
-        case 'unbind-http': if (listeners.get(Number(data.port)) === actor.actorKey) { listeners.delete(Number(data.port)); sendHost({ type: 'close', port: Number(data.port) }); publishTable(); } return true;
+        case 'unbind-http': { const port = httpEndpoint(data.port); if (listeners.get(port) === actor.actorKey) { listeners.delete(port); closeHTTPNotice(port); publishTable(); } return true; }
         case 'http': return routeHTTP({ ...data, type: 'http' });
         case 'npm-extract-batch': return npmExtractBatch(data);
         case 'host-fetch': {
@@ -1102,7 +1147,7 @@ self.onmessage = async ev => {
       for (const entry of threads.values()) { clearTimeout(entry.bootTimeout); entry.worker.terminate(); }
       for (const route of httpRoutes.values()) clearTimeout(route.timer);
       for (const pending of hostFetchPending.values()) { clearTimeout(pending.timer); pending.reject(error('ECONNRESET', 'Virtual OS stopped.')); }
-      processes.clear(); threads.clear(); actors.clear(); httpRoutes.clear(); hostFetchPending.clear(); listeners.clear(); if (sourceURL) URL.revokeObjectURL(sourceURL); if (npmWorkerURL) URL.revokeObjectURL(npmWorkerURL);
+      processes.clear(); threads.clear(); actors.clear(); httpRoutes.clear(); hostFetchPending.clear(); listeners.clear(); netListeners.clear(); netConnections.clear(); if (sourceURL) URL.revokeObjectURL(sourceURL); if (npmWorkerURL) URL.revokeObjectURL(npmWorkerURL);
       host.postMessage({ type: 'kernel-stopped' }); host.close();
     }
     try {

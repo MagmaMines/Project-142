@@ -90,12 +90,36 @@ fails fast with a name you can branch on.
   mounts a sandboxed `srcdoc` preview frame (`allow-scripts` + strict CSP),
   bridges virtual `fetch`/cookies/WebSocket/HMR over `MessageChannel`, and attaches
   a `PreviewInspector`.
+  Preview `fetch` and XMLHttpRequest (including Axios's XHR adapter) can call a
+  separate local runtime backend, e.g. React/Vite on `5173` can request
+  `http://localhost:5000/api/items` from Express on `5000`. Loopback aliases
+  `127.0.0.1`, `0.0.0.0`, and `[::1]` are supported. These target **virtual
+  runtime servers**, not services on the viewer's computer. Relative `/api/...`
+  requests stay on the preview port, so configure a Vite proxy when using that
+  pattern. Arbitrary external origins remain blocked in sandboxed previews.
 - `BeownirKernel.PreviewInspector` / `kernel.createInspector()` — opt-in structured
   DOM/console/error/network/layout inspector (`attach`, `detach`, `ping`,
   `waitUntil`, `metrics`, `text`, `console`, `errors`, `networkFailures`, `query`,
   `dom`, `interactive`, `act`, `snapshot`, `destroy`) communicating via `MessageChannel`
   over both `srcdoc` previews and same-origin service-worker previews (`o/site/coi-sw.js`)
   without `eval`.
+
+### Preview Web Storage
+
+Sandboxed `srcdoc` previews receive virtual `localStorage` and `sessionStorage`;
+native storage would throw because the preview has an opaque origin. `getItem`,
+`setItem`, `removeItem`, `clear`, `key`, `length`, and named property access work
+synchronously. Each area has a conservative 2 MiB serialized-data limit.
+
+The IDE scopes data by project ID and virtual port. Local data is persisted in
+namespaced host storage; session data lasts for the host page session. Preview
+reloads retain both. In SDK integrations, pass a stable, project-specific
+`storageNamespace` to `BeownirKernel.create()` to retain local data across kernel
+recreation; otherwise it is scoped to the generated preview session. The preview
+cannot read the host IDE's unrelated storage keys. If host storage is blocked or
+full, a warning is logged and an in-memory copy is retained for this host page.
+This does not implement IndexedDB, cross-frame `storage` events, or a guarantee
+of durable writes before a tab is abruptly closed.
 
 ### Opt-in Runtime Profiler
 
@@ -291,3 +315,23 @@ browser floor, so a stale or floor-breaking embed cannot pass a release.
 Editing the generated file is pointless — regenerate it from
 `o/embed/beownir-kernel-api.template.js` and the application's embedded
 sources.
+
+## Connected application example and current boundaries
+
+`npm run serve:examples` serves `examples/index.html` (default port 8090). It uses
+the SDK for files, terminal/stdin, process/port events, HTTP, previews, a real
+React/Vite + Express + sql.js WASM application, and isolated background JS.
+`npm run e2e:example` runs its real browser acceptance. Database persistence in
+this example is across process restarts, not host-page reloads; export first.
+
+Preview forms permit JavaScript submit events (`allow-forms`); the iframe remains
+opaque, and `form-action 'none'` CSP still forbids native form navigation. Native
+form posting and framework server actions are not implied. Cyclic modules use
+stable aliases/native ESM where merging import maps are supported (feature-probed);
+older-browser fallback retains cycle limitations. No service-worker routing was
+added. Nuxt's tested pages fixture uses explicit memory history in the opaque
+preview; arbitrary host-URL/history behavior is not supported by that fixture.
+
+Read `DEV_WORKFLOWS.md` for versions/results and `ENTERPRISE_READINESS.md` for
+remaining security, SQL durability, compiler and release limitations. No claim
+of complete Node polyfills or universal/enterprise-certified compatibility is made.

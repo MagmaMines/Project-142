@@ -872,6 +872,18 @@ for (const signed of [false, true]) {
     Buffer.prototype['write' + alias] = Buffer.prototype['write' + base];
   }
 }
+// Node assigns Buffer's public methods as enumerable properties. Class syntax
+// makes them non-enumerable by default, breaking compatibility wrappers such as
+// safer-buffer, which copy the API with `for (key in Buffer)`. In particular,
+// iconv-lite's streaming decoder then loses isBuffer and crashes Express POSTs.
+for (const target of [Buffer, Buffer.prototype]) {
+  for (const key of Object.getOwnPropertyNames(target)) {
+    const descriptor = Object.getOwnPropertyDescriptor(target, key);
+    if (key !== 'constructor' && !key.startsWith('_') && descriptor.configurable && typeof descriptor.value === 'function') {
+      Object.defineProperty(target, key, { ...descriptor, enumerable: true });
+    }
+  }
+}
 self.Buffer = Buffer;
 
 /* ---------- EventEmitter ---------- */
@@ -1833,7 +1845,13 @@ function parseListenTarget(port, args) {
   const all = port === undefined ? [] : [port, ...args];
   const cb = all.find(x => typeof x === 'function');
   const opt = all.find(x => x && typeof x === 'object');
-  let requested = opt ? opt.port : (typeof port === 'number' || typeof port === 'string' ? port : undefined);
+  let requested = opt ? (opt.path !== undefined ? opt.path : opt.port) : (typeof port === 'number' || typeof port === 'string' ? port : undefined);
+  // Unix-domain HTTP endpoints stay private names in the virtual kernel. They
+  // never open host sockets or consume a browser-visible TCP preview port.
+  if (typeof requested === 'string' && requested !== '' && !/^\d+$/.test(requested)) {
+    if (requested.includes('\0') || requested.length > 4096) throw Object.assign(new Error('Invalid virtual socket path.'), { code: 'EINVAL' });
+    return { requested: resolve(requested), cb };
+  }
   if (requested === undefined || requested === null || requested === '') requested = 0;
   return { requested: Number(requested), cb };
 }
@@ -1852,18 +1870,18 @@ class Server extends EventEmitter {
     const { requested, cb } = parseListenTarget(port, rest);
     let chosen = requested;
     if (chosen === 0) { chosen = 3000; while ((SERVERS.has(chosen) || NET_SERVERS.has(chosen)) && chosen < 65535) chosen++; }
-    this.port = chosen;if(!Number.isInteger(this.port)||this.port<1||this.port>65535)throw new Error('Invalid virtual port.');if(SERVERS.has(this.port)||NET_SERVERS.has(this.port))throw Object.assign(new Error('Virtual port already in use: '+this.port),{code:'EADDRINUSE'});this.listening=true;
+    this.port = chosen;if(typeof this.port !== 'string' && (!Number.isInteger(this.port)||this.port<1||this.port>65535))throw new Error('Invalid virtual port.');if(SERVERS.has(this.port)||NET_SERVERS.has(this.port))throw Object.assign(new Error('Virtual port already in use: '+this.port),{code:'EADDRINUSE'});this.listening=true;
     SERVERS.set(this.port, this);
-    post({type:'listen', port:this.port});
+    if (typeof this.port === 'number') post({type:'listen', port:this.port});
     const scheme = (this._isHttps || this._isHttp2Secure) ? 'https' : 'http';
-    out(PRESENT.success('server listening on ' + PRESENT.paint(scheme+'://localhost:'+this.port, 'cyan')));
+    out(PRESENT.success('server listening on ' + PRESENT.paint(typeof this.port === 'string' ? this.port : scheme+'://localhost:'+this.port, 'cyan')));
     if (cb) setTimeout(cb,0);
     this.emit('listening');
     return this;
   }
-  address(){ return {port:this.port, address:'127.0.0.1', family:'IPv4'}; }
+  address(){ return !this.listening ? null : typeof this.port === 'string' ? this.port : {port:this.port, address:'127.0.0.1', family:'IPv4'}; }
   setSecureContext(options){ this._tlsOptions = Object.assign(this._tlsOptions || {}, options || {}); return this; }
-  close(cb){ SERVERS.delete(this.port); this.listening=false; post({type:'close', port:this.port}); cb&&cb(); return this; }
+  close(cb){ SERVERS.delete(this.port); this.listening=false; if (typeof this.port === 'number') post({type:'close', port:this.port}); cb&&cb(); return this; }
   setTimeout(){ return this; }
 }
 function handleHttp(msg,callback){
@@ -2125,7 +2143,7 @@ class ClientRequest extends EventEmitter {
     try { this._target = parseRequestTarget(opts, protocol); } catch { this._target = new URL(protocol + '://localhost/'); }
     if (opts.socketPath) this._target = new URL('http://localhost/');
     this.host = this._target.hostname;
-    this.port = Number(opts.port || this._target.port || (protocol === 'https' ? 443 : 80));
+    this.port = opts.socketPath ? resolve(String(opts.socketPath)) : Number(opts.port || this._target.port || (protocol === 'https' ? 443 : 80));
     // Node uses `path` verbatim; pathname/search only fill in when path is absent.
     this.path = opts.path !== undefined && opts.path !== null
       ? String(opts.path)
@@ -3510,26 +3528,26 @@ class NetSocket extends Duplex {
       this.remoteAddress=undefined;this.remotePort=undefined;
       queueMicrotask(()=>{
         const server=NET_SERVERS.get(sockPath);
-        if(!server||!server.listening){this.connecting=false;const code=FS[sockPath]?'ECONNREFUSED':'ENOENT';const e=netError(code,'connect '+code+' '+sockPath);this.emit('error',e);this.destroy(e);return;}
+        if(!server||!server.listening){if (kernelInfo && typeof kernelCall === 'function') { connectKernelNet(this, sockPath); return; } this.connecting=false;const code=FS[sockPath]?'ECONNREFUSED':'ENOENT';const e=netError(code,'connect '+code+' '+sockPath);this.emit('error',e);this.destroy(e);return;}
         const peer=new NetSocket({allowHalfOpen:server.allowHalfOpen});
         this._peer=peer;peer._peer=this;peer._server=server;server.connections++;
         peer.once('close',()=>{server.connections=Math.max(0,server.connections-1);});
-        this.connecting=false;this.emit('connect');server.emit('connection',peer);
+        this.connecting=false;server.emit('connection',peer);flushKernelNetWrites(this);this.emit('connect');
       });
       return this;
     }
     let port=first,host=typeof args[1]==='string'?args[1]:'127.0.0.1';
     if(first&&typeof first==='object'){host=first.host||first.hostname||'127.0.0.1';port=first.port;}
     this.remotePort=Number(port);this.remoteAddress=host||'127.0.0.1';
-    queueMicrotask(()=>{const h=String(this.remoteAddress).toLowerCase();if(!['127.0.0.1','localhost','::1','0.0.0.0'].includes(h)){this.connecting=false;const e=netError('ENOTSUP','Raw outbound TCP is unavailable in browser-only mode; only virtual loopback sockets are supported.');this.emit('error',e);this.destroy(e);return;}const server=NET_SERVERS.get(this.remotePort);if(!server||!server.listening){this.connecting=false;const e=netError('ECONNREFUSED','connect ECONNREFUSED '+h+':'+this.remotePort);this.emit('error',e);this.destroy(e);return;}const peer=new NetSocket({allowHalfOpen:server.allowHalfOpen});this._peer=peer;peer._peer=this;peer._server=server;server.connections++;peer.once('close',()=>{server.connections=Math.max(0,server.connections-1);});peer.remoteAddress='127.0.0.1';peer.remotePort=this.localPort;peer.localPort=this.remotePort;this.localPort=server.port;this.connecting=false;this.emit('connect');server.emit('connection',peer);});
+    queueMicrotask(()=>{const h=String(this.remoteAddress).toLowerCase();if(!['127.0.0.1','localhost','::1','0.0.0.0'].includes(h)){this.connecting=false;const e=netError('ENOTSUP','Raw outbound TCP is unavailable in browser-only mode; only virtual loopback sockets are supported.');this.emit('error',e);this.destroy(e);return;}const server=NET_SERVERS.get(this.remotePort);if(!server||!server.listening){if (kernelInfo && typeof kernelCall === 'function') { connectKernelNet(this, this.remotePort); return; } this.connecting=false;const e=netError('ECONNREFUSED','connect ECONNREFUSED '+h+':'+this.remotePort);this.emit('error',e);this.destroy(e);return;}const peer=new NetSocket({allowHalfOpen:server.allowHalfOpen});this._peer=peer;peer._peer=this;peer._server=server;server.connections++;peer.once('close',()=>{server.connections=Math.max(0,server.connections-1);});peer.remoteAddress='127.0.0.1';peer.remotePort=this.localPort;peer.localPort=this.remotePort;this.localPort=server.port;this.connecting=false;server.emit('connection',peer);flushKernelNetWrites(this);this.emit('connect');});
     return this;
   }
-  write(chunk,encoding,cb){if(typeof encoding==='function'){cb=encoding;encoding=undefined;}if(!this.writable||this.destroyed){const e=netError('ERR_STREAM_WRITE_AFTER_END','write after end');if(cb)queueMicrotask(()=>cb(e));else this.emit('error',e);return false;}const data=typeof chunk==='string'?Buffer.from(chunk,encoding):Buffer.from(chunk);this.bytesWritten+=data.length;if(this._peer&&!this._peer.destroyed){this._peer.bytesRead+=data.length;this._peer.push(data);}if(cb)queueMicrotask(()=>cb());return true;}
-  end(data,encoding,cb){if(typeof data==='function'){cb=data;data=undefined;}else if(typeof encoding==='function'){cb=encoding;encoding=undefined;}if(data!==undefined)this.write(data,encoding);this.writable=false;if(this._peer&&!this._peer.destroyed)this._peer.push(null);if(cb)this.once('finish',cb);queueMicrotask(()=>{this.emit('finish');if(!this._allowHalfOpen)this.destroy();});return this;}
+  write(chunk,encoding,cb){if(typeof encoding==='function'){cb=encoding;encoding=undefined;}if(!this.writable||this.destroyed){const e=netError('ERR_STREAM_WRITE_AFTER_END','write after end');if(cb)queueMicrotask(()=>cb(e));else this.emit('error',e);return false;}const data=typeof chunk==='string'?Buffer.from(chunk,encoding):Buffer.from(chunk);if(this.connecting){this._pendingWrites ||= [];const queued=this._pendingWrites.reduce((sum,item)=>sum+item.data.length,0);if(queued+data.length>8*1024*1024){this.destroy(netError('ENOBUFS','Pending virtual socket writes exceed 8 MiB.'));return false;}this._pendingWrites.push({data,cb});return true;}this.bytesWritten+=data.length;if(this._netPort){if(data.length>8*1024*1024){this.destroy(netError('EMSGSIZE','Virtual socket chunk exceeds 8 MiB.'));return false;}this._netPort.postMessage({type:'data',data});}if(this._peer&&!this._peer.destroyed){this._peer.bytesRead+=data.length;this._peer.push(data);}if(cb)queueMicrotask(()=>cb());return true;}
+  end(data,encoding,cb){if(typeof data==='function'){cb=data;data=undefined;}else if(typeof encoding==='function'){cb=encoding;encoding=undefined;}if(data!==undefined)this.write(data,encoding);if(this.connecting){this._pendingEnd={cb};return this;}this.writable=false;if(this._netPort)this._netPort.postMessage({type:'end'});if(this._peer&&!this._peer.destroyed)this._peer.push(null);if(cb)this.once('finish',cb);queueMicrotask(()=>{this.emit('finish');if(!this._allowHalfOpen&&!this._netPort)this.destroy();});return this;}
   setTimeout(ms,cb){clearTimeout(this._timer);if(ms>0)this._timer=setTimeout(()=>{this.emit('timeout');cb&&cb();},ms);return this;}
-  setNoDelay(){return this;}setKeepAlive(){return this;}ref(){return this;}unref(){return this;}
+  setNoDelay(){return this;}setKeepAlive(){return this;}ref(){this._referenced=true;return this;}unref(){this._referenced=false;kernelMaybeIdle();return this;}
   address(){return this.localPort?{address:this.localAddress,family:'IPv4',port:this.localPort}:null;}
-  destroy(err){if(this.destroyed)return this;this.destroyed=true;this.writable=false;this.readable=false;clearTimeout(this._timer);if(err&&this.listenerCount('error'))this.emit('error',err);const peer=this._peer;this._peer=null;if(peer&&!peer.destroyed){peer._peer=null;peer.push(null);}queueMicrotask(()=>this.emit('close',!!err));return this;}
+  destroy(err){if(this.destroyed)return this;this.destroyed=true;this.writable=false;this.readable=false;clearTimeout(this._timer);if(this._netPort){this._netPort.postMessage({type:'destroy'});this._netPort.close();this._netPort=null;KERNEL_NET_SOCKETS.delete(this._netId);kernelCall('close-net',{id:this._netId}).catch(()=>{});}if(err&&this.listenerCount('error'))this.emit('error',err);const peer=this._peer;this._peer=null;if(peer&&!peer.destroyed){peer._peer=null;peer.push(null);}queueMicrotask(()=>this.emit('close',!!err));return this;}
 }
 class NetServer extends EventEmitter {
   constructor(listener){super();this.listening=false;this.allowHalfOpen=false;this.connections=0;this.maxConnections=Infinity;this._pipe=null;if(listener)this.on('connection',listener);}
@@ -3557,7 +3575,7 @@ class NetServer extends EventEmitter {
       NET_SERVERS.set(sockPath, this);
       FS[sockPath] = { c: '', socket: true, m: Date.now(), mode: 0o755 };
       mark(sockPath);
-      queueMicrotask(() => { this.emit('listening'); if (cb) cb(); });
+      registerKernelNet(this, cb);
       return this;
     }
     let port = first, host = args[1];
@@ -3580,11 +3598,11 @@ class NetServer extends EventEmitter {
     this.host = host || '127.0.0.1';
     this.listening = true;
     NET_SERVERS.set(this.port, this);
-    queueMicrotask(() => { this.emit('listening'); if (cb) cb(); });
+    registerKernelNet(this, cb);
     return this;
   }
   address(){return this.listening?(this._pipe||{address:this.host,family:netIsIP(this.host)===6?'IPv6':'IPv4',port:this.port}):null;}
-  close(cb){if(this.listening){if(this._pipe){NET_SERVERS.delete(this._pipe);if(FS[this._pipe]&&FS[this._pipe].socket){delete FS[this._pipe];mark(this._pipe);}this._pipe=null;}else{NET_SERVERS.delete(this.port);}this.listening=false;}queueMicrotask(()=>{this.emit('close');cb&&cb();});return this;}
+  close(cb){if(this.listening){kernelCall('unbind-net',{endpoint:this._pipe||this.port}).catch(()=>{});if(this._pipe){NET_SERVERS.delete(this._pipe);if(FS[this._pipe]&&FS[this._pipe].socket){delete FS[this._pipe];mark(this._pipe);}this._pipe=null;}else{NET_SERVERS.delete(this.port);}this.listening=false;}queueMicrotask(()=>{this.emit('close');cb&&cb();});return this;}
   getConnections(cb){const n=this.connections;cb&&cb(null,n);return this;}
   ref(){return this;}unref(){return this;}
 }
@@ -12904,7 +12922,11 @@ function resolveModule(spec, fromFile){
     try { spec = decodeURIComponent(new URL(spec).pathname); }
     catch { spec = decodeURIComponent(spec.slice('file://'.length)); }
   }
-  if (Object.prototype.hasOwnProperty.call(CORE,spec)) return {core:spec};
+  // TypeScript is an npm package, not a Node builtin. Keep the lightweight
+  // transpiler as a fallback, but never hide an installed compiler's full API
+  // (ModuleKind, ScriptTarget, sys, createProgram, etc.) behind that shim.
+  const typescriptFallback = spec === 'typescript' && requested === 'typescript';
+  if (!typescriptFallback && Object.prototype.hasOwnProperty.call(CORE,spec)) return {core:spec};
   if (spec === 'esbuild') return {file:'/.beownir/runtime/esbuild-shim.js'};
   if (spec === '@tailwindcss/oxide') return {file:'/.beownir/runtime/compat/oxide.cjs'};
   if (spec === 'lightningcss') return {file:'/.beownir/runtime/compat/lightningcss.cjs'};
@@ -12938,6 +12960,7 @@ function resolveModule(spec, fromFile){
     const globalPkg = '/project/node_modules/'+packageName;
     if (FS[globalPkg]?.d) { const entry = packageEntry(globalPkg, subpath); if (entry) return {file:entry}; }
   }
+  if (typescriptFallback) return { core: 'typescript' };
   // `node:` is the builtin namespace: nothing there is installable from npm, so
   // pointing the developer at the registry would be wrong.
   const missing = "Cannot find module '"+requested+"' from '"+fromFile+"'"
@@ -12954,7 +12977,7 @@ function writeStdinModule(source) {
   delete activeModuleCache()[file];
   return file;
 }
-function resolveBrowserModule(spec,fromFile){if(spec.startsWith('node:'))spec=spec.slice(5);if(Object.prototype.hasOwnProperty.call(CORE,spec))return{core:spec};if(spec.startsWith('.')||spec.startsWith('/'))return resolveModule(spec,fromFile);const root=spec.startsWith('@')?spec.split('/').slice(0,2).join('/'):spec.split('/')[0];if(spec===root){let dir=dirname(fromFile);while(true){const pkgPath=normalize(dir+'/node_modules/'+root),pj=pkgPath+'/package.json';if(FS[pkgPath]?.d&&FS[pj]){try{const j=JSON.parse(readFileSync(pj,'utf8')),ex=j.exports&&j.exports['.'],entry=(typeof j.browser==='string'?j.browser:null)||j.module||(ex&&(ex.browser||ex.import||ex.default||ex.require))||j.main;if(entry){const f=tryFiles(normalize(pkgPath+'/'+entry));if(f)return{file:f};}}catch(e){}break;}if(dir==='/'||!dir)break;dir=dirname(dir);}}return resolveModule(spec,fromFile);}
+function resolveBrowserModule(spec,fromFile){if(spec==='typescript')return resolveModule(spec,fromFile);if(spec.startsWith('node:'))spec=spec.slice(5);if(Object.prototype.hasOwnProperty.call(CORE,spec))return{core:spec};if(spec.startsWith('.')||spec.startsWith('/'))return resolveModule(spec,fromFile);const root=spec.startsWith('@')?spec.split('/').slice(0,2).join('/'):spec.split('/')[0];if(spec===root){let dir=dirname(fromFile);while(true){const pkgPath=normalize(dir+'/node_modules/'+root),pj=pkgPath+'/package.json';if(FS[pkgPath]?.d&&FS[pj]){try{const j=JSON.parse(readFileSync(pj,'utf8')),ex=j.exports&&j.exports['.'],entry=(typeof j.browser==='string'?j.browser:null)||j.module||(ex&&(ex.browser||ex.import||ex.default||ex.require))||j.main;if(entry){const f=tryFiles(normalize(pkgPath+'/'+entry));if(f)return{file:f};}}catch(e){}break;}if(dir==='/'||!dir)break;dir=dirname(dir);}}return resolveModule(spec,fromFile);}
 /* Node resolves through module._resolveFilename, so patching it (module-alias,
  * tsconfig-paths, proxyquire) has to change what require() does. */
 function resolveRequest(spec, fromFile) {
@@ -16813,6 +16836,7 @@ function commandChunks(line) {
     if (quote) { if (ch === quote) quote = null; continue; }
     if (ch === '"' || ch === "'") { quote = ch; continue; }
     if (ch === '&' && line[i + 1] === '&') { chunks.push({ operator, text: line.slice(start, i) }); operator = '&&'; i++; start = i + 1; continue; }
+    if (ch === '&' && line[i + 1] !== '>' && line[i - 1] !== '>') { chunks.push({ operator, text: line.slice(start, i), background: true }); operator = ';'; start = i + 1; continue; }
     if (ch === '|' && line[i + 1] === '|') { chunks.push({ operator, text: line.slice(start, i) }); operator = '||'; i++; start = i + 1; continue; }
     if (ch === ';') { chunks.push({ operator, text: line.slice(start, i) }); operator = ';'; start = i + 1; continue; }
   }
@@ -17083,11 +17107,18 @@ async function executeLine(line) {
   if (source.trim()) SHELL.history.push(source.trim());
   let code = 0;
   try {
-    for (const { operator, text } of commandChunks(source)) {
+    for (const { operator, text, background } of commandChunks(source)) {
       if (operator === '&&' && code !== 0) continue;
       if (operator === '||' && code === 0) continue;
       if (!text.trim()) continue;
-      code = await executeChunk(text);
+      if (background) {
+        // Do not evaluate background scripts in PID 1's mutable module/process
+        // context: later terminal commands must not replace their argv/cache.
+        const child = spawnWorker('sh', ['-c', text], { stdio: 'inherit' });
+        child.on('error', failure => errOut(String(failure.message || failure) + '\n'));
+        await child._ready; child.unref();
+        out('[' + child.pid + '] ' + text.trim() + '\n'); code = 0;
+      } else code = await executeChunk(text);
       SHELL.lastCode = code;
     }
   } catch (error) {
@@ -19091,6 +19122,7 @@ function kernelHasHandles() {
     [...KERNEL_THREADS.values()].some(t => t._referenced && !t._exited) ||
     [...VIRTUAL_THREADS.values()].some(t => t._referenced && !t._exited) ||
     [...ACTIVE_MESSAGE_PORTS].some(p => p._referenced && !p._closed && (p.listenerCount('message') > 0 || typeof p._onmessage === 'function')) ||
+    [...KERNEL_NET_SOCKETS.values()].some(s => s._referenced !== false && !s.destroyed) ||
     Boolean(parentPortOpen) ||
     [...SERVERS.values()].some(s => !s._beownirUnref) || NET_SERVERS.size ||
     [...fsWatchers].some(w => !w.closed && w._beownirRef !== false) || [...fsWatchFile.values()].some(set => [...set].some(w => w._beownirRef !== false)) ||
@@ -19275,11 +19307,11 @@ Server.prototype.listen = function(port, ...args) {
   kernelCall('bind-http', { port: requested }).then(({ port }) => {
     this._kernelBinding = false; this.port = port;
     if (this._kernelClosing) return kernelCall('unbind-http', { port }).then(() => { this.emit('close'); });
-    SERVERS.set(port, this); this.listening = true; post({ type: 'listen', port });
+    SERVERS.set(port, this); this.listening = true; if (typeof port === 'number') post({ type: 'listen', port });
     // Node prints nothing on listen; keep the hint out of stdout so a piped or
     // redirected `node server.js` is byte-identical.
     const scheme = (this._isHttps || this._isHttp2Secure) ? 'https' : 'http';
-    emitOutput('notice', PRESENT.success('PID ' + kernelInfo.pid + ' listening on ' + PRESENT.paint(scheme + '://localhost:' + port, 'cyan')));
+    emitOutput('notice', PRESENT.success('PID ' + kernelInfo.pid + ' listening on ' + PRESENT.paint(typeof port === 'string' ? port : scheme + '://localhost:' + port, 'cyan')));
     this.emit('listening'); callback?.();
   }).catch(e => { this._kernelBinding = false; try { this.emit('error', e); } catch (failure) { kernelUnhandled(failure); } }).finally(kernelMaybeIdle);
   return this;
@@ -19289,11 +19321,32 @@ Server.prototype.close = function(callback) {
   this._kernelClosing = true;
   if (this._kernelBinding) return this;
   const port = this.port; SERVERS.delete(port); this.listening = false;
-  kernelCall('unbind-http', { port }).then(() => { post({ type: 'close', port }); this.emit('close'); kernelMaybeIdle(); }); return this;
+  kernelCall('unbind-http', { port }).then(() => { if (typeof port === 'number') post({ type: 'close', port }); this.emit('close'); kernelMaybeIdle(); }); return this;
 };
 Server.prototype.ref = function() { this._beownirUnref = false; return this; };
 Server.prototype.unref = function() { this._beownirUnref = true; kernelMaybeIdle(); return this; };
 self.fetch = (input, init = {}) => runtimeFetch(input, init, { allowKernelHttp: true });
+
+// Standard fd inheritance is commonly used by imported process runners.
+function normalizeVirtualStdio(value, sync = false) {
+  let raw = value === undefined || value === null ? ['pipe', 'pipe', 'pipe'] : value;
+  if (typeof raw === 'string') raw = [raw, raw, raw];
+  if (!Array.isArray(raw)) throw virtualError('ERR_INVALID_ARG_VALUE', 'stdio must be a string or an array.');
+  let ipc = false;
+  for (const extra of raw.slice(3)) {
+    if (extra === 'ipc' && !sync && !ipc) ipc = true;
+    else if (extra !== undefined && extra !== null && extra !== 'ignore') throw virtualError('ERR_NOT_SUPPORTED', 'Extra virtual file descriptors are unsupported (except one asynchronous IPC channel).');
+  }
+  const streams = [processObj.stdin, processObj.stdout, processObj.stderr];
+  const modes = [0, 1, 2].map(index => {
+    const mode = raw[index];
+    if (mode === undefined || mode === null || mode === 'overlapped') return 'pipe';
+    if (mode === index || mode === streams[index] || mode && typeof mode === 'object' && mode.fd === index) return 'inherit';
+    if (['pipe', 'inherit', 'ignore'].includes(mode)) return mode;
+    throw virtualError('ERR_NOT_SUPPORTED', 'Virtual stdio supports pipe, inherit, ignore, and matching standard file descriptors 0, 1, 2.');
+  });
+  return { modes, ipc };
+}
 
 class WorkerChildProcess extends EventEmitter {
   constructor(command, args, options = {}) {
@@ -19301,9 +19354,8 @@ class WorkerChildProcess extends EventEmitter {
     if (options.detached || options.uid !== undefined || options.gid !== undefined || options.serialization && options.serialization !== 'json') throw virtualError('ERR_NOT_SUPPORTED', 'Detached sessions, uid/gid changes and advanced IPC serialization are not supported.');
     if (options.shell && options.shell !== true && !['sh', '/bin/sh'].includes(options.shell)) throw virtualError('ERR_NOT_SUPPORTED', 'Only the documented virtual sh command subset is available.');
     this.pid = undefined; this.killed = false; this.connected = !!options.ipc; this.exitCode = null; this.signalCode = null; this._referenced = true; this._closed = false; this.spawnfile = command; this.spawnargs = [command, ...args];
-    let modes = options.stdio || ['pipe', 'pipe', 'pipe']; if (typeof modes === 'string') modes = [modes, modes, modes];
-    if (!Array.isArray(modes) || modes.slice(0, 3).some(mode => mode !== undefined && !['pipe', 'inherit', 'ignore'].includes(mode))) throw virtualError('ERR_NOT_SUPPORTED', 'Only pipe, inherit and ignore virtual stdio are supported.');
-    modes = [modes[0] || 'pipe', modes[1] || 'pipe', modes[2] || 'pipe'];
+    const { modes, ipc } = normalizeVirtualStdio(options.stdio);
+    this.connected = this.connected || ipc;
     this.stdout = modes[1] === 'pipe' ? new Readable() : null; this.stderr = modes[2] === 'pipe' ? new Readable() : null;
     this.stdin = modes[0] === 'pipe' ? new Writable({ write: (chunk, encoding, done) => { this.stdin._chunks.length = 0; this._ready.then(() => kernelCall('stdin', { pid: this.pid, bytes: Buffer.from(chunk, encoding) })).then(() => done(), done); } }) : null;
     this.stdin?.once('finish', () => { this._ready.then(() => kernelCall('stdin', { pid: this.pid, end: true })).catch(e => { if (!this._closed) this.stdin.emit('error', e); }); });
@@ -19376,12 +19428,7 @@ function runSyncProcess(command, args, options = {}, { throwOnError = false } = 
   if (options.shell && options.shell !== true && !['sh', '/bin/sh'].includes(options.shell)) {
     throw virtualError('ERR_NOT_SUPPORTED', 'Only the documented virtual sh command subset is available.');
   }
-  let modes = options.stdio || ['pipe', 'pipe', 'pipe'];
-  if (typeof modes === 'string') modes = [modes, modes, modes];
-  if (!Array.isArray(modes) || modes.slice(0, 3).some(mode => mode !== undefined && !['pipe', 'inherit', 'ignore'].includes(mode))) {
-    throw virtualError('ERR_NOT_SUPPORTED', 'Only pipe, inherit and ignore virtual stdio are supported.');
-  }
-  modes = [modes[0] || 'pipe', modes[1] || 'pipe', modes[2] || 'pipe'];
+  const { modes } = normalizeVirtualStdio(options.stdio, true);
   let childCommand = String(command);
   let childArgs = Array.isArray(args) ? args.map(String) : [];
   if (options.shell) {
@@ -19670,6 +19717,39 @@ async function runWorkerThreadEntry() {
     else kernelMaybeIdle();
   }
 }
+// Raw loopback/Unix IPC uses transferred browser MessagePorts, never host TCP.
+const KERNEL_NET_SOCKETS = new Map();
+function attachKernelNet(socket, id, port) {
+  socket._netId = id; socket._netPort = port; KERNEL_NET_SOCKETS.set(id, socket);
+  port.onmessage = event => {
+    if (socket.destroyed) return;
+    const message = event.data;
+    if (message?.type === 'data') {
+      const bytes = Buffer.from(message.data); socket.bytesRead += bytes.length; socket.push(bytes);
+    } else if (message?.type === 'end') { socket.push(null); if (!socket._allowHalfOpen) { if (socket.writable) socket.end(); socket.destroy(); } }
+    else if (message?.type === 'destroy') socket.destroy();
+    kernelMaybeIdle();
+  };
+  port.start();
+}
+function flushKernelNetWrites(socket) {
+  const pending = socket._pendingWrites || []; socket._pendingWrites = [];
+  for (const item of pending) socket.write(item.data, item.cb);
+  if (socket._pendingEnd) { const { cb } = socket._pendingEnd; socket._pendingEnd = null; socket.end(cb); }
+}
+function connectKernelNet(socket, endpoint) {
+  kernelCall('connect-net', { endpoint }).then(({ id, port }) => {
+    if (socket.destroyed) { port.close(); kernelCall('close-net', { id }).catch(() => {}); return; }
+    attachKernelNet(socket, id, port); socket.connecting = false; flushKernelNetWrites(socket); socket.emit('connect');
+  }, failure => { socket.connecting = false; socket.destroy(failure); });
+}
+function registerKernelNet(server, callback) {
+  const endpoint = server._pipe || server.port;
+  kernelCall('bind-net', { endpoint }).then(() => {
+    if (!server.listening) { kernelCall('unbind-net', { endpoint }).catch(() => {}); return; }
+    server.emit('listening'); callback?.();
+  }, failure => { NET_SERVERS.delete(endpoint); server.listening = false; server.emit('error', failure); });
+}
 const originalWorkerMessage = self.onmessage;
 self.onmessage = async event => {
   const message = event.data; if (!message || typeof message !== 'object') return;
@@ -19772,6 +19852,15 @@ self.onmessage = async event => {
       const pending = kernelPending.get(message.id); if (!pending) return; kernelPending.delete(message.id); runtimeNativeClearTimeout(pending.timer);
       if (message.error) pending.reject(virtualError(message.error.code, message.error.message)); else pending.resolve(message.result); kernelMaybeIdle(); return;
     }
+    if (message.type === 'net-connection') {
+      const server = NET_SERVERS.get(message.endpoint);
+      if (!server?.listening) { message.port.close(); kernelCall('close-net', { id: message.id }).catch(() => {}); return; }
+      const socket = new NetSocket({ allowHalfOpen: server.allowHalfOpen });
+      attachKernelNet(socket, message.id, message.port); server.connections++;
+      socket.once('close', () => { server.connections = Math.max(0, server.connections - 1); });
+      server.emit('connection', socket); return;
+    }
+    if (message.type === 'net-disconnect') { KERNEL_NET_SOCKETS.get(message.id)?.destroy(); return; }
     if (message.type === 'kernel-table') { kernelTable = message.processes || []; return; }
     if (message.type === 'kernel-reparent') { kernelInfo.ppid = message.ppid; return; }
     if (['kernel-ipc', 'kernel-stdin', 'kernel-disconnect'].includes(message.type) && !kernelInputReady) { kernelDeferredInput.push(message); return; }

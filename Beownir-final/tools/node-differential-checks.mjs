@@ -15,6 +15,8 @@ export const checks = [
   ['exports-reassign', `require('./reassign')`],
   ['json-require', `require('./data.json')`],
   ['json-cache', `require('./data.json') === require('./data.json')`],
+  ['buffer-enumerable-statics', `['from', 'alloc', 'allocUnsafe', 'allocUnsafeSlow', 'concat', 'isBuffer', 'byteLength', 'isEncoding', 'compare'].map(key => [key, Object.getOwnPropertyDescriptor(Buffer, key).enumerable])`],
+  ['buffer-safe-copy', `(() => { const Safe = {}; for (const key in Buffer) { if (Object.prototype.hasOwnProperty.call(Buffer, key) && key !== 'allocUnsafe' && key !== 'allocUnsafeSlow') Safe[key] = Buffer[key]; } const b = Safe.from('hello'); return [Safe.isBuffer(b), Safe.isBuffer(new Uint8Array(2)), Safe.alloc(2, 'x').toString(), Safe.byteLength('🌍'), Safe.concat([b, Safe.from('!')]).toString(), typeof Safe.allocUnsafe]; })()`],
   ['buffer-toJSON', `JSON.stringify(Buffer.from('hi'))`],
   ['buffer-slice-share', `(() => { const b = Buffer.from('abcd'); const s = b.subarray(1, 3); s[0] = 90; return b.toString(); })()`],
   ['buffer-compare', `Buffer.from('a').compare(Buffer.from('b'))`],

@@ -237,6 +237,33 @@
     return result;
   }
 
+  function previewStorageState(namespace, port, change) {
+    const cache = previewStorageState.cache || (previewStorageState.cache = new Map());
+    const key = 'beownir-preview-storage:' + encodeURIComponent(String(namespace)) + ':' + Number(port);
+    let state = cache.get(key);
+    if (!state) {
+      let local = {};
+      try { const parsed = JSON.parse(localStorage.getItem(key) || '{}'); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) local = parsed; } catch {}
+      state = { local: new Map(Object.entries(local)), session: new Map() }; cache.set(key, state);
+    }
+    if (change) {
+      if (!['local', 'session'].includes(change.area) || !['set', 'remove', 'clear'].includes(change.op)) throw new Error('Invalid preview storage operation.');
+      const map = state[change.area], next = new Map(map);
+      if (change.op === 'set') next.set(String(change.key), String(change.value));
+      else if (change.op === 'remove') next.delete(String(change.key));
+      else next.clear();
+      const serialized = JSON.stringify(Object.fromEntries(next));
+      if (serialized.length > 2 * 1024 * 1024) throw new Error('Preview storage quota exceeded.');
+      if (change.area === 'local') {
+        // No host storage is available in some embeddings. The in-memory copy
+        // still survives preview reloads within this host page.
+        try { localStorage.setItem(key, serialized); } catch (error) { console.warn('Preview storage could not persist to this device:', error); }
+      }
+      state[change.area] = next;
+    }
+    return { local: Object.fromEntries(state.local), session: Object.fromEntries(state.session) };
+  }
+
   class BeownirKernel {
     /**
      * Options:
@@ -700,10 +727,15 @@
         if (this._state === 'stopped' || this._state === 'destroyed' || this._state === 'failed') {
           throw new Error('Kernel stopped while waiting for port ' + port);
         }
-        try {
-          const response = await this.http('http://localhost:' + port + path);
-          if (response.status < 500) return response;
-        } catch (error) { lastError = error; }
+        // The worker can serve workspace files as a static fallback even when
+        // no process owns this port. A 200 from that fallback is not evidence
+        // that Vite/Express has finished starting: wait for a real listen event.
+        if (this._ports.has(Number(port))) {
+          try {
+            const response = await this.http('http://localhost:' + port + path);
+            if (response.status < 500) return response;
+          } catch (error) { lastError = error; }
+        }
         await new Promise(resolve => setTimeout(resolve, intervalMs));
       }
       throw new Error('Nothing answered on virtual port ' + port + ' within ' + timeoutMs + ' ms' + (lastError ? ': ' + lastError.message : ''));
@@ -724,6 +756,7 @@
         path: reqPath,
         token,
         cookies: this._cookieJar.exportForBridge(port),
+        storage: previewStorageState(this._options.storageNamespace || this._previewSessionId, port),
       }).replace(/</g, '\\u003c');
       const csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\">";
       const bridgeScript = '<script>window.__BEOWNIR_PREVIEW_CONFIG__=' + configJson + ';\n' + String(BUILD.previewBridge || '').replace(/<\/script/gi, '<\\/script') + '<\/script>';
@@ -740,7 +773,7 @@
           const localPath = resolvedUrl.pathname + resolvedUrl.search;
           if ((script.getAttribute('type') || '').toLowerCase().trim() === 'module') {
             script.removeAttribute('src'); script.removeAttribute('crossorigin'); script.removeAttribute('defer'); script.removeAttribute('async');
-            script.textContent = 'globalThis.__beownirDynamicImport(' + JSON.stringify(localPath).replace(/</g, '\\u003c') + ').catch(function(e){console.error(e);});';
+            script.textContent = 'await globalThis.__beownirDynamicImport(' + JSON.stringify(localPath).replace(/</g, '\\u003c') + ').catch(function(e){console.error(e);});';
           } else {
             const res = await this.http('http://localhost:' + port + localPath);
             if (res.status < 400) {
@@ -750,6 +783,11 @@
               script.remove();
             }
           }
+        }
+        for (const script of Array.from(doc.querySelectorAll('script'))) {
+          if (script.hasAttribute('src') || (script.getAttribute('type') || '').toLowerCase().trim() !== 'module') continue;
+          const code = JSON.stringify(script.textContent || '').replace(/</g, '\\u003c');
+          script.textContent = 'await globalThis.__beownirRunInlineModule(' + code + ', ' + JSON.stringify(baseHref).replace(/</g, '\\u003c') + ').catch(function(e){console.error(e);});';
         }
         for (const link of Array.from(doc.querySelectorAll('link'))) {
           if ((link.rel || '').toLowerCase() === 'stylesheet') {
@@ -787,10 +825,18 @@
       const activeInspector = inspector === false ? null : (inspector || new PreviewInspector());
       let bridgePort = null;
       let disposed = false;
+      const activeSockets = new Map();
+      const closeSockets = () => {
+        for (const [id, socketPort] of activeSockets) {
+          this._channel?.postMessage({ type: 'ws', op: 'close', id, port: socketPort, code: 1000 });
+        }
+        activeSockets.clear();
+      };
 
       const onWsEvent = msg => {
-        if (bridgePort && msg && msg.port === targetPort) {
+        if (bridgePort && msg && activeSockets.has(msg.id)) {
           try { bridgePort.postMessage(msg); } catch {}
+          if (msg.event === 'close') activeSockets.delete(msg.id);
         }
       };
       this.on('wsevent', onWsEvent);
@@ -798,13 +844,24 @@
       const attachFrame = () => {
         if (disposed || !iframe.contentWindow) return;
         const mc = new MessageChannel();
+        closeSockets();
         if (bridgePort) { try { bridgePort.close(); } catch {} }
         bridgePort = mc.port1;
         bridgePort.onmessage = async ev => {
           const msg = ev.data;
           if (!msg || typeof msg !== 'object') return;
           if (msg.type === 'ws') {
-            this._channel?.postMessage({ ...msg, port: targetPort });
+            if (msg.op === 'open') {
+              const socketPort = msg.port === undefined ? targetPort : Number(msg.port);
+              if (!Number.isInteger(socketPort) || socketPort < 1 || socketPort > 65535) return;
+              activeSockets.set(msg.id, socketPort);
+            }
+            const socketPort = activeSockets.get(msg.id);
+            if (socketPort) this._channel?.postMessage({ ...msg, port: socketPort });
+            return;
+          }
+          if (msg.type === 'storage') {
+            previewStorageState(this._options.storageNamespace || this._previewSessionId, targetPort, msg);
             return;
           }
           if (msg.type === 'cookie-set') {
@@ -821,7 +878,11 @@
           }
           if (msg.type === 'request') {
             try {
-              const res = await this.http('http://localhost:' + targetPort + (msg.path || '/'), {
+              const requestPort = msg.port === undefined ? targetPort : Number(msg.port);
+              if (!Number.isInteger(requestPort) || requestPort < 1 || requestPort > 65535) throw new Error('Invalid preview backend port.');
+              const requestPath = String(msg.path || '/');
+              if (!requestPath.startsWith('/') || requestPath.startsWith('//') || /[\\\r\n]/.test(requestPath)) throw new Error('Invalid preview request path.');
+              const res = await this.http('http://localhost:' + requestPort + requestPath, {
                 method: msg.method || 'GET',
                 headers: msg.headers || {},
                 body: msg.body || undefined,
@@ -848,7 +909,9 @@
         if (disposed) throw new Error('Mounted preview was destroyed.');
         currentPath = String(nextPath || '/').startsWith('/') ? String(nextPath || '/') : '/' + String(nextPath || '/');
         const srcdoc = await this._buildPreviewSrcdoc(targetPort, currentPath, token);
-        iframe.setAttribute('sandbox', 'allow-scripts');
+        // Permit JS submit events; CSP form-action 'none' still blocks native
+        // form navigation/exfiltration. No same-origin privilege is granted.
+        iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
         const loaded = new Promise(resolve => {
           const onLoad = () => { attachFrame(); resolve(); };
           iframe.addEventListener('load', onLoad, { once: true });
@@ -868,6 +931,7 @@
         destroy: () => {
           if (disposed) return;
           disposed = true;
+          closeSockets();
           this.off('wsevent', onWsEvent);
           if (activeInspector) activeInspector.detach(targetPort);
           if (bridgePort) { try { bridgePort.close(); } catch {} bridgePort = null; }
