@@ -16,6 +16,8 @@ export interface BeownirKernelOptions {
   profiler?: boolean | { enabled?: boolean; maxSpans?: number };
   hostFetch?: (url: string, init?: { method?: string; headers?: Record<string, string>; body?: unknown }) => Promise<Response>;
   autostart?: boolean;
+  /** Shared startup screen, dismissed only on runtime readiness. Default true. */
+  loading?: boolean;
 }
 
 export interface PreviewInspectWaitUntil {
@@ -128,6 +130,31 @@ export class VirtualCookieJar {
   clear(port?: number): void;
 }
 
+export interface WorkspaceBackup {
+  format: 'beownir-workspace/1';
+  createdAt: string;
+  files: Record<string, { c?: string; d?: boolean }>;
+  checksum: string;
+}
+export interface WorkspaceCheckpoint {
+  key: string;
+  revision: number;
+  generationRevision: number;
+  savedAt: string;
+  deleted?: boolean;
+  backup: WorkspaceBackup | null;
+}
+export class WorkspaceStore {
+  constructor(options?: { name?: string });
+  save(key: string, backup: WorkspaceBackup | string, options: { expectedRevision: number }): Promise<{ key: string; revision: number; savedAt: string; checksum: string }>;
+  load(key: string, options?: { generation?: 'current' | 'previous' }): Promise<WorkspaceCheckpoint | null>;
+  remove(key: string, options: { expectedRevision: number }): Promise<{ key: string; revision: number; deleted: true }>;
+  list(): Promise<Array<{ key: string; revision: number; savedAt: string; hasPrevious: boolean; deleted: boolean }>>;
+  storageStatus(options?: { requestPersistence?: boolean }): Promise<{ supported: boolean; persisted: boolean; usage: number | null; quota: number | null; durability: string }>;
+}
+export function createBackup(files: WorkspaceBackup['files'], options?: { createdAt?: string }): Promise<WorkspaceBackup>;
+export function validateBackup(input: WorkspaceBackup | string): Promise<WorkspaceBackup>;
+
 export class BeownirKernel {
   constructor(options?: BeownirKernelOptions);
   readonly state: string;
@@ -147,12 +174,15 @@ export class BeownirKernel {
   readFileBytes(path: string): Uint8Array | null;
   exists(path: string): boolean;
   removeFile(path: string): Promise<{ path: string }>;
-  run(command: string, options?: { timeoutMs?: number; onData?: (chunk: { stream: string; data: string }) => void }): Promise<{ code: number; stdout: string; stderr: string; cwd?: string }>;
+  run(command: string, options?: { timeoutMs?: number; signal?: AbortSignal; maxOutputChars?: number; onData?: (chunk: { stream: string; data: string }) => void }): Promise<{ code: number; stdout: string; stderr: string; cwd?: string; outputTruncated: boolean }>;
+  createWorkspaceBackup(options?: { paths?: string[]; includeDependencies?: boolean }): Promise<WorkspaceBackup>;
+  restoreWorkspace(backup: WorkspaceBackup | string): Promise<{ files: number; checksum: string }>;
+  diagnostics(): { version: string; state: string; ports: number[]; pendingCommands: number; pendingRequests: number; capabilities: Record<string, boolean>; support: Record<string, string | boolean>; warnings: string[] };
   sendInput(data: string): void;
   kill(pid: number, signal?: string, options?: { all?: boolean }): Promise<boolean>;
-  http(input: string, init?: RequestInit): Promise<{ status: number; headers: Record<string, string | string[]>; bytes: Uint8Array; body: string }>;
-  httpJson(input: string, init?: RequestInit): Promise<unknown>;
-  waitForServer(port: number, options?: { path?: string; timeoutMs?: number; intervalMs?: number }): Promise<unknown>;
+  http(input: string, init?: RequestInit & { timeoutMs?: number }): Promise<{ status: number; headers: Record<string, string | string[]>; bytes: Uint8Array; body: string }>;
+  httpJson(input: string, init?: RequestInit & { timeoutMs?: number }): Promise<unknown>;
+  waitForServer(port: number, options?: { path?: string; timeoutMs?: number; intervalMs?: number; signal?: AbortSignal }): Promise<unknown>;
   resolvePreviewUrl(port: number, path?: string): string;
   setNetworkConfig(network: BeownirNetworkConfig): BeownirNetworkConfig | null;
   createInspector(): PreviewInspector;
@@ -168,6 +198,9 @@ export function normalisePath(input: string, options?: { relativeTo?: string }):
 export function capabilities(): Record<string, boolean>;
 declare const BeownirApi: {
   version: string;
+  WorkspaceStore: typeof WorkspaceStore;
+  createBackup: typeof createBackup;
+  validateBackup: typeof validateBackup;
   create: typeof create;
   BeownirKernel: typeof BeownirKernel;
   VirtualCookieJar: typeof VirtualCookieJar;

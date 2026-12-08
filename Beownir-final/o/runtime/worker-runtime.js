@@ -830,13 +830,29 @@ class Buffer extends Uint8Array {
   }
   // Buffer.fill() also accepts a string or a Buffer pattern, which
   // Uint8Array.fill() cannot; Buffer.alloc(n, 'ab') relies on it.
-  fill(value,start=0,end=this.length,encoding='utf8'){
-    const from=Math.max(0,Number(start)||0),to=Math.min(this.length,Number(end)===undefined?this.length:Number(end));
-    if(from>=to)return this;
-    if(typeof value==='number'){Uint8Array.prototype.fill.call(this,value&255,from,to);return this;}
-    const pattern=Buffer.from(value,typeof start==='string'?start:encoding);
-    if(!pattern.length)return this;
-    for(let i=from;i<to;i++)this[i]=pattern[(i-from)%pattern.length];
+  fill(value,start,end,encoding){
+    if(typeof value==='string'){
+      if(start===undefined||typeof start==='string'){encoding=start;start=0;end=this.length;}
+      else if(typeof end==='string'){encoding=end;end=this.length;}
+      if(encoding===undefined||encoding==='')encoding='utf8';
+      if(typeof encoding!=='string')throw Object.assign(new TypeError('encoding must be a string'),{code:'ERR_INVALID_ARG_TYPE'});
+      if(!Buffer.isEncoding(encoding))throw Object.assign(new TypeError('Unknown encoding: '+encoding),{code:'ERR_UNKNOWN_ENCODING'});
+    }
+    if(start===undefined){start=0;end=this.length;}
+    if(end===undefined)end=this.length;
+    for(const [name,bound] of [['offset',start],['end',end]]){
+      if(typeof bound!=='number')throw Object.assign(new TypeError(name+' must be a number'),{code:'ERR_INVALID_ARG_TYPE'});
+      if(!Number.isInteger(bound)||bound<0||bound>0x100000000)throw Object.assign(new RangeError(name+' is out of range'),{code:'ERR_OUT_OF_RANGE'});
+    }
+    if(end>this.length)throw Object.assign(new RangeError('end is out of range'),{code:'ERR_OUT_OF_RANGE'});
+    if(start>=end)return this;
+    if(typeof value!=='string'&&!ArrayBuffer.isView(value)){
+      Uint8Array.prototype.fill.call(this,(+value)&255,start,end);return this;
+    }
+    if(typeof value==='string'&&value===''){Uint8Array.prototype.fill.call(this,0,start,end);return this;}
+    const pattern=ArrayBuffer.isView(value)?new Uint8Array(value.buffer.slice(value.byteOffset,value.byteOffset+value.byteLength)):Buffer.from(value,encoding);
+    if(!pattern.length)throw Object.assign(new TypeError('value is invalid for Buffer.fill'),{code:'ERR_INVALID_ARG_VALUE'});
+    for(let i=start;i<end;i++)this[i]=pattern[(i-start)%pattern.length];
     return this;
   }
   toLocaleString(){return this.toString();}
@@ -901,7 +917,7 @@ function EventEmitter(options){
 EventEmitter.prototype.on = function(n,f){ this._events ||= Object.create(null); if(!Object.prototype.hasOwnProperty.call(this._events,n)){this._events[n]=[];this._eventsCount=Object.keys(this._events).length;} this._events[n].push(f); return this; };
 EventEmitter.prototype.addListener = function(n,f){ return this.on(n,f); };
 EventEmitter.prototype.prependListener = function(n,f){ this._events ||= Object.create(null); if(!Object.prototype.hasOwnProperty.call(this._events,n))this._eventsCount++; (this._events[n] ||= []).unshift(f); return this; };
-EventEmitter.prototype.once = function(n,f,flag){ const g=(...a)=>{ this.off(n,g); f(...a); }; g.listener=f; g.prepend=flag; return flag?this.prependListener(n,g):this.on(n,g); };
+EventEmitter.prototype.once = function(n,f,flag){ const g=(...a)=>{ this.off(n,g); f.apply(this,a); }; g.listener=f; g.prepend=flag; return flag?this.prependListener(n,g):this.on(n,g); };
 EventEmitter.prototype.prependOnceListener = function(n,f){ return this.once(n,f,true); };
 EventEmitter.prototype.off = function(n,f){ this._events ||= Object.create(null); const l=this._events[n]; if(l){ const i=l.findIndex(x=>x===f||x.listener===f); if(i>=0)l.splice(i,1); if(!l.length){delete this._events[n];this._eventsCount=Math.max(0,this._eventsCount-1);}} return this; };
 EventEmitter.prototype.removeListener = function(n,f){ return this.off(n,f); };
@@ -943,6 +959,32 @@ EventEmitter.prototype.emit = function(n,...a){
     }
     return true;
   };
+// Promise API: match Node's argument array, error propagation and AbortSignal
+// cleanup. EventTarget support is useful to browser-oriented npm packages too.
+function eventsOnce(emitter, name, options = {}) {
+  return new Promise((resolve, reject) => {
+    const signal = options.signal;
+    if (signal && (typeof signal.addEventListener !== 'function' || typeof signal.aborted !== 'boolean')) {
+      reject(Object.assign(new TypeError('options.signal must be an AbortSignal'), { code: 'ERR_INVALID_ARG_TYPE' })); return;
+    }
+    const abortError = () => Object.assign(new Error('The operation was aborted', { cause: signal?.reason }), { name: 'AbortError', code: 'ABORT_ERR' });
+    if (signal?.aborted) { reject(abortError()); return; }
+    const isEmitter = typeof emitter?.once === 'function' && typeof emitter?.removeListener === 'function';
+    if (!isEmitter && typeof emitter?.addEventListener !== 'function') {
+      reject(Object.assign(new TypeError('emitter must be an EventEmitter or EventTarget'), { code: 'ERR_INVALID_ARG_TYPE' })); return;
+    }
+    const remove = (event, fn) => isEmitter ? emitter.removeListener(event, fn) : emitter.removeEventListener(event, fn);
+    const cleanup = () => { remove(name, success); if (isEmitter && name !== 'error') remove('error', failure); signal?.removeEventListener('abort', aborted); };
+    const success = (...args) => { cleanup(); resolve(args); };
+    const failure = error => { cleanup(); reject(error); };
+    const aborted = () => { cleanup(); reject(abortError()); };
+    if (isEmitter) {
+      emitter.once(name, success);
+      if (name !== 'error') emitter.once('error', failure);
+    } else emitter.addEventListener(name, success, { once: true });
+    signal?.addEventListener('abort', aborted, { once: true });
+  });
+}
 EventEmitter.prototype.listenerCount = function(n){ return (this._events&&this._events[n]||[]).length; };
 EventEmitter.prototype.listeners = function(n){ return [...(this._events&&this._events[n]||[])].map(f=>f.listener||f); };
 EventEmitter.prototype.rawListeners = function(n){ return [...(this._events&&this._events[n]||[])]; };
@@ -2360,9 +2402,7 @@ HTTP.globalAgent = new HTTP.Agent();
       const cpus = OS.cpus();
       const total = { user: 0, system: 0 };
       for (const c of cpus) { total.user += c.times.user; total.system += c.times.sys; }
-      const prevTotal = previous.user + previous.system;
       const delta = { user: total.user - (previous.user || 0), system: total.system - (previous.system || 0) };
-      if (prevTotal > 0) delta.percent = ((delta.user + delta.system) / delta.user && 0) || 0;
       return { user: delta.user, system: delta.system, percent: 0 };
     },
     setPriority: (pid, priority) => { return 0; },
@@ -5670,7 +5710,7 @@ function typescriptTranspileModule(input, transpileOptions) {
 }
 
 const CORE = {
-  path:PATH, fs:FSMOD, 'fs/promises':FSMOD.promises, os:OS, process:processObj, util:UTIL, events:Object.assign(EventEmitter,{EventEmitter, once:(e,n)=>new Promise(r=>e.once(n,r)), default:EventEmitter}),
+  path:PATH, fs:FSMOD, 'fs/promises':FSMOD.promises, os:OS, process:processObj, util:UTIL, events:Object.assign(EventEmitter,{EventEmitter, once:eventsOnce, default:EventEmitter}),
   stream:STREAMMOD, 'stream/promises':STREAM_PROMISES, buffer:{Buffer, constants:{}}, http:HTTP,
   https:HTTPS,
   http2:HTTP2, net:NET, tls:TLS,
@@ -5709,7 +5749,7 @@ const CORE = {
     getHeapStatistics: () => ({
       total_heap_size: 0, total_heap_size_executable: 0, total_physical_size: 0,
       total_available_size: 0, total_global_handles_size: 0, total_used_heap_size: 0,
-      used_by_external_types: 0, total_global_handles_size: 0,
+      used_by_external_types: 0,
       number_of_native_contexts: 1, number_of_detached_contexts: 0,
       heap_size_limit: 0, does_zap_garbage: 0, number_of_gc_collections: 0,
     }),
@@ -5977,12 +6017,52 @@ let pendingQuestion = null;
   CORE.os.networkInterfaces = CORE.os.networkInterfaces || (() => ({ lo: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }] }));
   CORE.os.availableParallelism = CORE.os.availableParallelism || (() => Number(navigator?.hardwareConcurrency) || 1);
 
-  // timers/promises: the full documented set.
+  // Use the tracked worker timers at call time, including for immediate and
+  // interval promises: native browser timers alone do not keep a child alive.
   const timerPromises = CORE['timers/promises'];
-  timerPromises.setTimeout = timerPromises.setTimeout || ((delay = 1, value) => new Promise(resolve => runtimeNativeSetTimeout(resolve, delay, value)));
-  timerPromises.setImmediate = timerPromises.setImmediate || (value => new Promise(resolve => runtimeNativeSetTimeout(resolve, 0, value)));
-  timerPromises.setInterval = timerPromises.setInterval || (async function* setInterval(delay = 1, value) { for (;;) yield await new Promise(resolve => runtimeNativeSetTimeout(resolve, delay, value)); });
-  timerPromises.scheduler = timerPromises.scheduler || { wait: (delay, options = {}) => new Promise(resolve => runtimeNativeSetTimeout(resolve, delay, options.signal?.aborted ? undefined : undefined)), yield: () => new Promise(resolve => runtimeNativeSetTimeout(resolve, 0)) };
+  function timerOptions(options, delay) {
+    const invalid = message => Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_TYPE' });
+    if (delay !== undefined && typeof delay !== 'number') throw invalid('delay must be a number');
+    if (!options || typeof options !== 'object' || Array.isArray(options)) throw invalid('options must be an object');
+    const { signal, ref = true } = options;
+    if (signal !== undefined && (!signal || typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) throw invalid('options.signal must be an AbortSignal');
+    if (typeof ref !== 'boolean') throw invalid('options.ref must be a boolean');
+    return { signal, ref };
+  }
+  const timerAbort = signal => Object.assign(new Error('The operation was aborted', { cause: signal?.reason }), { name: 'AbortError', code: 'ABORT_ERR' });
+  function timerPromise(delay, value, options = {}) {
+    return new Promise((resolve, reject) => {
+      const { signal, ref } = timerOptions(options, delay);
+      if (signal?.aborted) { reject(timerAbort(signal)); return; }
+      let handle;
+      const cleanup = () => { signal?.removeEventListener('abort', abort); };
+      const abort = () => { self.clearTimeout(handle); cleanup(); reject(timerAbort(signal)); };
+      handle = self.setTimeout(() => { cleanup(); resolve(value); }, delay);
+      if (!ref) handle.unref();
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  }
+  timerPromises.setTimeout = timerPromise;
+  timerPromises.setImmediate = (value, options) => timerPromise(0, value, options);
+  timerPromises.setInterval = async function* (delay, value, options = {}) {
+    const { signal, ref } = timerOptions(options, delay);
+    if (signal?.aborted) throw timerAbort(signal);
+    let ticks = 0, wake;
+    const notify = () => { const fn = wake; wake = undefined; fn?.(); };
+    const handle = self.setInterval(() => { ticks++; notify(); }, delay);
+    const abort = () => { self.clearInterval(handle); notify(); };
+    if (!ref) handle.unref();
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      while (!signal?.aborted) {
+        if (ticks === 0) await new Promise(resolve => { wake = resolve; });
+        if (signal?.aborted) throw timerAbort(signal);
+        while (ticks > 0) { ticks--; yield value; }
+      }
+      throw timerAbort(signal);
+    } finally { self.clearInterval(handle); signal?.removeEventListener('abort', abort); }
+  };
+  timerPromises.scheduler = { wait: (delay, options) => timerPromise(delay, undefined, options), yield: () => timerPromise(0) };
   CORE.timers.promises = timerPromises;
 
   // tls/dns/http2/server utilities & certificate checks.
@@ -6324,7 +6404,7 @@ let pendingQuestion = null;
   /* The rest of node:constants is a fixed table of platform values (open flags,
      OpenSSL option bits, TLS versions, libuv dirent types, default cipher lists).
      These are the Linux x64 values reported by the reference Node build. */
-  const NODE_CONSTANT_VALUES = {"defaultCipherList":"TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA","defaultCoreCipherList":"TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA","RTLD_LAZY":1,"RTLD_NOW":2,"RTLD_GLOBAL":256,"RTLD_LOCAL":0,"RTLD_DEEPBIND":8,"E2BIG":7,"EACCES":13,"EADDRINUSE":98,"EADDRNOTAVAIL":99,"EAFNOSUPPORT":97,"EAGAIN":11,"EALREADY":114,"EBADF":9,"EBADMSG":74,"EBUSY":16,"ECANCELED":125,"ECHILD":10,"ECONNABORTED":103,"ECONNREFUSED":111,"ECONNRESET":104,"EDEADLK":35,"EDESTADDRREQ":89,"EDOM":33,"EDQUOT":122,"EEXIST":17,"EFAULT":14,"EFBIG":27,"EHOSTUNREACH":113,"EIDRM":43,"EILSEQ":84,"EINPROGRESS":115,"EINTR":4,"EINVAL":22,"EIO":5,"EISCONN":106,"EISDIR":21,"ELOOP":40,"EMFILE":24,"EMLINK":31,"EMSGSIZE":90,"EMULTIHOP":72,"ENAMETOOLONG":36,"ENETDOWN":100,"ENETRESET":102,"ENETUNREACH":101,"ENFILE":23,"ENOBUFS":105,"ENODATA":61,"ENODEV":19,"ENOENT":2,"ENOEXEC":8,"ENOLCK":37,"ENOLINK":67,"ENOMEM":12,"ENOMSG":42,"ENOPROTOOPT":92,"ENOSPC":28,"ENOSR":63,"ENOSTR":60,"ENOSYS":38,"ENOTCONN":107,"ENOTDIR":20,"ENOTEMPTY":39,"ENOTSOCK":88,"ENOTSUP":95,"ENOTTY":25,"ENXIO":6,"EOPNOTSUPP":95,"EOVERFLOW":75,"EPERM":1,"EPIPE":32,"EPROTO":71,"EPROTONOSUPPORT":93,"EPROTOTYPE":91,"ERANGE":34,"EROFS":30,"ESPIPE":29,"ESRCH":3,"ESTALE":116,"ETIME":62,"ETIMEDOUT":110,"ETXTBSY":26,"EWOULDBLOCK":11,"EXDEV":18,"PRIORITY_LOW":19,"PRIORITY_BELOW_NORMAL":10,"PRIORITY_NORMAL":0,"PRIORITY_ABOVE_NORMAL":-7,"PRIORITY_HIGH":-14,"PRIORITY_HIGHEST":-20,"SIGHUP":1,"SIGINT":2,"SIGQUIT":3,"SIGILL":4,"SIGTRAP":5,"SIGABRT":6,"SIGIOT":6,"SIGBUS":7,"SIGFPE":8,"SIGKILL":9,"SIGUSR1":10,"SIGSEGV":11,"SIGUSR2":12,"SIGPIPE":13,"SIGALRM":14,"SIGTERM":15,"SIGCHLD":17,"SIGSTKFLT":16,"SIGCONT":18,"SIGSTOP":19,"SIGTSTP":20,"SIGTTIN":21,"SIGTTOU":22,"SIGURG":23,"SIGXCPU":24,"SIGXFSZ":25,"SIGVTALRM":26,"SIGPROF":27,"SIGWINCH":28,"SIGIO":29,"SIGPOLL":29,"SIGPWR":30,"SIGSYS":31,"UV_FS_SYMLINK_DIR":1,"UV_FS_SYMLINK_JUNCTION":2,"O_RDONLY":0,"O_WRONLY":1,"O_RDWR":2,"UV_DIRENT_UNKNOWN":0,"UV_DIRENT_FILE":1,"UV_DIRENT_DIR":2,"UV_DIRENT_LINK":3,"UV_DIRENT_FIFO":4,"UV_DIRENT_SOCKET":5,"UV_DIRENT_CHAR":6,"UV_DIRENT_BLOCK":7,"S_IFMT":61440,"S_IFREG":32768,"S_IFDIR":16384,"S_IFCHR":8192,"S_IFBLK":24576,"S_IFIFO":4096,"S_IFLNK":40960,"S_IFSOCK":49152,"O_CREAT":64,"O_EXCL":128,"UV_FS_O_FILEMAP":0,"O_NOCTTY":256,"O_TRUNC":512,"O_APPEND":1024,"O_DIRECTORY":65536,"O_NOATIME":262144,"O_NOFOLLOW":131072,"O_SYNC":1052672,"O_DSYNC":4096,"O_DIRECT":16384,"O_NONBLOCK":2048,"S_IRWXU":448,"S_IRUSR":256,"S_IWUSR":128,"S_IXUSR":64,"S_IRWXG":56,"S_IRGRP":32,"S_IWGRP":16,"S_IXGRP":8,"S_IRWXO":7,"S_IROTH":4,"S_IWOTH":2,"S_IXOTH":1,"F_OK":0,"R_OK":4,"W_OK":2,"X_OK":1,"UV_FS_COPYFILE_EXCL":1,"COPYFILE_EXCL":1,"UV_FS_COPYFILE_FICLONE":2,"COPYFILE_FICLONE":2,"UV_FS_COPYFILE_FICLONE_FORCE":4,"COPYFILE_FICLONE_FORCE":4,"OPENSSL_VERSION_NUMBER":810549344,"SSL_OP_ALL":2147485776,"SSL_OP_ALLOW_NO_DHE_KEX":1024,"SSL_OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION":262144,"SSL_OP_CIPHER_SERVER_PREFERENCE":4194304,"SSL_OP_CISCO_ANYCONNECT":32768,"SSL_OP_COOKIE_EXCHANGE":8192,"SSL_OP_CRYPTOPRO_TLSEXT_BUG":2147483648,"SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS":2048,"SSL_OP_LEGACY_SERVER_CONNECT":4,"SSL_OP_NO_COMPRESSION":131072,"SSL_OP_NO_ENCRYPT_THEN_MAC":524288,"SSL_OP_NO_QUERY_MTU":4096,"SSL_OP_NO_RENEGOTIATION":1073741824,"SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION":65536,"SSL_OP_NO_SSLv2":0,"SSL_OP_NO_SSLv3":33554432,"SSL_OP_NO_TICKET":16384,"SSL_OP_NO_TLSv1":67108864,"SSL_OP_NO_TLSv1_1":268435456,"SSL_OP_NO_TLSv1_2":134217728,"SSL_OP_NO_TLSv1_3":536870912,"SSL_OP_PRIORITIZE_CHACHA":2097152,"SSL_OP_TLS_ROLLBACK_BUG":8388608,"ENGINE_METHOD_RSA":1,"ENGINE_METHOD_DSA":2,"ENGINE_METHOD_DH":4,"ENGINE_METHOD_RAND":8,"ENGINE_METHOD_EC":2048,"ENGINE_METHOD_CIPHERS":64,"ENGINE_METHOD_DIGESTS":128,"ENGINE_METHOD_PKEY_METHS":512,"ENGINE_METHOD_PKEY_ASN1_METHS":1024,"ENGINE_METHOD_ALL":65535,"ENGINE_METHOD_NONE":0,"DH_CHECK_P_NOT_SAFE_PRIME":2,"DH_CHECK_P_NOT_PRIME":1,"DH_UNABLE_TO_CHECK_GENERATOR":4,"DH_NOT_SUITABLE_GENERATOR":8,"RSA_PKCS1_PADDING":1,"RSA_NO_PADDING":3,"RSA_PKCS1_OAEP_PADDING":4,"RSA_X931_PADDING":5,"RSA_PKCS1_PSS_PADDING":6,"RSA_PSS_SALTLEN_DIGEST":-1,"RSA_PSS_SALTLEN_MAX_SIGN":-2,"RSA_PSS_SALTLEN_AUTO":-2,"defaultCoreCipherList":"TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA","TLS1_VERSION":769,"TLS1_1_VERSION":770,"TLS1_2_VERSION":771,"TLS1_3_VERSION":772,"POINT_CONVERSION_COMPRESSED":2,"POINT_CONVERSION_UNCOMPRESSED":4,"POINT_CONVERSION_HYBRID":6};
+  const NODE_CONSTANT_VALUES = {"defaultCipherList":"TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA","defaultCoreCipherList":"TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA","RTLD_LAZY":1,"RTLD_NOW":2,"RTLD_GLOBAL":256,"RTLD_LOCAL":0,"RTLD_DEEPBIND":8,"E2BIG":7,"EACCES":13,"EADDRINUSE":98,"EADDRNOTAVAIL":99,"EAFNOSUPPORT":97,"EAGAIN":11,"EALREADY":114,"EBADF":9,"EBADMSG":74,"EBUSY":16,"ECANCELED":125,"ECHILD":10,"ECONNABORTED":103,"ECONNREFUSED":111,"ECONNRESET":104,"EDEADLK":35,"EDESTADDRREQ":89,"EDOM":33,"EDQUOT":122,"EEXIST":17,"EFAULT":14,"EFBIG":27,"EHOSTUNREACH":113,"EIDRM":43,"EILSEQ":84,"EINPROGRESS":115,"EINTR":4,"EINVAL":22,"EIO":5,"EISCONN":106,"EISDIR":21,"ELOOP":40,"EMFILE":24,"EMLINK":31,"EMSGSIZE":90,"EMULTIHOP":72,"ENAMETOOLONG":36,"ENETDOWN":100,"ENETRESET":102,"ENETUNREACH":101,"ENFILE":23,"ENOBUFS":105,"ENODATA":61,"ENODEV":19,"ENOENT":2,"ENOEXEC":8,"ENOLCK":37,"ENOLINK":67,"ENOMEM":12,"ENOMSG":42,"ENOPROTOOPT":92,"ENOSPC":28,"ENOSR":63,"ENOSTR":60,"ENOSYS":38,"ENOTCONN":107,"ENOTDIR":20,"ENOTEMPTY":39,"ENOTSOCK":88,"ENOTSUP":95,"ENOTTY":25,"ENXIO":6,"EOPNOTSUPP":95,"EOVERFLOW":75,"EPERM":1,"EPIPE":32,"EPROTO":71,"EPROTONOSUPPORT":93,"EPROTOTYPE":91,"ERANGE":34,"EROFS":30,"ESPIPE":29,"ESRCH":3,"ESTALE":116,"ETIME":62,"ETIMEDOUT":110,"ETXTBSY":26,"EWOULDBLOCK":11,"EXDEV":18,"PRIORITY_LOW":19,"PRIORITY_BELOW_NORMAL":10,"PRIORITY_NORMAL":0,"PRIORITY_ABOVE_NORMAL":-7,"PRIORITY_HIGH":-14,"PRIORITY_HIGHEST":-20,"SIGHUP":1,"SIGINT":2,"SIGQUIT":3,"SIGILL":4,"SIGTRAP":5,"SIGABRT":6,"SIGIOT":6,"SIGBUS":7,"SIGFPE":8,"SIGKILL":9,"SIGUSR1":10,"SIGSEGV":11,"SIGUSR2":12,"SIGPIPE":13,"SIGALRM":14,"SIGTERM":15,"SIGCHLD":17,"SIGSTKFLT":16,"SIGCONT":18,"SIGSTOP":19,"SIGTSTP":20,"SIGTTIN":21,"SIGTTOU":22,"SIGURG":23,"SIGXCPU":24,"SIGXFSZ":25,"SIGVTALRM":26,"SIGPROF":27,"SIGWINCH":28,"SIGIO":29,"SIGPOLL":29,"SIGPWR":30,"SIGSYS":31,"UV_FS_SYMLINK_DIR":1,"UV_FS_SYMLINK_JUNCTION":2,"O_RDONLY":0,"O_WRONLY":1,"O_RDWR":2,"UV_DIRENT_UNKNOWN":0,"UV_DIRENT_FILE":1,"UV_DIRENT_DIR":2,"UV_DIRENT_LINK":3,"UV_DIRENT_FIFO":4,"UV_DIRENT_SOCKET":5,"UV_DIRENT_CHAR":6,"UV_DIRENT_BLOCK":7,"S_IFMT":61440,"S_IFREG":32768,"S_IFDIR":16384,"S_IFCHR":8192,"S_IFBLK":24576,"S_IFIFO":4096,"S_IFLNK":40960,"S_IFSOCK":49152,"O_CREAT":64,"O_EXCL":128,"UV_FS_O_FILEMAP":0,"O_NOCTTY":256,"O_TRUNC":512,"O_APPEND":1024,"O_DIRECTORY":65536,"O_NOATIME":262144,"O_NOFOLLOW":131072,"O_SYNC":1052672,"O_DSYNC":4096,"O_DIRECT":16384,"O_NONBLOCK":2048,"S_IRWXU":448,"S_IRUSR":256,"S_IWUSR":128,"S_IXUSR":64,"S_IRWXG":56,"S_IRGRP":32,"S_IWGRP":16,"S_IXGRP":8,"S_IRWXO":7,"S_IROTH":4,"S_IWOTH":2,"S_IXOTH":1,"F_OK":0,"R_OK":4,"W_OK":2,"X_OK":1,"UV_FS_COPYFILE_EXCL":1,"COPYFILE_EXCL":1,"UV_FS_COPYFILE_FICLONE":2,"COPYFILE_FICLONE":2,"UV_FS_COPYFILE_FICLONE_FORCE":4,"COPYFILE_FICLONE_FORCE":4,"OPENSSL_VERSION_NUMBER":810549344,"SSL_OP_ALL":2147485776,"SSL_OP_ALLOW_NO_DHE_KEX":1024,"SSL_OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION":262144,"SSL_OP_CIPHER_SERVER_PREFERENCE":4194304,"SSL_OP_CISCO_ANYCONNECT":32768,"SSL_OP_COOKIE_EXCHANGE":8192,"SSL_OP_CRYPTOPRO_TLSEXT_BUG":2147483648,"SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS":2048,"SSL_OP_LEGACY_SERVER_CONNECT":4,"SSL_OP_NO_COMPRESSION":131072,"SSL_OP_NO_ENCRYPT_THEN_MAC":524288,"SSL_OP_NO_QUERY_MTU":4096,"SSL_OP_NO_RENEGOTIATION":1073741824,"SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION":65536,"SSL_OP_NO_SSLv2":0,"SSL_OP_NO_SSLv3":33554432,"SSL_OP_NO_TICKET":16384,"SSL_OP_NO_TLSv1":67108864,"SSL_OP_NO_TLSv1_1":268435456,"SSL_OP_NO_TLSv1_2":134217728,"SSL_OP_NO_TLSv1_3":536870912,"SSL_OP_PRIORITIZE_CHACHA":2097152,"SSL_OP_TLS_ROLLBACK_BUG":8388608,"ENGINE_METHOD_RSA":1,"ENGINE_METHOD_DSA":2,"ENGINE_METHOD_DH":4,"ENGINE_METHOD_RAND":8,"ENGINE_METHOD_EC":2048,"ENGINE_METHOD_CIPHERS":64,"ENGINE_METHOD_DIGESTS":128,"ENGINE_METHOD_PKEY_METHS":512,"ENGINE_METHOD_PKEY_ASN1_METHS":1024,"ENGINE_METHOD_ALL":65535,"ENGINE_METHOD_NONE":0,"DH_CHECK_P_NOT_SAFE_PRIME":2,"DH_CHECK_P_NOT_PRIME":1,"DH_UNABLE_TO_CHECK_GENERATOR":4,"DH_NOT_SUITABLE_GENERATOR":8,"RSA_PKCS1_PADDING":1,"RSA_NO_PADDING":3,"RSA_PKCS1_OAEP_PADDING":4,"RSA_X931_PADDING":5,"RSA_PKCS1_PSS_PADDING":6,"RSA_PSS_SALTLEN_DIGEST":-1,"RSA_PSS_SALTLEN_MAX_SIGN":-2,"RSA_PSS_SALTLEN_AUTO":-2,"TLS1_VERSION":769,"TLS1_1_VERSION":770,"TLS1_2_VERSION":771,"TLS1_3_VERSION":772,"POINT_CONVERSION_COMPRESSED":2,"POINT_CONVERSION_UNCOMPRESSED":4,"POINT_CONVERSION_HYBRID":6};
   for (const [key, value] of Object.entries(NODE_CONSTANT_VALUES)) if (!(key in CORE.constants)) CORE.constants[key] = value;
 
   // node:test — a real, small runner so packages can `import test from 'node:test'`.
@@ -6502,7 +6582,7 @@ let pendingQuestion = null;
   FSMOD.lchown = FSMOD.lchown || FSMOD.chown;
 
   // constants: the ENGINE_METHOD_* block Node derives from OpenSSL.
-  for (const [name, value] of Object.entries({ ENGINE_METHOD_NONE: 0x0, ENGINE_METHOD_DH: 0x4, ENGINE_METHOD_DSA: 0x2, ENGINE_METHOD_RSA: 0x1, ENGINE_METHOD_RAND: 0x8, ENGINE_METHOD_ECDH: 0x400, ENGINE_METHOD_ECDSA: 0x800, ENGINE_METHOD_CIPHERS: 0x40, ENGINE_METHOD_DIGESTS: 0x80, ENGINE_METHOD_STORE: 0x100, ENGINE_METHOD_PKEY_METHS: 0x200, ENGINE_METHOD_PKEY_ASN1_METHS: 0x400, ENGINE_METHOD_ALL: 0xFFFF, O_DIRECT: 0x4000, O_NOATIME: 0x40000, O_SYNC: 0x101000, O_DSYNC: 0x1000, O_NONBLOCK: 0x800, O_PATH: 0x200000, O_DSYNC: 0x1000, S_IFIFO: 0o010000, S_IFSOCK: 0o140000, S_IFCHR: 0o020000, S_IFBLK: 0o060000, S_IEXEC: 0o100, S_IREAD: 0o400, S_IWRITE: 0o200, S_IRWXG: 0o70 })) if (!(name in CORE.constants)) CORE.constants[name] = value;
+  for (const [name, value] of Object.entries({ ENGINE_METHOD_NONE: 0x0, ENGINE_METHOD_DH: 0x4, ENGINE_METHOD_DSA: 0x2, ENGINE_METHOD_RSA: 0x1, ENGINE_METHOD_RAND: 0x8, ENGINE_METHOD_ECDH: 0x400, ENGINE_METHOD_ECDSA: 0x800, ENGINE_METHOD_CIPHERS: 0x40, ENGINE_METHOD_DIGESTS: 0x80, ENGINE_METHOD_STORE: 0x100, ENGINE_METHOD_PKEY_METHS: 0x200, ENGINE_METHOD_PKEY_ASN1_METHS: 0x400, ENGINE_METHOD_ALL: 0xFFFF, O_DIRECT: 0x4000, O_NOATIME: 0x40000, O_SYNC: 0x101000, O_DSYNC: 0x1000, O_NONBLOCK: 0x800, O_PATH: 0x200000, S_IFIFO: 0o010000, S_IFSOCK: 0o140000, S_IFCHR: 0o020000, S_IFBLK: 0o060000, S_IEXEC: 0o100, S_IREAD: 0o400, S_IWRITE: 0o200, S_IRWXG: 0o70 })) if (!(name in CORE.constants)) CORE.constants[name] = value;
 
   // zlib: error codes and the Zstd surface that only needs to fail honestly.
   CORE.zlib.codes = CORE.zlib.codes || CORE.zlib.constants;
@@ -7474,8 +7554,7 @@ let pendingQuestion = null;
   for (const [key, value] of Object.entries({
     AsyncLocalStorage, AsyncResource: TrackedAsyncResource,
     executionAsyncId: () => 1, triggerAsyncId: () => 1, executionAsyncResource: () => ({}),
-    bind: fn => fn, runInAsyncScope: (fn, thisArg, ...args) => fn.apply(thisArg, args),
-    AsyncLocalStorage: AsyncLocalStorage
+    bind: fn => fn, runInAsyncScope: (fn, thisArg, ...args) => fn.apply(thisArg, args)
   })) define(asyncHooks, key, value);
 
   /* buffer */
@@ -16983,6 +17062,7 @@ function parseFlags(args, { withValue = [], aliases = {}, allowNumericFlags = fa
 // Dependency stores and build output are noise for a recursive text search.
 const GREP_SKIP = new Set(['node_modules', '.git', '.next', '.nuxt', '.output', '.cache', '.pnpm-store', '.beownir']);
 const USAGE = {
+  runtime: 'runtime [doctor|capabilities] [--json] (browser support and diagnostics; no environment values)',
   ls: 'ls [-laRh1] [path…]', cat: 'cat [-n] [file…]', head: 'head [-n N|-c N] [file…]', tail: 'tail [-n N|-c N] [file…]',
   wc: 'wc [-lwcm] [file…]', grep: 'grep [-invclFqw] [-r] [-e pattern] [--all] <pattern> [file…]', sort: 'sort [-nruf] [file…]',
   uniq: 'uniq [-cidu] [file]', cut: 'cut [-s] [-d <char>] -f <list> [file…]', tr: 'tr [-ds] <set> [set]',
@@ -18027,7 +18107,7 @@ async function executeCommand(input) {
       return 0;
     }
     case 'which': {
-      const known = ['node', 'npm', 'pnpm', 'yarn', 'bun', 'bunx', 'npx', 'esbuild'];
+      const known = ['node', 'npm', 'pnpm', 'yarn', 'bun', 'bunx', 'npx', 'esbuild', 'help', 'clear', 'history', 'true', 'false', 'pwd', 'cd', ...Object.keys(USAGE)];
       if (!args[0]) throw new Error('Usage: ' + USAGE.which);
       if (known.includes(args[0])) { out('/usr/bin/' + args[0] + ' (virtual)\n'); return 0; }
       const localBin = resolveLocalBin(args[0], String(args[0]).split('/').pop());
@@ -18085,6 +18165,30 @@ async function executeCommand(input) {
         out(decodeBytes(bytes));
       }
       return response.ok ? 0 : 22;
+    }
+    case 'runtime': {
+      const sub = args.find(arg => !arg.startsWith('-')) || 'doctor';
+      if (!['doctor', 'capabilities'].includes(sub) || args.some(arg => ![sub, '--json'].includes(arg))) throw new Error('Usage: ' + USAGE.runtime);
+      const support = {
+        runtime: 'Beownir browser JS/WASM', nativeNode: false,
+        sharedMemory: typeof SharedArrayBuffer === 'function',
+        virtualLoopback: true, nativeAddons: false, hostExecutables: false,
+        externalRawSockets: false, hardCpuHeapIsolation: false,
+        shell: 'supported POSIX-style subset; not bash',
+        npm: 'JS/WASM packages; install lifecycle/native build scripts are not universally supported',
+        limits: { bytes: LIMITS.bytes, perFile: LIMITS.perFile, entries: LIMITS.entries },
+      };
+      if (args.includes('--json')) out(JSON.stringify(support, null, 2) + '\n');
+      else {
+        out('Runtime doctor · browser JS/WASM (not native Node.js)\n');
+        out('Virtual HTTP/sockets: supported loopback subset\n');
+        out('Shared memory: ' + (support.sharedMemory ? 'available' : 'unavailable; limited fallback') + '\n');
+        out('Native addons, host executables, external raw sockets: unsupported\n');
+        out('CPU/heap resource isolation: not enforced per project\n');
+        out('Persistence: opt-in SDK IndexedDB checkpoints; export backups\n');
+        out('Run runtime doctor --json for a machine-readable report (no environment values).\n');
+      }
+      return 0;
     }
     case 'node': case 'nodejs': return runNode(args);
     case 'npm': return runNpm(args);
@@ -18614,6 +18718,10 @@ function collectDependencyList() {
   return { declared: manifest, rows };
 }
 async function runNpm(args) {
+  const separator = args.indexOf('--');
+  const optionEnd = separator < 0 ? args.length : separator;
+  const ifPresent = ['run', 'run-script'].includes(args[0]) && args.slice(1, optionEnd).includes('--if-present');
+  if (ifPresent) args = args.filter((arg, index) => !(index < optionEnd && arg === '--if-present'));
   const sub = args[0];
   if (!sub || ['help', '--help', '-h'].includes(sub)) { out(npmHelpText()); return 0; }
   if (['-v', '--version'].includes(sub)) { out(npmVersionText()); return 0; }
@@ -18658,9 +18766,17 @@ async function runNpm(args) {
   }
   if (['run', 'run-script', 'start', 'dev', 'build', 'test'].includes(sub)) {
     const isExplicit = sub === 'run' || sub === 'run-script';
-    const pkg = readProjectPackage(), script = isExplicit ? args[1] : sub;
+    const callerCwd = CWD;
+    let packageRoot = CWD;
+    while (!FS[packageRoot + '/package.json'] && packageRoot !== '/project' && packageRoot.startsWith('/project/')) packageRoot = dirname(packageRoot);
+    if (!FS[packageRoot + '/package.json']) throw new Error((callerCwd === '/project' ? 'No package.json in /project.' : 'No package.json found from ' + callerCwd + '.') + ' Run "npm init" in /project first.');
+    let pkg;
+    try { pkg = JSON.parse(readFileSync(packageRoot + '/package.json', 'utf8')); }
+    catch (error) { throw new Error(packageRoot + '/package.json is not valid JSON: ' + error.message); }
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) throw new Error('package.json must contain a JSON object.');
+    const script = isExplicit ? args[1] : sub;
     if (!script) { out('Scripts:\n' + Object.entries(pkg.scripts || {}).map(([n, s]) => '  ' + n + ' → ' + s).join('\n') + '\n'); return 0; }
-    if (typeof pkg.scripts?.[script] !== 'string') throw new Error('No package script named ' + script);
+    if (typeof pkg.scripts?.[script] !== 'string') { if (ifPresent) return 0; throw new Error('No package script named ' + script); }
     const rawExtra = args.slice(isExplicit ? 2 : 1);
     /* `npm start dev` is the common shorthand for "start in dev mode". npm
      * would append the bare "dev" word to the start command, which preview
@@ -18685,12 +18801,39 @@ async function runNpm(args) {
     /* A leading "--" is the npm separator; every other token — including a
      * "--" that appears later — is an argument of the script itself. */
     const extraArgs = (effectiveExtra[0] === '--' ? effectiveExtra.slice(1) : effectiveExtra).map(shellQuote).join(' ');
-    if (Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some(n => !packageRecord('/project/node_modules/' + n))) { out('Installing missing declared dependencies…\n'); await npmInstall([]); }
-    for (const name of ['pre' + effectiveScript, effectiveScript, 'post' + effectiveScript]) if (pkg.scripts?.[name]) {
-      const cmd = name === effectiveScript && extraArgs ? pkg.scripts[name] + ' ' + extraArgs : pkg.scripts[name];
-      out(PRESENT.cmd(cmd) + '\n');
-      const code = await runCommandInline(cmd);
-      if (code) return code;
+    // The installer is rooted in /project; never silently install a nested
+    // manifest's dependencies into the wrong package. Existing nested bins and
+    // ancestor dependencies still resolve through the normal module resolver.
+    if (packageRoot === '/project' && Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).some(n => !packageRecord('/project/node_modules/' + n))) { out('Installing missing declared dependencies…\n'); await npmInstall([]); }
+    const callerEnv = processObj.env;
+    const npmEnv = { ...callerEnv };
+    const bins = [];
+    for (let dir = packageRoot; dir.startsWith('/project'); dir = dirname(dir)) {
+      bins.push(dir + '/node_modules/.bin'); if (dir === '/project') break;
+    }
+    Object.assign(npmEnv, {
+      INIT_CWD: callerEnv.INIT_CWD || callerCwd,
+      PWD: packageRoot,
+      PATH: bins.join(':') + (callerEnv.PATH ? ':' + callerEnv.PATH : ''),
+      npm_package_json: packageRoot + '/package.json',
+      npm_package_name: String(pkg.name || ''),
+      npm_package_version: String(pkg.version || ''),
+      npm_command: 'run-script',
+      npm_node_execpath: processObj.execPath || '/usr/local/bin/node',
+    });
+    processObj.env = npmEnv; CWD = packageRoot;
+    try {
+      for (const name of ['pre' + effectiveScript, effectiveScript, 'post' + effectiveScript]) if (pkg.scripts?.[name]) {
+        const cmd = name === effectiveScript && extraArgs ? pkg.scripts[name] + ' ' + extraArgs : pkg.scripts[name];
+        npmEnv.npm_lifecycle_event = name;
+        npmEnv.npm_lifecycle_script = pkg.scripts[name];
+        processObj.env = { ...npmEnv }; CWD = packageRoot;
+        out(PRESENT.cmd(cmd) + '\n');
+        const code = await runCommandInline(cmd);
+        if (code) return code;
+      }
+    } finally {
+      processObj.env = callerEnv; CWD = callerCwd;
     }
     return 0;
   }
@@ -19222,7 +19365,6 @@ self.setInterval = timerFunction(runtimeNativeSetInterval, true);
 self.clearTimeout = self.clearInterval = timer => { const id = timer && typeof timer === 'object' && Object.prototype.hasOwnProperty.call(timer, '_id') ? timer._id : timer; kernelTimers.delete(id); runtimeNativeClearTimeout(id); runtimeNativeClearInterval(id); kernelMaybeIdle(); };
 self.setImmediate = (fn, ...args) => self.setTimeout(fn, 0, ...args); self.clearImmediate = self.clearTimeout;
 Object.assign(CORE.timers, { setTimeout: self.setTimeout, setInterval: self.setInterval, clearTimeout: self.clearTimeout, clearInterval: self.clearInterval, setImmediate: self.setImmediate, clearImmediate: self.clearImmediate });
-CORE['timers/promises'].setTimeout = (ms, value) => new Promise(resolve => self.setTimeout(() => resolve(value), ms));
 const originalPrepareModules = prepareModules;
 prepareModules = async (...args) => { kernelInternalDepth++; try { return await originalPrepareModules(...args); } finally { kernelInternalDepth--; kernelMaybeIdle(); } };
 

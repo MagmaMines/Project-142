@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Serves o/site exactly the way the Netlify deploy does: same files, same
+/* Serves the staged dist/site Netlify deployment: same public files, same
  * headers, read from the repository's netlify.toml. `npm run serve:static`
  * opens http://localhost:8080 with cross-origin isolation enabled, which is the
  * environment the single file is designed for. */
@@ -94,33 +94,47 @@ export function headersFor(config, pathname) {
 
 export function createServer({ site = path.join(root, 'o', 'site'), config = parseConfig(fs.readFileSync(configFile, 'utf8')) } = {}) {
   const siteRoot = path.resolve(site);
+  const realSiteRoot = fs.realpathSync(siteRoot);
   return http.createServer((request, response) => {
-    const url = new URL(request.url || '/', 'http://localhost');
-    let pathname = decodeURIComponent(url.pathname);
+    const reply = (status, text, extra = {}) => {
+      response.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', ...headersFor(config, '/'), ...extra });
+      response.end(request.method === 'HEAD' ? undefined : text);
+    };
+    if (!['GET', 'HEAD'].includes(request.method)) { reply(405, 'Method not allowed\n', { Allow: 'GET, HEAD' }); return; }
+    let url, pathname;
+    try {
+      url = new URL(request.url || '/', 'http://localhost');
+      pathname = decodeURIComponent(url.pathname);
+      if (/[\\\x00-\x1f]/.test(pathname)) throw new Error('Invalid path');
+    } catch { reply(400, 'Invalid URL\n'); return; }
+    const requestedPath = pathname;
     if (pathname.endsWith('/')) pathname += 'index.html';
     const file = path.resolve(siteRoot, '.' + pathname);
-    // A static server must never serve outside its publish directory.
-    if (file !== siteRoot && !file.startsWith(siteRoot + path.sep)) {
-      response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-      response.end('Not found\n');
-      return;
+    if (file !== siteRoot && !file.startsWith(siteRoot + path.sep)) { reply(404, 'Not found\n'); return; }
+    let stat, realFile;
+    try {
+      realFile = fs.realpathSync(file);
+      if (realFile !== realSiteRoot && !realFile.startsWith(realSiteRoot + path.sep)) { reply(404, 'Not found\n'); return; }
+      stat = fs.statSync(realFile);
+    } catch { reply(404, 'Not found\n'); return; }
+    if (stat.isDirectory()) {
+      // Preserve the query and encode characters before placing a decoded path
+      // into Location. A protocol-relative target must never escape this host.
+      response.writeHead(302, { ...headersFor(config, requestedPath), location: requestedPath.replace(/^\/+/, '/').split('/').map(encodeURIComponent).join('/') + '/' + url.search });
+      response.end(); return;
     }
-    let stat;
-    try { stat = fs.statSync(file); } catch { stat = null; }
-    if (stat && stat.isDirectory()) { response.writeHead(302, { location: pathname + '/' }); response.end(); return; }
-    if (!stat) {
-      response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', ...headersFor(config, pathname) });
-      response.end('Not found\n');
-      return;
-    }
+    if (!stat.isFile()) { reply(404, 'Not found\n'); return; }
     const headers = {
-      'content-type': TYPES[path.extname(file)] || 'application/octet-stream',
+      'content-type': TYPES[path.extname(realFile)] || 'application/octet-stream',
       'content-length': String(stat.size),
-      ...headersFor(config, pathname),
+      ...headersFor(config, requestedPath),
     };
     response.writeHead(200, headers);
     if (request.method === 'HEAD') { response.end(); return; }
-    fs.createReadStream(file).pipe(response);
+    const stream = fs.createReadStream(realFile);
+    stream.on('error', () => response.destroy());
+    response.on('close', () => stream.destroy());
+    stream.pipe(response);
   });
 }
 

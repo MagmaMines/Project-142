@@ -741,17 +741,19 @@ self.onmessage = async ev => {
     // share owner routing, without publishing socket names as preview ports.
     const httpEndpoint = value => typeof value === 'string' && value.startsWith('/') ? value : Number(value);
     const closeHTTPNotice = port => { if (typeof port === 'number') sendHost({ type: 'close', port }); };
-    function routeHTTP(message) {
+    function routeHTTP(message, hostRequestId = null) {
       const endpoint = httpEndpoint(message.port);
       const ownerKey = listeners.get(endpoint) || (typeof endpoint === 'number' ? 'p:1' : null);
       const target = actors.get(ownerKey);
       if (!target) return Promise.reject(error('ECONNREFUSED', 'No virtual runtime is available.'));
       if (typeof message.url !== 'string' || !message.url.startsWith('/') || message.url.startsWith('//') || message.url.length > 4096) return Promise.reject(error('EINVAL', 'Invalid virtual HTTP path.'));
       if ((message.body?.byteLength || message.body?.length || 0) > 1024 * 1024) return Promise.reject(error('EFBIG', 'Virtual request body exceeds 1 MiB.'));
+      if (httpRoutes.size >= 256) return Promise.reject(error('EAGAIN', 'Too many pending virtual HTTP requests (256).'));
       const id = 'kernel-http-' + ++sequence;
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { httpRoutes.delete(id); reject(error('ETIMEDOUT', 'Virtual HTTP request timed out.')); }, 600000);
-        httpRoutes.set(id, { target: target.actorKey, resolve, reject, timer });
+        const timeout = Number.isFinite(message.timeoutMs) && message.timeoutMs > 0 ? Math.min(600000, message.timeoutMs) : 600000;
+        const timer = setTimeout(() => { httpRoutes.delete(id); reject(error('ETIMEDOUT', 'Virtual HTTP request timed out.')); }, timeout);
+        httpRoutes.set(id, { target: target.actorKey, resolve, reject, timer, hostRequestId });
         target.worker.postMessage({ ...message, type: 'http', id });
       });
     }
@@ -1169,7 +1171,31 @@ self.onmessage = async ev => {
             assets = { wasm: new Uint8Array(message.embeddedEsbuildWasm), browser: message.embeddedEsbuildBrowser, pako: message.embeddedPako, deps: depsCopy };
             fsUpdate({ '/tmp': { d: true }, ...message.files }, message.versions, true, 'p:1'); initializeProcess(processes.get(1)); return;
           }
-          if (message.type === 'setfiles') { fsUpdate(message.files, message.versions, true, 'host'); return; }
+          if (message.type === 'setfiles') {
+            try { fsUpdate(message.files, message.versions, true, 'host'); if (message.id) sendHost({ type: 'host-reply', id: message.id, result: { epoch } }); }
+            catch (failure) { if (message.id) sendHost({ type: 'host-reply', id: message.id, error: recordError(failure) }); else throw failure; }
+            return;
+          }
+          if (message.type === 'workspace-snapshot') {
+            try {
+              if (!Array.isArray(message.paths) || !message.paths.length || message.paths.length > 100 || message.paths.some(p => !validPath(p) || !(p === '/project' || p.startsWith('/project/')))) throw error('EINVAL', 'Checkpoint paths must be absolute, normalized /project paths (1–100).');
+              const selected = Object.create(null); selected['/project'] = { d: true };
+              let total = 0;
+              for (const [path, entry] of Object.entries(files)) {
+                if (!message.paths.some(root => path === root || path.startsWith(root + '/'))) continue;
+                if (!message.includeDependencies && path.split('/').includes('node_modules')) continue;
+                if (path !== '/project' && !path.startsWith('/project/')) continue;
+                total += fileSize(entry);
+                if (total > 64 * 1024 * 1024) throw error('EFBIG', 'Checkpoint exceeds 64 MiB. Select fewer paths.');
+                selected[path] = entry;
+                let parent = path.slice(0, path.lastIndexOf('/'));
+                while (parent.startsWith('/project/')) { selected[parent] = { d: true }; parent = parent.slice(0, parent.lastIndexOf('/')); }
+              }
+              if (message.paths.some(p => !files[p])) throw error('ENOENT', 'One or more checkpoint paths do not exist.');
+              sendHost({ type: 'host-reply', id: message.id, result: { files: selected, epoch } });
+            } catch (failure) { sendHost({ type: 'host-reply', id: message.id, error: recordError(failure) }); }
+            return;
+          }
           if (message.type === 'set-network') {
             networkConfig = message.network && typeof message.network === 'object' ? message.network : null;
             for (const actor of actors.values()) actor.worker.postMessage({ type: 'set-network', network: networkConfig });
@@ -1198,8 +1224,8 @@ self.onmessage = async ev => {
                 sendHost({ type: 'profiler-report', id: message.id, report: { startedAt: profilerState.startedAt, endedAt: Date.now(), spans: collected } });
               };
               const entry = { remaining, finish: finishCollect, timer: setTimeout(finishCollect, 400) };
-              if (!remaining.size) { finishCollect(); return; }
               pendingCollect.set(collectId, entry);
+              if (!remaining.size) { finishCollect(); return; }
               for (const actor of actors.values()) actor.worker.postMessage({ type: 'profiler', action, collectId });
               return;
             }
@@ -1212,9 +1238,13 @@ self.onmessage = async ev => {
             else pending.resolve({ status: message.status, statusMessage: message.statusText || '', headers: message.headers || {}, body: message.body instanceof Uint8Array ? message.body : new Uint8Array(message.body || []) });
             return;
           }
+          if (message.type === 'http-cancel' && typeof message.id === 'string') {
+            for (const [id, route] of httpRoutes) if (route.hostRequestId === message.id) { clearTimeout(route.timer); httpRoutes.delete(id); route.reject(error('ABORT_ERR', 'Host stopped waiting for virtual HTTP request.')); }
+            return;
+          }
           if (message.type === 'http') {
-            try { const response = await routeHTTP(message); sendHost({ ...response, type: 'httpres', id: message.id }); }
-            catch (failure) { sendHost({ type: 'httpres', id: message.id, status: 502, headers: { 'content-type': 'text/plain' }, body: new TextEncoder().encode(failure.message) }); } return;
+            try { const response = await routeHTTP(message, message.id); sendHost({ ...response, type: 'httpres', id: message.id }); }
+            catch (failure) { sendHost({ type: 'httpres', id: message.id, status: 502, error: recordError(failure), headers: { 'content-type': 'text/plain' }, body: new TextEncoder().encode(failure.message) }); } return;
           }
           if (message.type === 'ws') { wsRoute(message); return; }
           if (message.type === 'kill-process') {

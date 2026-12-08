@@ -136,8 +136,8 @@ test('writeFileBytes, setFiles, removeFile and destroy maintain kernel/mirror in
   context.window = context;
   context.globalThis = context;
   const api = vm.runInNewContext(source + '\n;BeownirKernel;', context);
-  const kernel = api.create({ autostart: false, files: { '/project/old.txt': 'old', '/project/dir/child.txt': 'c' } });
-  kernel._channel = { postMessage(msg) { posted.push(msg); }, close() {} };
+  const kernel = api.create({ loading: false, autostart: false, files: { '/project/old.txt': 'old', '/project/dir/child.txt': 'c' } });
+  kernel._channel = { postMessage(msg) { posted.push(msg); if(msg.type === 'setfiles') queueMicrotask(() => kernel._receive({ type: 'host-reply', id: msg.id, result: { epoch: 1 } })); }, close() {} };
   kernel._state = 'ready';
 
   await kernel.writeFileBytes('bin.dat', new Uint8Array([0x00, 0x80, 0xff, 0xfe]));
@@ -160,7 +160,7 @@ test('writeFileBytes, setFiles, removeFile and destroy maintain kernel/mirror in
   assert.equal(setMsg.files['/project/bin.dat'], null);
   assert.equal(setMsg.files['/project/fresh.txt'].c, 'new');
 
-  const k2 = api.create({ autostart: true });
+  const k2 = api.create({ loading: false, autostart: true });
   k2.whenReady().catch(() => {});
   assert.equal(domTimers.size, 1, 'start() arms the boot timeout immediately');
   k2.destroy();
@@ -199,7 +199,7 @@ test('BeownirKernel supports VirtualCookieJar, wildcard previewOrigin resolution
   const api = vm.runInNewContext(source + '\n;BeownirKernel;', context);
 
   const kernel = api.create({
-    autostart: true,
+    loading: false, autostart: true,
     previewOrigin: 'https://*.preview.example.com',
     previewSessionId: 'demo42',
     network: { allowedFetchDomains: ['api.github.com', '*.npmjs.org'], corsProxy: 'https://proxy.example.com/?url=' },
@@ -209,10 +209,10 @@ test('BeownirKernel supports VirtualCookieJar, wildcard previewOrigin resolution
   assert.match(runtimeFrame.srcdoc, /connect-src https:\/\/registry\.npmjs\.org https:\/\/api\.github\.com https:\/\/\*\.npmjs\.org https:\/\/proxy\.example\.com/);
   assert.equal(kernel.resolvePreviewUrl(5173, '/app'), 'https://p5173-demo42.preview.example.com/app');
 
-  const tplKernel = api.create({ autostart: false, previewOrigin: 'https://p{port}-{id}.edge.dev', previewSessionId: 's1' });
+  const tplKernel = api.create({ loading: false, autostart: false, previewOrigin: 'https://p{port}-{id}.edge.dev', previewSessionId: 's1' });
   assert.equal(tplKernel.resolvePreviewUrl(3000, 'api/hi'), 'https://p3000-s1.edge.dev/api/hi');
 
-  kernel._channel = { postMessage(msg) { posted.push(msg); }, close() {} };
+  kernel._channel = { postMessage(msg) { posted.push(msg); if(msg.type === 'setfiles') queueMicrotask(() => kernel._receive({ type: 'host-reply', id: msg.id, result: { epoch: 1 } })); }, close() {} };
   kernel._state = 'ready';
   kernel._ready.resolve(kernel);
 
@@ -260,7 +260,7 @@ test('BeownirKernel supports VirtualCookieJar, wildcard previewOrigin resolution
   // Relative corsProxy relays host-fetch even when useHostProxy flag is omitted
   const fetched = [];
   kernel._state = 'ready';
-  kernel._channel = { postMessage(msg) { posted.push(msg); }, close() {} };
+  kernel._channel = { postMessage(msg) { posted.push(msg); if(msg.type === 'setfiles') queueMicrotask(() => kernel._receive({ type: 'host-reply', id: msg.id, result: { epoch: 1 } })); }, close() {} };
   kernel._network = { allowedFetchDomains: ['api.github.com'], corsProxy: '/__beownir_cors_proxy__', useHostProxy: false };
   context.fetch = async (url) => {
     fetched.push(String(url));
@@ -304,9 +304,9 @@ test('readFileBytes, kill(all), http URL normalisation and start() rejection are
   const api = vm.runInNewContext(source + '\n;BeownirKernel;', context);
 
   // readFileBytes round-trips binary; readFile returns null for binary
-  const k = api.create({ autostart: false });
+  const k = api.create({ loading: false, autostart: false });
   k._state = 'ready'; k._ready.resolve(k); k._booted.resolve(k);
-  k._channel = { postMessage(m) { posted.push(m); }, close() {} };
+  k._channel = { postMessage(m) { posted.push(m); if(m.type === 'setfiles') queueMicrotask(() => k._receive({ type: 'host-reply', id: m.id, result: { epoch: 1 } })); }, close() {} };
   await k.writeFileBytes('bin.dat', new Uint8Array([0x00, 0x80, 0xff, 0xfe]));
   assert.equal(k.readFile('bin.dat'), null, 'binary files are not returned as text');
   assert.deepEqual(k.readFileBytes('bin.dat'), new Uint8Array([0x00, 0x80, 0xff, 0xfe]));
@@ -340,12 +340,12 @@ test('readFileBytes, kill(all), http URL normalisation and start() rejection are
   }
 
   // start() rejects (does not throw synchronously) on a missing container
-  const bad = api.create({ autostart: false, container: '#missing' });
+  const bad = api.create({ loading: false, autostart: false, container: '#missing' });
   await assert.rejects(bad.start(), /container not found|failed/);
   assert.equal(bad.state, 'failed');
 
   // _fail tears down the frame, channel and ports
-  const k2 = api.create({ autostart: false });
+  const k2 = api.create({ loading: false, autostart: false });
   k2._frame = { remove() { frameRemoved = true; } };
   k2._channel = { postMessage() {}, close() {} };
   k2._state = 'booting';
@@ -365,7 +365,7 @@ test('waitForServer ignores static fallback responses until a process actually l
   const context = { document: {}, setTimeout, clearTimeout, Uint8Array, TextEncoder, TextDecoder, URL, console };
   context.window = context;
   const api = vm.runInNewContext(fs.readFileSync(outputPath, 'utf8') + '\n;BeownirKernel;', context);
-  const kernel = api.create({ autostart: false });
+  const kernel = api.create({ loading: false, autostart: false });
   let calls = 0;
   kernel.http = async () => { calls++; return { status: 200, body: 'static fallback' }; };
   const pending = kernel.waitForServer(5173, { timeoutMs: 1000, intervalMs: 5 });

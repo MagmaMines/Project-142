@@ -5,6 +5,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseConfig, createServer, headersFor, root } from '../tools/serve-static.mjs';
+import { stageSite, publishedFiles } from '../tools/stage-site.mjs';
 import { checkHeaders } from '../tools/deploy-files.mjs';
 
 /* Deployment is a product surface: the whole point of the single file is that a
@@ -14,32 +15,32 @@ import { checkHeaders } from '../tools/deploy-files.mjs';
  * keep the two configs honest and prove the page is served with the isolation
  * headers the runtime needs. */
 
-const site = path.join(root, 'o', 'site');
+const site = stageSite();
 const rootToml = fs.readFileSync(path.join(root, 'netlify.toml'), 'utf8');
-const nestedToml = fs.readFileSync(path.join(site, '..', 'netlify.toml'), 'utf8');
+const nestedToml = fs.readFileSync(path.join(root, 'o', 'netlify.toml'), 'utf8');
 const config = parseConfig(rootToml);
 const page = fs.readFileSync(path.join(site, 'index.html'), 'utf8');
 
 const ISOLATION = ['Cross-Origin-Opener-Policy', 'Cross-Origin-Embedder-Policy', 'Origin-Agent-Cluster', 'Permissions-Policy'];
 
-test('the repository root deploys o/site with no build step', () => {
-  assert.equal(config.publish, 'o/site', 'publish directory is relative to the repository root');
-  // The build command exists only to verify; it must never write to the site, or
-  // "the file is the artifact" would stop being true.
+test('deployment stages the IDE, SDK and example from verified artifacts', () => {
+  assert.equal(config.publish, 'dist/site', 'publish directory is relative to the repository root');
+  // Staging copies public assets without rebuilding or editing source artifacts.
   const command = /\[build\][\s\S]*?command\s*=\s*"([^"]+)"/.exec(rootToml)?.[1] || '';
   assert.match(command, /build-standalone\.mjs --check/, 'the deploy build checks the artifact');
-  assert.ok(!/--write|--out|>\s*o\/site/.test(command), 'the deploy build does not rewrite the site');
+  assert.match(command, /stage-site\.mjs/, 'the deploy includes the SDK and example');
   assert.match(rootToml, /NODE_VERSION = "22"/, 'the deploy pins Node 22');
   const published = path.join(root, config.publish);
   const files = fs.readdirSync(published).sort();
-  assert.deepEqual(files, ['_headers', 'coi-sw.js', 'index.html'], 'the deploy is the single file, the isolation worker and the header file');
+  assert.deepEqual(files, ['_headers', '_redirects', 'coi-sw.js', 'examples', 'index.html', 'o']);
+  for (const file of publishedFiles) assert.ok(fs.existsSync(path.join(published, file)), file + ' is deployed');
   assert.deepEqual(checkHeaders(), [], 'o/site/_headers is generated from netlify.toml and current');
   assert.ok(fs.statSync(path.join(published, 'index.html')).size > 6_000_000, 'the published HTML carries the runtime');
 });
 
 test('the root config and the base=o config cannot drift apart', () => {
   const nested = parseConfig(nestedToml);
-  assert.equal(nested.publish, 'site', 'the nested config publishes its own directory');
+  assert.equal(nested.publish, '../dist/site', 'the base=o config publishes the same staged deployment');
   const rootHeaders = headersFor(config, '/');
   const nestedHeaders = headersFor(nested, '/');
   for (const name of ISOLATION) {
@@ -113,6 +114,14 @@ test('Serve-static reproduces the deploy: files, headers and safety', async t =>
   assert.match(worker.headers.get('content-type'), /javascript/);
   assert.equal(worker.headers.get('service-worker-allowed'), '/');
 
+  const example = await fetch(base + '/examples/');
+  assert.equal(example.status, 200);
+  assert.match(await example.text(), /src="\.\.\/o\/embed\/beownir-kernel\.js"/);
+  const sdk = await fetch(base + '/o/embed/beownir-kernel.js');
+  assert.equal(sdk.status, 200);
+  assert.match(sdk.headers.get('content-type'), /javascript/);
+  await sdk.arrayBuffer();
+
   const head = await fetch(base + '/index.html', { method: 'HEAD' });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
@@ -125,5 +134,18 @@ test('Serve-static reproduces the deploy: files, headers and safety', async t =>
   for (const attack of ['/../package.json', '/%2e%2e/package.json', '/..%2fpackage.json', '/o/site/../../package.json']) {
     const escaped = await fetch(base + attack);
     assert.equal(escaped.status, 404, attack + ' must not escape the publish directory');
+  }
+});
+
+test('actual Git repository root config selects the nested application base', () => {
+  const actual = fs.readFileSync(path.join(root, '..', 'netlify.toml'), 'utf8');
+  assert.match(actual, /base = "Beownir-final"/);
+  assert.equal(actual.replace('  base = "Beownir-final"\n', ''), rootToml);
+  const example = fs.readFileSync(path.join(root, 'examples/index.html'), 'utf8');
+  for (const address of ['https://host.test/examples/', 'https://host.test/beownir-final/examples/', 'https://host.test/Beownir-final/examples/index.html']) {
+    const script = /<script src="([^"]+)"/.exec(example)[1];
+    const resolved = new URL(script, address);
+    assert.ok(resolved.pathname.endsWith('/o/embed/beownir-kernel.js'));
+    assert.equal(resolved.pathname.split('/').slice(0,-3).join('/'), new URL('../', address).pathname.replace(/\/$/, ''));
   }
 });

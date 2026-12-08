@@ -48,7 +48,7 @@ export function withBeownir(nextConfig = {}, options = {}) {
   return {
     ...nextConfig,
     async headers() {
-      const prior = existingHeaders ? await existingHeaders() : [];
+      const prior = existingHeaders ? await existingHeaders.call(nextConfig) : [];
       const list = Array.isArray(prior) ? prior : [];
       return [...list, ...rules];
     },

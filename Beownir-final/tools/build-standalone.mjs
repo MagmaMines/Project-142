@@ -52,8 +52,10 @@ export const REQUIRED_FILES = [
   ['o/runtime/stream-kit.js', 'the streaming install kit (sha512, tar, gzip)'],
   ['o/runtime/frame-kernel.js', 'the virtual OS kernel'],
   ['o/runtime/preview-bridge.js', 'the preview bridge'],
+  ['o/runtime/boot-screen.js', 'the shared runtime loading screen'],
   ['o/embed/kernel.mjs', 'the headless embed runtime source'],
   ['o/embed/beownir-kernel.js', 'the headless embed single-file bundle'],
+  ['o/embed/workspace-store.js', 'the opt-in workspace checkpoint store'],
 ];
 
 /** Anchors the artifact must contain (script ids the app looks up by id). */
@@ -62,6 +64,7 @@ export const REQUIRED_ANCHORS = [
   'runtimeFrameSource',
   'previewBridgeSource',
   'coiServiceWorkerSource',
+  'bootScreenSource',
   'pakoSource',
   'esbuildWasm',
   'esbuildBrowser',

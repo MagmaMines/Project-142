@@ -49,7 +49,7 @@ export function getCrossOriginIsolationHeaders(options = {}) {
 export function shouldExcludePath(pathname, exclude) {
   if (!exclude) return false;
   if (typeof exclude === 'function') return Boolean(exclude(pathname));
-  if (exclude instanceof RegExp) return exclude.test(pathname);
+  if (exclude instanceof RegExp) { const index = exclude.lastIndex; try { exclude.lastIndex = 0; return exclude.test(pathname); } finally { exclude.lastIndex = index; } }
   if (Array.isArray(exclude)) return exclude.some(item => shouldExcludePath(pathname, item));
   if (typeof exclude === 'string') return pathname.startsWith(exclude);
   return false;
@@ -76,9 +76,10 @@ export function createAssetHandler(options = {}) {
 
   function readCached(filePath) {
     let entry = cache.get(filePath);
-    if (!entry) {
+    const stat = fs.statSync(filePath);
+    if (!entry || entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs || entry.ctimeMs !== stat.ctimeMs) {
       const body = fs.readFileSync(filePath);
-      entry = { body };
+      entry = { body, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
       cache.set(filePath, entry);
     }
     return entry.body;

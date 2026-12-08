@@ -9,10 +9,15 @@
   },
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
+    "typecheck": "tsc --noEmit --strict --target ES2020 --module NodeNext --moduleResolution NodeNext --lib ES2020,DOM test/types/sdk-usage.ts",
+    "doctor": "node tools/doctor.mjs",
+    "build:runtime": "node tools/build-runtime.mjs",
+    "e2e:acceptance": "npm run e2e:loading && npm run e2e:recovery && npm run e2e:ide-input && npm run e2e:react-api && npm run e2e:react-api:ide && npm run e2e:example && npm run e2e:http-socket && npm run e2e:nuxt-dev",
     "check": "node tools/check.mjs",
     "sync": "node tools/sync-embedded.mjs",
     "verify": "node tools/sync-embedded.mjs --check && node tools/gen-rollup-compat.mjs --check && node tools/gen-compat-shims.mjs --check && node tools/gen-node-path.mjs --check && node tools/gen-node-querystring.mjs --check && node tools/gen-wasi.mjs --check && node tools/gen-brotli.mjs --check && node tools/deploy-files.mjs && node tools/check.mjs && node tools/build-standalone.mjs --check && node tools/compat-report.mjs --fail-under 0.985 && node --test \"test/*.test.mjs\"",
-    "serve:static": "node tools/serve-static.mjs",
+    "deploy:stage": "node tools/deploy-files.mjs && node tools/build-standalone.mjs --check && node tools/build-embed.mjs --check && node tools/stage-site.mjs",
+    "serve:static": "npm run deploy:stage && node tools/serve-static.mjs",
     "compat": "node tools/compat-report.mjs",
     "compat:write": "node tools/compat-report.mjs --write",
     "differential": "node tools/node-differential.mjs",
@@ -28,6 +33,8 @@
     "embed:check": "node tools/build-embed.mjs --check",
     "embed:e2e": "node test/embed/embed-e2e.cjs",
     "e2e:react-api": "node test/browser/react-express-e2e.cjs",
+    "e2e:recovery": "node test/browser/workspace-recovery-e2e.cjs",
+    "e2e:loading": "node test/browser/loading-e2e.cjs",
     "e2e:ide-input": "node test/browser/ide-launch-input-e2e.cjs",
     "e2e:react-api:ide": "node test/browser/react-express-e2e.cjs --ide",
     "e2e:http-socket": "node test/browser/http-socket-e2e.cjs",
@@ -69,7 +76,7 @@
   },
   "devDependencies": {
     "@sparticuz/chromium": "^158.0.0",
-    "chromium": "^3.0.3",
-    "playwright-core": "^1.65.1"
+    "playwright-core": "^1.65.1",
+    "typescript": "5.7.3"
   }
 }

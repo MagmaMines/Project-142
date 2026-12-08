@@ -1,5 +1,11 @@
 // Snippets evaluated in real Node and in the runtime; the result must match.
 export const checks = [
+  ['timer-promises-values', `(async()=>{const t=require('timers/promises');return [await t.setTimeout(1,'timeout'),await t.setImmediate('immediate'),await t.scheduler.wait(1)??null];})()`],
+  ['timer-promises-abort', `(async()=>{const t=require('timers/promises'),c=new AbortController();c.abort('reason');const out=[];for(const call of [()=>t.setTimeout(100,null,{signal:c.signal}),()=>t.setImmediate(null,{signal:c.signal}),()=>t.scheduler.wait(100,{signal:c.signal}),()=>t.setInterval(100,null,{signal:c.signal}).next()]){try{await call();out.push('bad');}catch(e){out.push([e.name,e.code,e.cause]);}}return out;})()`],
+  ['buffer-fill-overloads', `[['ab','utf8'],['é',1,'utf8'],['a',undefined,0,'bad'],[1,undefined,2],[''],[null],[true],[new Uint16Array([258])]].map(args=>[...Buffer.alloc(4).fill(...args)])`],
+  ['buffer-fill-errors', `[['a',-1],['a',0.5],['a',null],['a',0,5],['a',0,4,'bad'],[Buffer.alloc(0)]].map(args=>{try{Buffer.alloc(4).fill(...args);return null;}catch(e){return [e.name,e.code];}})`],
+  ['events-once-args', `(async()=>{const {EventEmitter,once}=require('events');const e=new EventEmitter();const p=once(e,'data');e.emit('data',1,'two');return [await p,e.listenerCount('error'),e.listenerCount('data')];})()`],
+  ['events-once-rejection', `(async()=>{const {EventEmitter,once}=require('events');const e=new EventEmitter();const p=once(e,'data');e.emit('error',new Error('boom'));try{await p;}catch(error){return [error.message,e.listenerCount('data'),e.listenerCount('error')];}})()`],
   ['argv-shape', `[typeof process.argv[0] === 'string', Array.isArray(process.argv)]`],
   ['exitCode-default', `process.exitCode`],
   ['title', `typeof process.title`],

@@ -110,3 +110,18 @@ for data durability, browser, compilation, security and release gates that remai
 ### IDE Run and form handling regression
 
 The Express template launcher now runs the project’s `npm run dev` rather than hard-coding `node server.cjs`. Opaque preview renders and resets consistently grant `allow-forms`; CSP still blocks direct form navigation. The private bridge handles only unclaimed submit/link events after application handlers, preserving `preventDefault()` and in-flight form fetches. No new service-worker routing is required.
+
+## Checkpoint/recovery and shell/API regressions
+
+`npm run e2e:recovery` verifies actual Chromium IndexedDB, canonical worker
+filesystem capture, binary/Unicode restore after host reload, independent-tab
+revision conflicts, transaction abort rollback, explicit integrity failure and
+previous-generation recovery, deletion tombstones, filesystem quota ACKs,
+bounded output, and timeout/abort kernel shutdown. `e2e:example` now additionally
+checks real SQLite rows after explicit checkpoint and full host reload/reinstall.
+These are not physical-power-loss or multibrowser durability tests.
+
+Unit tests also cover nearest-package npm lifecycle cwd/env/restoration and
+`events.once` argument/error/abort cleanup. See `DEVELOPER_GUIDE.md` for build,
+doctor, commands and cancellation semantics; `WORKSPACE_RECOVERY.md` for API
+contracts, recovery and storage limits.

@@ -317,3 +317,12 @@ test('frame kernel terminates spawned workers when the shell exits', async () =>
   assert.ok(kernel.spawned.length >= 2, 'the kernel should have spawned workers');
   for (const worker of kernel.spawned) assert.ok(worker.terminated, `worker ${worker.name} must be terminated`);
 });
+
+test('profiler snapshot responds immediately when no worker actors exist', async () => {
+  const kernel = createKernel();
+  await bootKernel(kernel);
+  kernel.host.deliver({ type: 'profiler', action: 'snapshot', id: 'empty-profile' });
+  await kernel.waitFor(() => kernel.hostMessages.some(m => m.type === 'profiler-report' && m.id === 'empty-profile'), 'empty profiler report');
+  const report = kernel.hostMessages.find(m => m.type === 'profiler-report' && m.id === 'empty-profile');
+  assert.equal(report.report.spans.length, 0);
+});

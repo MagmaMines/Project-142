@@ -54,10 +54,12 @@ export function build(html) {
     .replace(/&/g, '\\u0026')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
+  if (!template.includes('/* __BEOWNIR_WORKSPACE_STORE__ */')) throw new Error('the template has no workspace-store placeholder');
+  if (!template.includes('/* __BEOWNIR_BOOT_SCREEN__ */')) throw new Error('the template has no shared boot-screen placeholder');
   if (!template.includes('__BEOWNIR_EMBED_BUILD__')) throw new Error('the template has no __BEOWNIR_EMBED_BUILD__ placeholder');
   /* A function replacer, not a string: the payload contains `$&`, `$'` and
    * ``$` `` sequences, which String#replace would otherwise expand. */
-  return template.replace('__BEOWNIR_EMBED_BUILD__', () => literal);
+  return template.replace('/* __BEOWNIR_WORKSPACE_STORE__ */', () => fs.readFileSync(path.join(root, 'o/embed/workspace-store.js'), 'utf8')).replace('/* __BEOWNIR_BOOT_SCREEN__ */', () => fs.readFileSync(path.join(root, 'o/runtime/boot-screen.js'), 'utf8')).replace('__BEOWNIR_EMBED_BUILD__', () => literal);
 }
 
 export function sha256(text) { return crypto.createHash('sha256').update(text).digest('hex'); }

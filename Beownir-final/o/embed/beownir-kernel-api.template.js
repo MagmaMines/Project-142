@@ -18,6 +18,8 @@
  *
  * Public surface: window.BeownirKernel (see EMBEDDING.md).
  */
+/* __BEOWNIR_BOOT_SCREEN__ */
+/* __BEOWNIR_WORKSPACE_STORE__ */
 (function attachBeownirKernel(global) {
   'use strict';
   if (global.BeownirKernel) return;
@@ -34,6 +36,30 @@
    * readFile/readFileBytes pair must strip it before returning content. */
   const BINARY_PREFIX = '__BEOWNIR_WASM64__:';
   const SANDBOX_POLICY = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src https://registry.npmjs.org; img-src data: blob:; style-src 'unsafe-inline'; base-uri 'none'; object-src 'none'; form-action 'none'";
+
+  const codedError = (code, message) => Object.assign(new Error(message), { code });
+  function checkedPort(value) {
+    const port = Number(value);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw codedError('ERR_INVALID_PORT', 'Virtual port must be an integer between 1 and 65535.');
+    return port;
+  }
+  function checkedPreviewPath(value) {
+    const path = String(value || '/');
+    if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('//') || /[\\\x00-\x1f]/.test(path)) throw codedError('ERR_PREVIEW_PATH', 'Preview paths must stay on the selected virtual origin.');
+    return path.startsWith('/') ? path : '/' + path;
+  }
+  function controlledWait(promise, timeoutMs, signal) {
+    return new Promise((resolve, reject) => {
+      let timer = null, settled = false;
+      const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); };
+      const finish = (fn, value) => { if (settled) return; settled = true; cleanup(); fn(value); };
+      const abort = () => finish(reject, Object.assign(new Error('HTTP request aborted', { cause: signal?.reason }), { name: 'AbortError', code: 'ABORT_ERR' }));
+      Promise.resolve(promise).then(value => finish(resolve, value), error => finish(reject, error));
+      if (signal?.aborted) { abort(); return; }
+      signal?.addEventListener('abort', abort, { once: true });
+      if (timeoutMs > 0) timer = setTimeout(() => finish(reject, codedError('ETIMEDOUT', 'Virtual HTTP request deadline exceeded.')), timeoutMs);
+    });
+  }
 
   function normaliseNetworkConfig(network) {
     if (!network || typeof network !== 'object') return null;
@@ -282,6 +308,7 @@
       this._ports = new Set();
       this._commands = new Map();
       this._pendingHttp = new Map();
+      this._hostRequests = new Map();
       this._cookieJar = new VirtualCookieJar();
       this._network = normaliseNetworkConfig(options.network);
       this._previewOrigin = typeof options.previewOrigin === 'string' && options.previewOrigin.trim() ? options.previewOrigin.trim() : null;
@@ -341,6 +368,8 @@
         this._bootPerfStart = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
         this._setState('booting');
         const container = this._resolveContainer();
+        this._loading?.destroy();
+        if (this._options.loading !== false) this._loading = global.BeownirBootScreen.mount(document.body || document.documentElement);
         const frame = document.createElement('iframe');
         frame.id = CONTAINER_ID;
         frame.title = 'Beownir kernel';
@@ -359,6 +388,7 @@
         }, 600000);
         frame.addEventListener('load', () => {
           if (this._destroyed || this._frame !== frame || !frame.contentWindow) return;
+          this._loading?.update(25, 'Container frame connected…');
           const pair = new MessageChannel();
           this._channel = pair.port1;
           this._channel.onmessage = event => this._receive(event.data);
@@ -389,6 +419,7 @@
     }
 
     _teardown(state, reason) {
+      this._loading?.destroy();
       clearTimeout(this._bootTimer);
       this._bootTimer = null;
       this._setState(state);
@@ -396,8 +427,9 @@
       try { this._channel?.close(); } catch {}
       try { this._frame?.remove(); } catch {}
       const err = new Error(reason);
+      this._rejectHostRequests(err);
       for (const pending of this._commands.values()) {
-        clearTimeout(pending.timer);
+        clearTimeout(pending.timer); pending.cleanup?.();
         pending.reject(err);
       }
       this._commands.clear();
@@ -433,7 +465,7 @@
     get state() { return this._state; }
     get ready() { return this._state === 'ready'; }
     get ports() { return [...this._ports].sort((a, b) => a - b); }
-    get files() { return { ...this._files }; }
+    get files() { return Object.fromEntries(Object.entries(this._files).map(([path, entry]) => [path, { ...entry }])); }
 
     /** Resolves when the runtime can accept commands. */
     whenReady() { return this._ready.promise; }
@@ -468,10 +500,12 @@
       if (this._destroyed) return;
       clearTimeout(this._bootTimer);
       this._bootTimer = null;
+      this._loading?.fail(error);
       this._setState('failed');
       const wrapped = error instanceof Error ? error : new Error(String(error));
+      this._rejectHostRequests(wrapped);
       for (const pending of this._commands.values()) {
-        clearTimeout(pending.timer);
+        clearTimeout(pending.timer); pending.cleanup?.();
         pending.reject(wrapped);
       }
       this._commands.clear();
@@ -587,21 +621,34 @@
      * Runs a shell command (`node app.js`, `npm install vite`, `npm run build`,
      * `npx serve`, …). Resolves with the exit code and the captured output.
      */
-    async run(command, { timeoutMs = 0, onData } = {}) {
+    async run(command, { timeoutMs = 0, onData, signal, maxOutputChars = 1024 * 1024 } = {}) {
       if (typeof command !== 'string' || !command.trim()) throw new TypeError('run() needs a command string.');
-      await this._ready.promise;
+      if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647 || !Number.isInteger(maxOutputChars) || maxOutputChars < 0 || maxOutputChars > 16 * 1024 * 1024) throw new TypeError('Invalid timeoutMs or maxOutputChars (0–16 Mi characters).');
+      const aborted = () => Object.assign(new Error('Command aborted; the kernel is stopped to prevent orphan execution.', { cause: signal?.reason }), { name: 'AbortError', code: 'ABORT_ERR' });
+      if (signal?.aborted) throw aborted();
+      // A signal can cancel a caller waiting for boot without stopping a kernel
+      // that may be owned by another caller. Once submitted, cancellation stops
+      // the entire kernel: PID 1 cannot safely interrupt arbitrary JS in place.
+      if (signal) {
+        await new Promise((resolve, reject) => {
+          const onAbort = () => { signal.removeEventListener('abort', onAbort); reject(aborted()); };
+          signal.addEventListener('abort', onAbort, { once: true });
+          this._ready.promise.then(value => { signal.removeEventListener('abort', onAbort); resolve(value); }, error => { signal.removeEventListener('abort', onAbort); reject(error); });
+        });
+      } else await this._ready.promise;
+      if (signal?.aborted) throw aborted();
       if (!this._channel || this._destroyed || this._state === 'stopped') throw new Error('Kernel was stopped before command started.');
       const id = 'cmd-' + (++this._commandSeq);
       const pending = this._deferred();
-      const timer = timeoutMs > 0 ? setTimeout(() => {
-        if (!this._commands.has(id)) return;
-        this._commands.delete(id);
-        pending.reject(new Error('Command timed out after ' + timeoutMs + ' ms: ' + command));
-      }, timeoutMs) : null;
+      const cancel = error => { if (!this._commands.has(id)) return; pending.reject(error); this.stop(); };
+      const timer = timeoutMs > 0 ? setTimeout(() => cancel(Object.assign(new Error('Command timed out after ' + timeoutMs + ' ms; kernel stopped.'), { code: 'ETIMEDOUT' })), timeoutMs) : null;
+      const onAbort = () => cancel(aborted());
+      const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
       const perfStart = this._profiler.enabled && typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
-      this._commands.set(id, { ...pending, stdout: '', stderr: '', timer, onData, command, perfStart });
-      /* The shell worker takes `line` and queues commands internally. */
-      this._channel.postMessage({ type: 'cmd', id, line: command });
+      this._commands.set(id, { ...pending, stdout: '', stderr: '', timer, cleanup, onData, command, perfStart, maxOutputChars, outputTruncated: false });
+      signal?.addEventListener('abort', onAbort, { once: true });
+      try { this._channel.postMessage({ type: 'cmd', id, line: command }); }
+      catch (error) { this._commands.delete(id); cleanup(); pending.reject(error); }
       return pending.promise;
     }
 
@@ -628,42 +675,70 @@
      * `http('http://localhost:5173/src/main.js')` → { status, headers, body, bytes }
      */
     async http(input, init = {}) {
-      await this._ready.promise;
-      if (!this._channel || this._destroyed || this._state === 'stopped') throw new Error('Kernel was stopped.');
-      const pStart = this._profiler.enabled && typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
-      /* Users routinely omit the scheme ("localhost:5173/api"). Without this,
-       * the URL parser treats "localhost:" as a protocol and mangles the port
-       * and path. Normalise to an absolute http(s) URL first. */
+      const timeoutMs = init.timeoutMs ?? 30000, signal = init.signal;
+      if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647) throw new TypeError('HTTP timeoutMs must be between 0 and 2147483647.');
+      if (signal && (typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) throw new TypeError('HTTP signal must be an AbortSignal.');
+      const deadline = timeoutMs ? Date.now() + timeoutMs : null;
+      const remaining = () => deadline === null ? 0 : Math.max(1, deadline - Date.now());
       const rawInput = String(input).trim();
       const absolute = /^https?:\/\//i.test(rawInput) ? rawInput
-        : rawInput.startsWith('/') ? 'http://localhost' + rawInput
+        : rawInput.startsWith('/') && !rawInput.startsWith('//') ? 'http://localhost' + rawInput
         : 'http://' + rawInput;
       const url = new URL(absolute);
-      const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
-      const reqPath = url.pathname + url.search;
+      if (!['http:', 'https:'].includes(url.protocol) || !['localhost', '127.0.0.1', '0.0.0.0', '[::1]'].includes(url.hostname) || url.username || url.password) throw codedError('ERR_HTTP_ORIGIN', 'SDK HTTP requests are limited to credential-free virtual loopback URLs.');
+      const port = checkedPort(url.port || (url.protocol === 'https:' ? 443 : 80));
+      const reqPath = checkedPreviewPath(url.pathname + url.search);
       const method = String(init.method || 'GET').toUpperCase();
+      if (!/^[!#$%&'*+.^_`|~0-9A-Z-]+$/.test(method)) throw new TypeError('Invalid HTTP method.');
+      if (init.body != null && ['GET', 'HEAD'].includes(method)) throw new TypeError('GET/HEAD requests cannot have a body.');
+      await controlledWait(this._ready.promise, remaining(), signal);
+      const channel = this._channel;
+      if (!channel || this._destroyed || this._state === 'stopped') throw codedError('ERR_KERNEL_STOPPED', 'Kernel was stopped.');
+      const pStart = this._profiler.enabled && typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
       const headers = init.headers ? Object.fromEntries(new Headers(init.headers)) : {};
       if (init.credentials !== 'omit') {
         const jarCookies = this._cookieJar.getCookieHeader(port, reqPath, { includeHttpOnly: true });
         if (jarCookies) headers.cookie = headers.cookie ? headers.cookie + '; ' + jarCookies : jarCookies;
       }
-      const body = init.body ? await new Response(init.body).arrayBuffer() : null;
-      const id = 'http-' + (++this._commandSeq);
-      const pending = this._deferred();
+      let body = null;
+      if (init.body != null) {
+        const normalized = new Response(init.body);
+        const contentType = normalized.headers.get('content-type');
+        if (contentType && !headers['content-type']) headers['content-type'] = contentType;
+        const reader = normalized.body?.getReader(), chunks = [];
+        let length = 0;
+        try {
+          if (reader) for (;;) {
+            const { done, value } = await controlledWait(reader.read(), remaining(), signal);
+            if (done) break;
+            length += value.byteLength;
+            if (length > 1024 * 1024) throw codedError('EFBIG', 'Virtual request body exceeds 1 MiB.');
+            chunks.push(value);
+          }
+          body = new Uint8Array(length);
+          let offset = 0; for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+        } catch (error) {
+          try { Promise.resolve(reader?.cancel(error)).catch(() => {}); } catch {}
+          throw error;
+        } finally { try { reader?.releaseLock(); } catch {} }
+      }
+      if (channel !== this._channel || this._destroyed || this._state !== 'ready') throw codedError('ERR_KERNEL_STOPPED', 'Kernel changed before HTTP request was submitted.');
+      const id = 'http-' + (++this._commandSeq), pending = this._deferred();
       this._pendingHttp.set(id, pending);
-      this._channel.postMessage({ type: 'http', id, port, url: reqPath, method, headers, body: body ? new Uint8Array(body) : null });
-      const response = await pending.promise;
+      let response;
+      try {
+        channel.postMessage({ type: 'http', id, port, url: reqPath, method, headers, body, timeoutMs: remaining() });
+        response = await controlledWait(pending.promise, remaining(), signal);
+      } catch (error) {
+        try { channel.postMessage({ type: 'http-cancel', id }); } catch {}
+        throw error;
+      } finally { this._pendingHttp.delete(id); }
       const respHeaders = response.headers || {};
       for (const [k, v] of Object.entries(respHeaders)) {
         if (k.toLowerCase() === 'set-cookie') this._cookieJar.set(port, v, reqPath);
       }
       if (this._profiler.enabled) this._recordHostSpan('kernel.http', 'http', pStart, { port, method, path: reqPath, status: response.status });
-      return {
-        status: response.status,
-        headers: respHeaders,
-        bytes: response.body || new Uint8Array(),
-        body: new TextDecoder().decode(response.body || new Uint8Array()),
-      };
+      return { status: response.status, headers: respHeaders, bytes: response.body || new Uint8Array(), body: new TextDecoder().decode(response.body || new Uint8Array()) };
     }
 
     /** Returns preview cookies for a port (`includeHttpOnly` defaults to false for document.cookie parity). */
@@ -687,15 +762,19 @@
      * (`https://*.preview.example.com`, `https://p{port}-{id}.preview.example.com`).
      */
     resolvePreviewUrl(port, path = '/') {
-      const p = Number(port) || 3000;
-      const cleanPath = String(path || '/').startsWith('/') ? String(path || '/') : '/' + String(path || '/');
+      const p = checkedPort(port);
+      const cleanPath = checkedPreviewPath(path);
       if (!this._previewOrigin) return '/__beownir_preview__/' + p + cleanPath;
       const label = 'p' + p + '-' + this._previewSessionId;
       const resolved = this._previewOrigin
         .replace(/\{port\}/g, String(p))
         .replace(/\{id\}/g, this._previewSessionId)
         .replace(/\*/g, label);
-      return new URL(cleanPath, resolved).href;
+      const base = new URL(resolved);
+      if (!['https:', 'http:'].includes(base.protocol) || base.username || base.password) throw codedError('ERR_PREVIEW_ORIGIN', 'Preview origin must be a credential-free HTTP(S) URL.');
+      const result = new URL(cleanPath, base);
+      if (result.origin !== base.origin) throw codedError('ERR_PREVIEW_ORIGIN', 'Preview path escaped its configured origin.');
+      return result.href;
     }
 
     /** Updates runtime network policy (`allowedFetchDomains`, `corsProxy`, `useHostProxy`). */
@@ -720,7 +799,9 @@
      * Polls a virtual URL until it answers (a dev server is up) or the deadline
      * passes. Resolves with the final response.
      */
-    async waitForServer(port, { path = '/', timeoutMs = 600000, intervalMs = 250 } = {}) {
+    async waitForServer(port, { path = '/', timeoutMs = 600000, intervalMs = 250, signal } = {}) {
+      port = checkedPort(port); path = checkedPreviewPath(path);
+      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647 || !Number.isFinite(intervalMs) || intervalMs <= 0 || intervalMs > 2147483647) throw new TypeError('waitForServer timeoutMs and intervalMs must be positive finite delays.');
       const deadline = Date.now() + timeoutMs;
       let lastError = null;
       while (Date.now() < deadline) {
@@ -732,13 +813,13 @@
         // that Vite/Express has finished starting: wait for a real listen event.
         if (this._ports.has(Number(port))) {
           try {
-            const response = await this.http('http://localhost:' + port + path);
+            const response = await this.http('http://localhost:' + port + path, { timeoutMs: Math.max(1, deadline - Date.now()), signal });
             if (response.status < 500) return response;
-          } catch (error) { lastError = error; }
+          } catch (error) { if (error.code === 'ABORT_ERR') throw error; lastError = error; }
         }
-        await new Promise(resolve => setTimeout(resolve, intervalMs));
+        await controlledWait(new Promise(resolve => setTimeout(resolve, Math.min(intervalMs, Math.max(1, deadline - Date.now())))), 0, signal);
       }
-      throw new Error('Nothing answered on virtual port ' + port + ' within ' + timeoutMs + ' ms' + (lastError ? ': ' + lastError.message : ''));
+      throw codedError('ETIMEDOUT', 'Nothing answered on virtual port ' + port + ' within ' + timeoutMs + ' ms' + (lastError ? ': ' + lastError.message : ''));
     }
 
     /* ---------------------------------------------------- preview & inspector */
@@ -819,12 +900,15 @@
     async mountPreview(iframe, { port = 3000, path = '/', inspector } = {}) {
       await this._ready.promise;
       if (!iframe || typeof iframe.setAttribute !== 'function') throw new TypeError('mountPreview requires a target iframe element.');
-      const targetPort = Number(port) || 3000;
-      let currentPath = String(path || '/').startsWith('/') ? String(path || '/') : '/' + String(path || '/');
+      const targetPort = checkedPort(port);
+      let currentPath = checkedPreviewPath(path);
       const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
       const activeInspector = inspector === false ? null : (inspector || new PreviewInspector());
       let bridgePort = null;
       let disposed = false;
+      let previewLoading = null;
+      let cancelLoad = null;
+      let loadSequence = 0;
       const activeSockets = new Map();
       const closeSockets = () => {
         for (const [id, socketPort] of activeSockets) {
@@ -907,17 +991,29 @@
 
       const load = async (nextPath = currentPath) => {
         if (disposed) throw new Error('Mounted preview was destroyed.');
-        currentPath = String(nextPath || '/').startsWith('/') ? String(nextPath || '/') : '/' + String(nextPath || '/');
-        const srcdoc = await this._buildPreviewSrcdoc(targetPort, currentPath, token);
-        // Permit JS submit events; CSP form-action 'none' still blocks native
-        // form navigation/exfiltration. No same-origin privilege is granted.
-        iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
-        const loaded = new Promise(resolve => {
-          const onLoad = () => { attachFrame(); resolve(); };
-          iframe.addEventListener('load', onLoad, { once: true });
-        });
-        iframe.srcdoc = srcdoc;
-        await loaded;
+        const sequence = ++loadSequence;
+        cancelLoad?.();
+        currentPath = checkedPreviewPath(nextPath);
+        previewLoading?.destroy();
+        previewLoading = this._options.loading === false ? null : global.BeownirBootScreen.mount(iframe, { frame: true, phase: 'preview', message: 'Connecting virtual app…' });
+        try {
+          const srcdoc = await this._buildPreviewSrcdoc(targetPort, currentPath, token);
+          if (disposed || sequence !== loadSequence) throw new Error('Preview load was cancelled.');
+          previewLoading?.update(75, 'Loading app document…');
+          // Permit JS submit events; CSP form-action 'none' still blocks native
+          // form navigation/exfiltration. No same-origin privilege is granted.
+          iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
+          const loaded = new Promise((resolve, reject) => {
+            const cleanup = () => { clearTimeout(timer); iframe.removeEventListener('load', onLoad); cancelLoad = null; };
+            const onLoad = () => { cleanup(); try { attachFrame(); resolve(); } catch (error) { reject(error); } };
+            const timer = setTimeout(() => { cleanup(); reject(new Error('Preview document did not load within 60 seconds. Check iframe/CSP permissions.')); }, 60000);
+            cancelLoad = () => { cleanup(); reject(new Error('Preview load was cancelled.')); };
+            iframe.addEventListener('load', onLoad, { once: true });
+          });
+          iframe.srcdoc = srcdoc;
+          await loaded;
+          previewLoading?.complete();
+        } catch (error) { if (!disposed && sequence === loadSequence) previewLoading?.fail(error); throw error; }
       };
 
       if (activeInspector) activeInspector.attach(targetPort, iframe, { token });
@@ -931,6 +1027,9 @@
         destroy: () => {
           if (disposed) return;
           disposed = true;
+          ++loadSequence;
+          cancelLoad?.();
+          previewLoading?.destroy();
           closeSockets();
           this.off('wsevent', onWsEvent);
           if (activeInspector) activeInspector.detach(targetPort);
@@ -1006,16 +1105,67 @@
       return { wasm: wasm.slice(), browser: decode64Text(BUILD.esbuildBrowser) };
     }
 
-    _post(message) {
-      if (!this._channel) return Promise.reject(new Error('The kernel is not running. Call start() first.'));
-      this._channel.postMessage(message);
-      return Promise.resolve();
+    _rejectHostRequests(error) {
+      for (const pending of this._hostRequests.values()) { clearTimeout(pending.timer); pending.reject(error); }
+      this._hostRequests.clear();
+    }
+
+    _requestHost(message) {
+      if (!this._channel || this._destroyed) return Promise.reject(Object.assign(new Error('The kernel is not running. Call start() first.'), { code: 'ERR_KERNEL_STOPPED' }));
+      const id = 'host-' + (++this._commandSeq), pending = this._deferred();
+      const timer = setTimeout(() => { this._hostRequests.delete(id); pending.reject(Object.assign(new Error('Kernel request timed out: ' + message.type), { code: 'ERR_KERNEL_TIMEOUT' })); }, 30000);
+      this._hostRequests.set(id, { ...pending, timer });
+      try { this._channel.postMessage({ ...message, id }); }
+      catch (error) { clearTimeout(timer); this._hostRequests.delete(id); pending.reject(error); }
+      return pending.promise;
+    }
+
+    _post(message) { return this._requestHost(message); }
+
+    /** Snapshot canonical VFS, not the delayed host mirror. Caller must quiesce
+     * application writers for a logically consistent database/fileset. */
+    async createWorkspaceBackup({ paths = ['/project'], includeDependencies = false } = {}) {
+      await this._ready.promise;
+      if (this._commands.size) throw Object.assign(new Error('Wait for pending terminal commands before taking a workspace checkpoint.'), { code: 'ERR_WORKSPACE_BUSY' });
+      const snapshot = await this._requestHost({ type: 'workspace-snapshot', paths, includeDependencies });
+      return global.BeownirWorkspaceStore.createBackup(snapshot.files);
+    }
+
+    async restoreWorkspace(backup) {
+      if (this._destroyed || this._frame || !['idle', 'stopped'].includes(this._state)) throw Object.assign(new Error('Restore requires an idle or stopped kernel. Stop writers first.'), { code: 'ERR_WORKSPACE_BUSY' });
+      const verified = await global.BeownirWorkspaceStore.validateBackup(backup);
+      if (this._destroyed || this._frame) throw Object.assign(new Error('Kernel started during restore.'), { code: 'ERR_WORKSPACE_BUSY' });
+      this._files = toFileMap(verified.files);
+      return { files: Object.keys(this._files).length, checksum: verified.checksum };
+    }
+
+    diagnostics() {
+      return {
+        version: BUILD.version, state: this._state, ports: this.ports,
+        pendingCommands: this._commands.size, pendingRequests: this._hostRequests.size,
+        capabilities: api.capabilities(),
+        support: { node: 'partial-js-wasm', nativeAddons: false, hostExecutables: false, externalRawSockets: false, virtualLoopback: true, cpuHeapIsolation: false, persistence: 'opt-in-indexeddb-checkpoints', preview: 'opaque-srcdoc' },
+        warnings: [
+          ...(!global.crossOriginIsolated ? ['Cross-origin isolation is unavailable; shared-memory features use limited fallbacks.'] : []),
+          'Checkpoint writers must be quiesced; a filesystem snapshot is not a database transaction.',
+          'Browser storage can be cleared or evicted; keep downloaded backups.',
+        ],
+      };
     }
 
     _receive(message) {
       if (!message || typeof message !== 'object') return;
       switch (message.type) {
+        case 'host-reply': {
+          const pending = this._hostRequests.get(message.id);
+          if (!pending) break;
+          clearTimeout(pending.timer); this._hostRequests.delete(message.id);
+          if (message.error) pending.reject(Object.assign(new Error(message.error.message), { code: message.error.code || 'ERR_KERNEL_REQUEST' }));
+          else pending.resolve(message.result);
+          break;
+        }
         case 'connected': {
+          this._loading?.update(45, 'Preparing compiler and workspace…');
           const channel = this._channel;
           /* The wasm asset ships gzipped (as in the IDE); decompress it here
            * before handing it to the kernel. This is async, and the kernel
@@ -1033,6 +1183,7 @@
               embeddedEsbuildBrowser: browser,
               embeddedPako: BUILD.pako,
             };
+            this._loading?.update(75, 'Initializing runtime…');
             channel.postMessage(init, [wasm.buffer]);
           }).catch(error => this._fail(error));
           break;
@@ -1047,6 +1198,7 @@
           break;
         }
         case 'host-fetch': {
+          const requestChannel = this._channel;
           const handleHostFetch = async () => {
             const hasRelativeProxy = typeof this._network?.corsProxy === 'string' && this._network.corsProxy.startsWith('/');
             if (!this._network || (!this._network.useHostProxy && !hasRelativeProxy)) {
@@ -1073,10 +1225,12 @@
               headersObj[k] = v;
             });
             const bytes = new Uint8Array(await resp.arrayBuffer());
-            this._channel?.postMessage({ type: 'host-fetch-reply', id: message.id, status: resp.status, statusText: resp.statusText, headers: headersObj, body: bytes }, [bytes.buffer]);
+            if (this._channel !== requestChannel) return;
+            requestChannel?.postMessage({ type: 'host-fetch-reply', id: message.id, status: resp.status, statusText: resp.statusText, headers: headersObj, body: bytes }, [bytes.buffer]);
           };
           handleHostFetch().catch(error => {
-            this._channel?.postMessage({ type: 'host-fetch-reply', id: message.id, error: toErrorMessage(error), code: error.code || 'ENETUNREACH' });
+            if (this._channel !== requestChannel) return;
+            requestChannel?.postMessage({ type: 'host-fetch-reply', id: message.id, error: toErrorMessage(error), code: error.code || 'ENETUNREACH' });
           });
           break;
         }
@@ -1086,6 +1240,7 @@
           this._setState('ready');
           this._booted.resolve(this);
           this._ready.resolve(this);
+          this._loading?.complete();
           break;
         }
         case 'stdout':
@@ -1096,7 +1251,9 @@
            * a time in the shell worker, so attribute to the oldest pending. */
           const owner = this._commands.values().next().value;
           if (owner) {
-            owner[message.type] += text;
+            const limit = owner.maxOutputChars ?? 1024 * 1024;
+            if (owner[message.type].length + text.length > limit) owner.outputTruncated = true;
+            owner[message.type] = limit ? (owner[message.type] + text).slice(-limit) : '';
             try { owner.onData?.({ stream: message.type, data: text }); } catch (error) { console.error(error); }
           }
           break;
@@ -1122,18 +1279,19 @@
         case 'done': {
           const pending = this._commands.get(message.id);
           if (!pending) break;
-          clearTimeout(pending.timer);
+          clearTimeout(pending.timer); pending.cleanup?.();
           this._commands.delete(message.id);
           if (this._profiler.enabled && pending.perfStart) this._recordHostSpan('kernel.run', 'shell', pending.perfStart, { command: String(pending.command || '').slice(0, 120), code: Number(message.code) || 0 });
           this._emit('exit', { id: message.id, code: Number(message.code) || 0, stdout: pending.stdout, stderr: pending.stderr });
-          pending.resolve({ code: Number(message.code) || 0, stdout: pending.stdout, stderr: pending.stderr, cwd: message.cwd });
+          pending.resolve({ code: Number(message.code) || 0, stdout: pending.stdout, stderr: pending.stderr, cwd: message.cwd, outputTruncated: Boolean(pending.outputTruncated) });
           break;
         }
         case 'httpres': {
           const pending = this._pendingHttp.get(message.id);
           if (!pending) break;
           this._pendingHttp.delete(message.id);
-          pending.resolve({ status: message.status, headers: message.headers, body: message.body });
+          if (message.error) pending.reject(codedError(message.error.code || 'ERR_HTTP_REQUEST', message.error.message));
+          else pending.resolve({ status: message.status, headers: message.headers, body: message.body });
           break;
         }
         case 'fssync':
@@ -1437,6 +1595,9 @@
 
   const api = {
     version: BUILD.version,
+    WorkspaceStore: global.BeownirWorkspaceStore.WorkspaceStore,
+    createBackup: global.BeownirWorkspaceStore.createBackup,
+    validateBackup: global.BeownirWorkspaceStore.validateBackup,
     create: options => new BeownirKernel(options),
     BeownirKernel,
     VirtualCookieJar,
@@ -1451,6 +1612,8 @@
       blob: typeof Blob === 'function' && typeof URL.createObjectURL === 'function',
       iframe: typeof HTMLIFrameElement === 'function',
       webassembly: typeof WebAssembly === 'object',
+      indexedDB: typeof global.indexedDB !== 'undefined',
+      webCrypto: Boolean(global.crypto?.subtle),
       serviceWorker: typeof navigator !== 'undefined' && 'serviceWorker' in navigator,
       crossOriginIsolated: typeof crossOriginIsolated !== 'undefined' && Boolean(crossOriginIsolated),
       decompressionStream: typeof DecompressionStream === 'function',

@@ -43,18 +43,28 @@ module.exports = function initBrotliWasm(wasmBytes) {
 
   let cachedTextEncoder = new TextEncoder('utf-8');
 
-  const encodeString = (typeof cachedTextEncoder.encodeInto === 'function'
-      ? function (arg, view) {
-      return cachedTextEncoder.encodeInto(arg, view);
-  }
-      : function (arg, view) {
+  const encodeString = function (arg, view) {
       const buf = cachedTextEncoder.encode(arg);
-      view.set(buf);
-      return {
-          read: arg.length,
-          written: buf.length
-      };
-  });
+      if (buf.length <= view.length) {
+          view.set(buf);
+          return { read: arg.length, written: buf.length };
+      }
+      // The runtime's native encodeInto may report read = arg.length even
+      // when the view is too small, which drops trailing bytes. Find the
+      // largest character prefix whose UTF-8 encoding fits in the view.
+      let lo = 0, hi = arg.length;
+      while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (cachedTextEncoder.encode(arg.slice(0, mid)).length <= view.length) {
+              lo = mid;
+          } else {
+              hi = mid - 1;
+          }
+      }
+      const fitted = cachedTextEncoder.encode(arg.slice(0, lo));
+      view.set(fitted);
+      return { read: lo, written: fitted.length };
+  };
 
   function passStringToWasm0(arg, malloc, realloc) {
 

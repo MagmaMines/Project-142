@@ -6,14 +6,15 @@
 <style>
 :root{color-scheme:dark;font:14px/1.55 system-ui,sans-serif;background:#0b101b;color:#e3e9f6}*{box-sizing:border-box}body{margin:0}header{padding:25px 4vw;border-bottom:1px solid #293248;display:flex;align-items:center;justify-content:space-between;gap:20px}h1{font-size:23px;margin:0;letter-spacing:-.7px}h1 span{color:#a6a4ff}p{color:#a6b2cb;margin:8px 0}small{color:#99a8c3}main{padding:25px 4vw;max-width:1700px;margin:auto}.toolbar{display:flex;flex-wrap:wrap;gap:9px;margin:18px 0}button,input,select,textarea{font:inherit;color:inherit;border:1px solid #36435e;background:#151e30;border-radius:6px;padding:9px 12px}button{cursor:pointer}button:hover{border-color:#a6a4ff}button:disabled{opacity:.4;cursor:wait}.primary{background:#b7b2ff;color:#13142a;border:0;font-weight:650}label{display:flex;align-items:center;gap:8px}#state{font:12px ui-monospace,monospace;color:#bfc7ff}#notice{padding:12px;border-left:3px solid #817af5;background:#161b30;white-space:pre-wrap;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:1fr 1.15fr;gap:18px;margin-top:20px}.panel{background:#111827;border:1px solid #2b354b;border-radius:10px;overflow:hidden}.bar{padding:12px 16px;background:#171f31;border-bottom:1px solid #2b354b;display:flex;align-items:center;gap:10px;flex-wrap:wrap}.bar h2{font-size:13px;margin:0 auto 0 0}.content{padding:14px}pre{font:12px/1.65 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}#terminal{height:260px;overflow:auto;padding:16px;background:#090f19;color:#c8d6f0}#command{flex:1;min-width:180px;font:12px ui-monospace,monospace}#editor{display:block;width:100%;height:290px;border:0;border-radius:0;resize:vertical;tab-size:2;font:12px/1.65 ui-monospace,monospace;background:#0e1625;padding:16px}#preview{width:100%;height:420px;border:0;background:white}#response{min-height:150px;max-height:260px;overflow:auto;padding:16px}#processes{padding:14px;max-height:150px;overflow:auto}#url{flex:1;min-width:160px}a{color:#b7b2ff}footer{padding:20px 0;color:#8493af;font-size:12px}@media(max-width:950px){.grid{grid-template-columns:1fr}header{align-items:flex-start;flex-direction:column}}
 </style>
-<script src="/o/embed/beownir-kernel.js"></script>
+<script src="../o/embed/beownir-kernel.js"></script>
 </head>
 <body>
 <header><div><small>CONNECTED SDK EXAMPLE / JAVASCRIPT + WASM</small><h1>Runtime <span>Lab</span></h1></div><div id="state" role="status">Not started</div></header>
 <main>
 <p>A real React/Vite frontend, Express API, SQLite WASM database, and a background JavaScript worker—in your browser.</p>
-<div class="toolbar"><button id="start" class="primary">Start container & install demo</button><button id="launch" disabled>Run stack</button><button id="stop" disabled>Stop processes</button><button id="restart" disabled>Restart stack</button><button id="download" disabled>Export SQLite</button></div>
+<div class="toolbar"><button id="start" class="primary">Start container & install demo</button><button id="launch" disabled>Run stack</button><button id="stop" disabled>Stop processes</button><button id="restart" disabled>Restart stack</button><button id="download" disabled>Export SQLite</button><button id="checkpoint" disabled>Stop & save checkpoint</button><button id="backup" disabled>Export workspace backup</button><button id="diagnostics" disabled>Diagnostics</button></div>
 <div id="notice" role="status" aria-live="polite">Uses the SDK API, not an embedded IDE. First start downloads pinned npm dependencies. Run this page over HTTP using tools/serve-examples.mjs.</div>
+<p id="checkpointStatus" role="status">No browser checkpoint loaded. Save explicitly before closing; downloaded backups are still recommended.</p>
 <div class="grid">
 <section class="panel"><div class="bar"><h2>Workspace editor</h2><select id="files" aria-label="File"></select><button id="save" disabled>Save file</button></div><textarea id="editor" aria-label="File contents" spellcheck="false"></textarea><div class="content"><small>Save src/App.jsx to trigger Vite HMR. Server edits require Restart stack. Database and heartbeat files are shared through the runtime VFS.</small></div></section>
 <section class="panel"><div class="bar"><h2>Live app preview</h2><label>Port <select id="port"><option>5173</option><option>3000</option></select></label><button id="mount" disabled>Open / reload</button></div><iframe id="preview" title="Runtime application preview"></iframe></section>
@@ -21,7 +22,7 @@
 <section class="panel"><div class="bar"><h2>Virtual HTTP API client</h2><select id="method" aria-label="HTTP method"><option>GET</option><option>POST</option></select><input id="url" aria-label="Virtual URL" value="http://localhost:3000/api/notes"><button id="request" disabled>Send</button></div><div class="content"><label>POST JSON <input id="body" aria-label="JSON body" style="width:100%" value='{"text":"Hello from the SDK API"}'></label></div><pre id="response" aria-label="HTTP response">Start the stack, then query the Express API directly through kernel.http().</pre></section>
 <section class="panel" style="grid-column:1/-1"><div class="bar"><h2>Processes & ports</h2><small id="ports">No open preview ports</small></div><pre id="processes">Waiting for the runtime…</pre></section>
 </div>
-<footer>SQLite is sql.js 1.17.0 (real WASM), not a SQL-shaped mock. Data survives process restarts in this workspace; download the database before closing this page. This example is not a production database server or an enterprise certification. Preview requests stay on virtual loopback.</footer>
+<footer>SQLite is sql.js 1.17.0 (real WASM), not a SQL-shaped mock. Data survives process restarts in this workspace. Stop & save checkpoint explicitly to restore after a page reload; browser storage can still be cleared or evicted, so keep downloaded backups. This example is not a production database server or an enterprise certification. Preview requests stay on virtual loopback.</footer>
 </main>
 <script>
 'use strict';
@@ -69,11 +70,12 @@ const initSqlJs = require('sql.js');
  'prompt.cjs': `const rl = require('node:readline').createInterface({input:process.stdin,output:process.stdout}); rl.question('Your name? ', answer => { console.log('INPUT_OK ' + answer); rl.close(); });`,
  'task.cjs': `const fs = require('node:fs'); let tick = Number(fs.existsSync('/project/heartbeat.txt') ? fs.readFileSync('/project/heartbeat.txt','utf8') : 0); setInterval(() => { tick++; fs.writeFileSync('/project/heartbeat.txt', String(tick)); if (tick % 10 === 0) console.log('Background tick', tick); }, 500); console.log('Background JavaScript started');`
 };
-let kernel, mount, busy = false, installed = false;
+let kernel, mount, busy = false, installed = false, checkpointRevision = 0;
+let workspaceStore;
 window.demoFiles = demoFiles;
 function output(text) { const terminal = $('terminal'); terminal.textContent = (terminal.textContent + String(text).replace(/\x1b\[[0-9;]*m/g,'')).slice(-120000); terminal.scrollTop = terminal.scrollHeight; }
 function notice(text) { $('notice').textContent = text; }
-function controls() { for (const id of ['launch','stop','restart','download','save','mount','execute','request','input']) $(id).disabled = busy || !kernel?.ready || (['launch','restart'].includes(id) && !installed); $('input').disabled = !kernel?.ready; $('start').disabled = busy || installed; $('start').textContent = kernel?.ready ? (installed ? 'Container ready' : 'Retry dependency install') : 'Start container & install demo'; }
+function controls() { for (const id of ['launch','stop','restart','download','save','mount','execute','request','input','checkpoint','backup','diagnostics']) $(id).disabled = busy || !kernel?.ready || (['launch','restart'].includes(id) && !installed); $('input').disabled = !kernel?.ready; $('start').disabled = busy || installed; $('start').textContent = kernel?.ready ? (installed ? 'Container ready' : 'Retry dependency install') : 'Start container & install demo'; }
 async function action(fn) { if (busy) return; busy = true; controls(); try { await fn(); } catch(error) { notice('Error: ' + error.message); output('\nERROR: ' + (error.stack || error) + '\n'); } finally { busy = false; controls(); } }
 async function command(text) { output('\n$ ' + text + '\n'); const result = await kernel.run(text,{timeoutMs:180000}); if (result.code !== 0) throw new Error('Command exited ' + result.code + ': ' + result.stderr); return result; }
 function showFile() { const name = $('files').value; $('editor').value = kernel?.readFile(name) ?? demoFiles[name] ?? ''; }
@@ -87,17 +89,42 @@ async function launch() {
 async function openPreview() { if (mount) mount.destroy(); mount = await kernel.mountPreview($('preview'),{port:Number($('port').value)}); }
 async function stop() { if (mount) { mount.destroy(); mount = null; } await kernel.kill(0,'SIGKILL',{all:true}); const deadline = Date.now()+10000; while(kernel.ports.length) { if(Date.now()>deadline) throw new Error('Timed out stopping processes'); await new Promise(r=>setTimeout(r,50)); } notice('Processes stopped. Workspace files and installed packages are retained.'); }
 $('start').onclick = () => action(async () => {
- if (!window.BeownirKernel) throw new Error('SDK failed to load. Serve the repository example over HTTP.');
+ if (!window.BeownirKernel) throw new Error('SDK failed to load from ' + new URL('../o/embed/beownir-kernel.js', location.href).href + '. Deploy examples/ and o/embed/ together (or use npm run deploy:stage). Check the Network tab for a missing file, HTML fallback, or incorrect JavaScript MIME type.');
  if (!kernel?.ready) {
+ let checkpoint = null;
+ if (BeownirKernel.capabilities().indexedDB && BeownirKernel.capabilities().webCrypto) {
+   workspaceStore = new BeownirKernel.WorkspaceStore();
+   checkpoint = await workspaceStore.load('runtime-lab');
+   checkpointRevision = checkpoint?.revision || 0;
+   $('checkpointStatus').textContent = checkpoint?.backup ? 'Restoring saved workspace revision ' + checkpoint.revision : 'No saved workspace; use Stop & save checkpoint to retain changes across page reloads.';
+ } else $('checkpointStatus').textContent = 'Browser checkpoint storage unavailable. Export a workspace backup before closing.';
  notice('Starting container…'); kernel = window.kernel = BeownirKernel.create({storageNamespace:'runtime-lab'});
  kernel.on('stdout', e=>output(e.data)); kernel.on('stderr', e=>output(e.data));
  kernel.on('state', e=>{ $('state').textContent = e.state; });
  kernel.on('server', ()=>{ $('ports').textContent = 'Preview ports: ' + (kernel.ports.join(', ') || 'none'); });
  kernel.on('kernel-processes', e=>{ $('processes').textContent = (e.processes||[]).map(p=> 'PID '+p.pid+' · '+p.state+' · '+p.command+' · ports '+(p.ports||[]).join(',')).join('\n'); });
  kernel.on('error', e=>notice('Runtime error: ' + (e.error?.message || String(e))));
- await kernel.whenReady(); await kernel.setFiles(demoFiles); showFile();
+ await kernel.whenReady(); await kernel.setFiles(checkpoint?.backup?.files || demoFiles); showFile();
  }  notice('Installing pinned packages inside the runtime…'); await command('npm install'); installed = true; notice('Dependencies installed. Choose Run stack.');
 });
+$('checkpoint').onclick=()=>action(async()=>{
+ if(!workspaceStore)throw new Error('IndexedDB checkpoints are unavailable; use Export workspace backup.');
+ await stop(); // Quiesce writers before capturing the canonical filesystem.
+ const backup=await kernel.createWorkspaceBackup();
+ const saved=await workspaceStore.save('runtime-lab',backup,{expectedRevision:checkpointRevision});
+ checkpointRevision=saved.revision;
+ const status=await workspaceStore.storageStatus();
+ $('checkpointStatus').textContent='Saved revision '+saved.revision+' at '+saved.savedAt+' · '+(status.persisted?'persistent storage granted':'best-effort browser storage; keep a downloaded backup');
+ notice('Checkpoint committed. Processes are stopped; choose Run stack to continue.');
+});
+$('backup').onclick=()=>action(async()=>{
+ await stop();
+ const backup=await kernel.createWorkspaceBackup();
+ const url=URL.createObjectURL(new Blob([JSON.stringify(backup)],{type:'application/json'}));
+ const a=document.createElement('a');a.href=url;a.download='runtime-lab.workspace.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ notice('Workspace backup exported with SHA-256 integrity metadata. Processes remain stopped. Backups may contain source secrets; store securely.');
+});
+$('diagnostics').onclick=()=>action(async()=>{const report=kernel.diagnostics();$('response').textContent=JSON.stringify(report,null,2);});
 $('launch').onclick=()=>action(launch); $('stop').onclick=()=>action(stop); $('restart').onclick=()=>action(async()=>{await stop();await launch();});
 $('mount').onclick=()=>action(openPreview); $('files').onchange=showFile;
 $('save').onclick=()=>action(async()=>{ await kernel.writeFile($('files').value,$('editor').value); notice('Saved '+$('files').value+'. Frontend changes use Vite HMR; restart for server changes.'); });

@@ -5,7 +5,8 @@
 
 # The whole IDE is one file; Netlify serves site/index.html for / and its assets are inline.
 [build]
-  publish = "site"
+  publish = "../dist/site"
+  command = "node ../tools/deploy-files.mjs && node ../tools/build-standalone.mjs --check && node ../tools/build-embed.mjs --check && node ../tools/stage-site.mjs"
 
 [[headers]]
   for = "/*"

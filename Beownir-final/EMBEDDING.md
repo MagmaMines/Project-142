@@ -18,8 +18,7 @@ other files from this repository:
 ```
 
 Everything runs in the visitor's browser. There is no server, no WebSocket
-backend, no native binary download. The bundle is 5.6 MiB (5,703 KiB at
-3.0.0-rc.6) because it carries the same runtime the IDE carries: the worker
+backend, no native binary download. The bundle is approximately 7 MiB (check the current build output) because it carries the same runtime the IDE carries: the worker
 runtime (1.17 MiB), the frame kernel (23 KB), pako (46 KB) and the esbuild
 wasm/browser pair used to run ESM and TypeScript. It is generated from the
 application's own sources, so it cannot drift from them — `npm run check`
@@ -335,3 +334,34 @@ preview; arbitrary host-URL/history behavior is not supported by that fixture.
 Read `DEV_WORKFLOWS.md` for versions/results and `ENTERPRISE_READINESS.md` for
 remaining security, SQL durability, compiler and release limitations. No claim
 of complete Node polyfills or universal/enterprise-certified compatibility is made.
+
+## Shared startup screen
+
+The SDK carries the same pixel-logo loading component as the IDE and existing
+service worker's offline fallback. Its footer is `Powered by Beyoneer.xyz`;
+this does not rename the runtime or any public API. Container completion is
+tied to `kernel.whenReady()`. Preview completion means document load/bridge
+attachment, not arbitrary application hydration. Percentage values are stage
+milestones, not elapsed-time estimates.
+
+Hosts with their own loading UI can use `BeownirKernel.create({ loading: false })`.
+The default screen is removed on readiness/stop/destroy; failure remains
+visible with a Dismiss action. `beyoneer:ready` on the host window includes
+`detail.phase` (`container` or `preview`) and is never fired by a timer.
+See `DEPLOYMENT.md` for deploying the SDK example under a URL prefix.
+
+## Workspace recovery, acknowledged writes and diagnostics
+
+The SDK now exports `WorkspaceStore`, `createBackup`, and `validateBackup` in
+both its browser global and ESM entry. `kernel.createWorkspaceBackup()` reads
+the canonical VFS, `restoreWorkspace()` restores a verified backup only while
+idle/stopped, and `diagnostics()` reports support/state without environment
+values or source bodies. IndexedDB checkpoints use explicit expected revisions
+and retain one previous generation; they are not automatic SQL durability.
+See `WORKSPACE_RECOVERY.md` for code, schema, budgets and failure semantics.
+
+Filesystem mutation promises now acknowledge kernel acceptance and reject
+quota failures before updating the host mirror. `run()` supports AbortSignal
+and bounded captured output (default 1 Mi characters per stream). **A submitted
+command timeout/abort stops the whole kernel**, rather than leaving orphan
+execution. See `DEVELOPER_GUIDE.md` before adopting these lifecycle semantics.

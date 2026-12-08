@@ -7,6 +7,9 @@ import path from 'node:path';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const routes = new Map([
   ['/', ['examples/index.html', 'text/html; charset=utf-8']],
+  ['/examples/', ['examples/index.html', 'text/html; charset=utf-8']],
+  ['/beownir-final/examples/', ['examples/index.html', 'text/html; charset=utf-8']],
+  ['/beownir-final/o/embed/beownir-kernel.js', ['o/embed/beownir-kernel.js', 'text/javascript; charset=utf-8']],
   ['/examples/index.html', ['examples/index.html', 'text/html; charset=utf-8']],
   ['/o/embed/beownir-kernel.js', ['o/embed/beownir-kernel.js', 'text/javascript; charset=utf-8']],
 ]);

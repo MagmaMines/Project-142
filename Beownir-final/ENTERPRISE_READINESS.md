@@ -29,6 +29,42 @@ changes below harden concrete integration paths; they do not remove that limit.
   SQL, Unicode, input validation, process restarts, shared files, live edits,
   terminal commands and SDK HTTP/preview APIs.
 
+## Additional API, shell and developer-experience hardening
+
+- SDK filesystem mutations acknowledge canonical VFS acceptance; quota rejection
+  does not falsely update the host mirror. The returned `files` entries are detached.
+- Versioned/checksummed workspace exports, IndexedDB atomic head/previous updates,
+  revision CAS across tabs, explicit recovery, and deletion tombstones are available.
+  They do not establish crash-safe multiwriter SQL or physical power-loss durability.
+- Command capture is bounded, and submitted-command timeout/AbortSignal stops
+  the kernel to prevent orphan execution. This is whole-kernel cancellation,
+  not independent per-command OS signals or hard per-project CPU/heap limits.
+- npm lifecycle scripts use the nearest manifest/package cwd, local-bin PATH and
+  lifecycle environment with restoration after hooks. The installer remains rooted
+  at /project; full npm-workspaces and native lifecycle behavior are not claimed.
+- `events.once` now supports Node-style argument arrays, error rejection,
+  AbortSignal/EventTarget, and listener cleanup.
+- Structured runtime/host diagnostics, developer/recovery guides, deterministic
+  build commands and actual Git-root verification/browser CI were added. Remote
+  CI execution must still be confirmed after pushing.
+
+## Deployment and startup hardening
+
+- The SDK example uses a relative asset URL, including under repository URL
+  prefixes. Netlify stages an explicit public-file allowlist: IDE, SDK, example,
+  isolation worker, headers and legacy-link redirects. Missing SDK URLs are not
+  hidden behind an HTML SPA fallback. See `DEPLOYMENT.md`.
+- One shared pixel-logo loading component is embedded into IDE/SDK loading and
+  the service worker's uncached-offline response. Stage percentages never
+  advance themselves to success. Real readiness completes container loading;
+  document load/bridge attachment completes preview loading. Failure, dismissal,
+  cancellation and SDK opt-out have browser acceptance.
+- The offline cache fallback awaits each candidate instead of treating the
+  first `Cache.match()` promise as a successful result. An uncached offline
+  navigation returns an explicit 503 error screen, not false readiness.
+
+These are scoped reliability/UX improvements, not an enterprise assurance claim.
+
 ## SQL support means sql.js, not every SQL driver
 
 `examples/index.html` installs **sql.js 1.17.0** from npm and passes the installed
@@ -47,10 +83,13 @@ db.run('INSERT INTO notes VALUES (?)', ['parameterized value']);
 fs.writeFileSync('/project/data.sqlite', Buffer.from(db.export()));
 ```
 
-The demo uses a single database writer. Its exported SQLite file survives
-**process** restarts in the current runtime VFS. The example does not save the
-workspace across closing/reloading the host page: download/export the database
-first. It does not provide durable fsync, crash-consistent storage transactions,
+The SDK now has opt-in versioned IndexedDB checkpoints; see `WORKSPACE_RECOVERY.md`. The example’s Stop & save checkpoint button quiesces writers and can restore SQLite and source after a full host reload. Unsaved writes still have no host-close durability guarantee.
+
+The demo uses a single database writer. Its VFS export survives process
+restarts; explicit IndexedDB checkpoints can additionally restore a saved
+workspace after host reload. Changes after the last checkpoint are not saved
+automatically. Browser storage can still be evicted/cleared; download/export
+backups. This does not provide durable fsync, crash-consistent SQL transactions,
 WAL/multiwriter guarantees, encrypted backups, replication, RBAC, or remote
 PostgreSQL/MySQL protocols. `node:sqlite`, `better-sqlite3` and native addons do
 not become supported merely because sql.js works. Do not silently substitute
@@ -91,7 +130,7 @@ multi-tenant execution boundary.
 | Security | Threat model, independent review/penetration test, archive/parser fuzzing, dependency vulnerability review and hostile-project/resource-exhaustion tests. Browser workers alone do not provide enforceable per-project CPU/heap caps. |
 | Supply chain | Reviewed licenses/SBOM, supported dependency lock strategy, signed reproducible artifacts and update/rollback policy. Root version pins do not freeze every transitive dependency. |
 | Reliability | Soak, concurrency, memory-pressure, network-loss, cancellation, worker-crash and cold-start/recovery campaigns on supported browsers/devices. |
-| Persistence | Explicit durable storage model, quota handling, crash recovery, migration, backup/restore, corruption tests and multiwriter policy. A SQLite export is not a durable database service. |
+| Persistence | Explicit durable storage model, quota handling, crash recovery, migration, backup/restore, corruption tests and multiwriter policy. Explicit SDK IndexedDB checkpoints add transactional snapshot storage, revision conflicts, integrity checks and one previous generation. They are not automatic SQL durability or a durable remote database service. |
 | Compatibility | Versioned supported-package/browser matrix with full app acceptance, not just package import or VM smoke. Keep unsupported capabilities explicit. |
 | Operations | Authentication/authorization and isolation appropriate to the deployment; telemetry/privacy policy, incident response, support ownership and measurable SLOs. The demo is not an authenticated production backend. |
 

@@ -1,17 +1,8 @@
-# Deploying this repository to Netlify: no build step, no dashboard settings.
-#
-# The whole product is `o/site/index.html` (plus the service worker that turns
-# on cross-origin isolation on hosts that cannot send headers themselves).
-# Netlify only reads `netlify.toml` from the repository root, which is why this
-# file exists next to `o/netlify.toml` — that one is used when a deployment is
-# configured with `base = "o"` instead. Keep the two in sync;
-# `test/deployment.test.mjs` fails if their isolation headers drift apart.
+# Static deployment: verified IDE, SDK, and connected example.
+# Build copies only allowlisted public assets into dist/site.
 [build]
-  publish = "o/site"
-  # Verification only: it never rewrites the site. A stale artifact, a source
-  # that no longer matches its embedded copy, or a _headers file that disagrees
-  # with this TOML fails the deploy instead of shipping something unreviewed.
-  command = "node tools/deploy-files.mjs && node tools/build-standalone.mjs --check"
+  publish = "dist/site"
+  command = "node tools/deploy-files.mjs && node tools/build-standalone.mjs --check && node tools/build-embed.mjs --check && node tools/stage-site.mjs"
   [build.environment]
     NODE_VERSION = "22"
 

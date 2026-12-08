@@ -38,6 +38,7 @@ const KIT_END = '/* @beownir-kit-end */';
  * start/end marker comments; sources with an `id` become their own
  * <script type="text/plain"> block. */
 export const SOURCES = [
+  { name: 'bootScreenSource', file: 'o/runtime/boot-screen.js', label: 'boot-screen.js', id: 'bootScreenSource', type: 'text/javascript' },
   { name: 'kit', file: 'o/runtime/stream-kit.js', label: 'stream-kit.js', markers: true },
   { name: 'present', file: 'o/runtime/present.js', label: 'present.js', markers: 'present' },
   { name: 'api', file: 'o/runtime/api.js', label: 'api.js', markers: 'api' },
@@ -48,7 +49,7 @@ export const SOURCES = [
   // Blob URL (browsers require a same-origin script URL), so the app still
   // loads ./coi-sw.js when a host serves one; the source travels inside the
   // HTML so the artifact carries it and can hand it to the host.
-  { name: 'coiServiceWorkerSource', file: 'o/site/coi-sw.js', label: 'coi-sw.js', id: 'coiServiceWorkerSource', type: 'text/plain' },
+  { name: 'coiServiceWorkerSource', file: 'o/site/coi-sw.js', label: 'coi-sw.js', id: 'coiServiceWorkerSource', type: 'text/plain', carriesBootScreen: true },
 ];
 
 const MARKER_COMMENT = source => '/* @beownir-' + source + '-start (generated from o/runtime/' + (source === 'kit' ? 'stream-kit.js' : source + '.js') + ' by tools/sync-embedded.mjs) */';
@@ -113,7 +114,8 @@ export function buildEmbedded(html, sources) {
   const files = new Map();
   for (const source of SOURCES) {
     const supplied = sources && Object.hasOwn(sources, source.name) ? sources[source.name] : undefined;
-    const text = typeof supplied === 'string' ? supplied : readSource(path.join(root, source.file), source.label);
+    let text = typeof supplied === 'string' ? supplied : readSource(path.join(root, source.file), source.label);
+    if (source.carriesBootScreen) text = applyMarkers(text, 'boot-screen', files.get('bootScreenSource'));
     files.set(source.name, text);
   }
   const kit = files.get('kit').replace(/\s+$/, '');
@@ -146,6 +148,7 @@ export function staleSources(html, sources) {
     if (source.carriesKit) expected = applyKit(expected, kit);
     if (source.carriesPresent) expected = applyMarkers(expected, 'present', present);
     if (source.carriesApi) expected = applyMarkers(expected, 'api', api);
+    if (source.carriesBootScreen && readSource(path.join(root, source.file), source.label) !== expected) problems.push(source.file + ' shared boot screen is stale');
     const actual = readBlock(html, source.id);
     if (actual !== expected) problems.push(source.label + ' <script id="' + source.id + '"> is stale');
   }
@@ -177,7 +180,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     console.log('extracted ' + SOURCES.filter(source => source.id).length + ' sources from o/site/index.html');
   } else {
     const { output, embedded } = buildEmbedded(html, {});
-    if (output === html) {
+    const bootCarrier = SOURCES.find(s => s.carriesBootScreen);
+    const carrierPath = path.join(root, bootCarrier.file);
+    const carrierStale = fs.readFileSync(carrierPath, 'utf8') !== embedded[bootCarrier.name];
+    if (!check && carrierStale) fs.writeFileSync(carrierPath, embedded[bootCarrier.name]);
+    if (output === html && !carrierStale) {
       console.log('embedded sources are up to date (' + SOURCES.filter(s => s.id).length + ' blocks, sha256 ' + sha256(output).slice(0, 16) + ')');
     } else if (check) {
       const problems = staleSources(html, {});

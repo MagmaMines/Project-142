@@ -5,6 +5,9 @@ if (!api) {
   throw new Error('BeownirKernel failed to register on globalThis.');
 }
 
+export const WorkspaceStore = api.WorkspaceStore;
+export const createBackup = api.createBackup;
+export const validateBackup = api.validateBackup;
 export const version = api.version;
 export const create = api.create;
 export const BeownirKernel = api.BeownirKernel;

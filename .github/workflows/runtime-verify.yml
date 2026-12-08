@@ -1,0 +1,53 @@
+name: Runtime verification
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: Beownir-final
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Beownir-final/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run verify
+      - run: npm run doctor -- --json
+      - run: npm run differential
+      - run: npm run deploy:stage
+
+  browser-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Beownir-final/package-lock.json
+      - run: npm ci
+      - name: Install Chromium and browser system dependencies
+        run: npx playwright-core install --with-deps chromium
+      - name: Select the installed Chromium
+        run: echo "BEOWNIR_CHROMIUM=$(node -e 'console.log(require("playwright-core").chromium.executablePath())')" >> "$GITHUB_ENV"
+      # Framework tests run serially to avoid competing large compiler heaps.
+      - run: npm run e2e:acceptance

@@ -59,5 +59,16 @@ const { chromium } = require('playwright-core');
   await page.locator('#request').click(); await page.locator('#response').filter({hasText:'SQLite WASM'}).waitFor();
   await page.locator('#stop').click(); await page.waitForFunction(()=>kernel.ports.length===0);
   console.log('PASS example: SDK HTTP client and process-tree stop');
+  await page.waitForFunction(()=>!document.querySelector('#checkpoint').disabled);
+  await page.locator('#checkpoint').click();
+  await page.locator('#checkpointStatus').filter({hasText:'Saved revision 1'}).waitFor();
+  await page.reload();
+  await page.locator('#start').click();
+  await page.waitForFunction(()=>!document.querySelector('#launch').disabled,null,{timeout:180000});
+  await page.locator('#launch').click();
+  await frame.locator('#notes').filter({hasText:note}).waitFor({timeout:120000});
+  assert.equal((await page.evaluate(()=>kernel.httpJson('http://localhost:3000/api/notes'))).notes[0].text,note);
+  console.log('PASS example: explicit quiesced IndexedDB checkpoint restores actual SQLite rows and source after full host reload/reinstall');
+
  } finally { if(browser)await browser.close(); await new Promise(resolve=>server.close(resolve)); }
 })().catch(e=>{console.error(e);process.exitCode=1;});

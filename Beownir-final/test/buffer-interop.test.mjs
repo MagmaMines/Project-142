@@ -47,3 +47,24 @@ test('safer-buffer style API copying preserves the streaming decoder methods', (
     delete rt.FS['/project/stream-decoder.cjs'];
   }
 });
+
+test('Buffer.fill matches Node encoding overloads, numeric coercion, and validation', () => {
+  const RuntimeBuffer = rt.CORE.buffer.Buffer;
+  const cases = [['ab', 'utf8'], ['é', 1, 'utf8'], ['ab', 1, 3, 'utf8'], ['', 1], [undefined], [null], [true], [[1]], [{}], [NaN], [Infinity], [1n], [new Uint16Array([258])], ['a', undefined, 0, 'bad'], [1, undefined, 2], [Buffer.from('xy')], [Buffer.alloc(0)], ['a', -1], ['a', 0.5], ['a', null], ['a', 0, 5], ['a', 0, -1], ['a', 5, 2], ['a', 0, 4, 'bad']];
+  for (const args of cases) {
+    const result = Ctor => { try { return { bytes: [...Ctor.alloc(4).fill(...args)] }; } catch (e) { return { code: e.code, name: e.name }; } };
+    assert.deepEqual(result(RuntimeBuffer), result(Buffer), String(args));
+  }
+});
+
+test('Buffer.fill boundary matrix agrees with native Node', () => {
+  const RuntimeBuffer = rt.CORE.buffer.Buffer;
+  const values = ['a', '', 1, 1n, new Uint8Array([1, 2]), new Uint16Array([258]), new DataView(new ArrayBuffer(2)), Buffer.alloc(0)];
+  const starts = [undefined, 0, 1, 4, 5, 2 ** 32, NaN, Infinity, -1, null, 'utf8'];
+  const ends = [undefined, 0, 2, 4, -1, 'utf8'];
+  const result = (Ctor, args) => { try { return [...Ctor.alloc(4).fill(...args)]; } catch (e) { return [e.name, e.code]; } };
+  for (const value of values) for (const start of starts) for (const end of ends) {
+    const args = [value, start, end];
+    assert.deepEqual(result(RuntimeBuffer, args), result(Buffer, args), String(args));
+  }
+});

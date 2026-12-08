@@ -1,0 +1,40 @@
+# Static deployment: verified IDE, SDK, and connected example.
+# Build copies only allowlisted public assets into dist/site.
+[build]
+  base = "Beownir-final"
+  publish = "dist/site"
+  command = "node tools/deploy-files.mjs && node tools/build-standalone.mjs --check && node tools/build-embed.mjs --check && node tools/stage-site.mjs"
+  [build.environment]
+    NODE_VERSION = "22"
+
+# Cross-origin isolation is what gives the runtime SharedArrayBuffer, worker_threads,
+# and parallel tarball extraction. Without these two headers the IDE still boots
+# in single-threaded fallback mode.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Cross-Origin-Opener-Policy = "same-origin"
+    Cross-Origin-Embedder-Policy = "require-corp"
+    Cross-Origin-Resource-Policy = "same-origin"
+    Origin-Agent-Cluster = "?1"
+    Permissions-Policy = 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), cross-origin-isolated=*'
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
+
+# The shell must be revalidated on every visit, or a deploy can sit behind a
+# stale CDN copy and the service worker keeps serving the previous build.
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/coi-sw.js"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+    Service-Worker-Allowed = "/"

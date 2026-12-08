@@ -1,5 +1,11 @@
 # Beownir
 
+**Developer workflow:** [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md) ·
+**Checkpoint/recovery API:** [WORKSPACE_RECOVERY.md](WORKSPACE_RECOVERY.md) ·
+**Deployment:** [DEPLOYMENT.md](DEPLOYMENT.md). These describe scoped hardening,
+not an enterprise certification or universal Node compatibility claim.
+
+
 A single-file browser IDE: editor, terminal, virtual filesystem, a Node-compatible
 worker runtime, concurrent npm-compatible package installer, and virtual-HTTP
 live preview. JavaScript executes 100% inside isolated browser Web Workers
@@ -35,7 +41,7 @@ o/runtime/worker-runtime.js  Node-compatible Web Worker runtime + concurrent npm
 o/runtime/stream-kit.js      streaming install kit (SHA-512, tar, gzip, byte ranges)
 o/runtime/frame-kernel.js    browser runtime kernel + SAB worker-pool package extractor
 o/embed/beownir-kernel.js    drop-in headless embed bundle
-netlify.toml                 zero-config static deploy (publish = o/site, COOP/COEP)
+netlify.toml                 verified static deploy (publish = dist/site, COOP/COEP)
 o/site/coi-sw.js             service worker: isolation headers + offline shell + SW preview
 o/fixtures/                  starter projects
 test/                        Node test suite (installer, runtime, shell, CLI, crypto, DNS, build, tooling)
@@ -608,39 +614,18 @@ queue — are written into the virtual project and run with `node app.js`.
 
 ## Deployment
 
-### Netlify (single file, no build step)
+### Netlify (verified static deployment)
 
-Connect the repository and deploy. There is nothing else to configure: the
-repository-root `netlify.toml` publishes `o/site` and sends the headers the
-runtime needs.
+The Git repository-root `netlify.toml` sets base `Beownir-final`. The build
+checks generated artifacts and stages only the public IDE, SDK, connected
+example and isolation/offline worker into `dist/site`. Visit `/` for the IDE
+and `/examples/` for the connected demo. Repository-subpath example links are
+preserved with redirects; the example's SDK URL is also relative.
 
-`o/site` also carries `coi-sw.js`, the preview service worker. It is fetched
-same-origin and must be served as JavaScript from the site root (the deploy
-step writes the file; do not bundle or rename it).
-
-```toml
-[build]
-  publish = "o/site"
-```
-
-Two details make or break this, and both are tested:
-
-- **The config must be at the repository root.** Netlify only reads
-  `netlify.toml` from the repository root unless the site's base directory is
-  changed. `o/netlify.toml` exists for deployments that set `base = "o"`; the two
-  files carry identical isolation headers and `test/deployment.test.mjs` fails if
-  they drift.
-- **COOP/COEP must arrive as headers.** `Cross-Origin-Opener-Policy:
-  same-origin` plus `Cross-Origin-Embedder-Policy: require-corp` is what makes
-  the page `crossOriginIsolated`, which unlocks `SharedArrayBuffer`,
-  multi-worker `worker_threads`, synchronous `child_process`, and parallel
-  SharedArrayBuffer package extraction. A static host that cannot set headers
-  still works: the page registers `coi-sw.js`, which re-serves responses with
-  isolation headers. Without either, the runtime cleanly falls back to
-  single-threaded Web mode.
-
-`/` and `/index.html` are sent with `Cache-Control: max-age=0, must-revalidate`,
-so a deploy is visible on the next visit instead of sitting behind a CDN copy.
+See [DEPLOYMENT.md](DEPLOYMENT.md) for settings, local verification, and shared
+loading-screen lifecycle details. Keep COOP/COEP response headers enabled for
+cross-origin isolation; without them the runtime uses its limited profile.
+No new service-worker routing is required by the loading UI.
 
 ### Opening the file directly
 
@@ -655,7 +640,7 @@ runs in virtual fallback mode.
 npm run serve:static        # http://localhost:8080
 ```
 
-`npm run serve:static` serves `o/site` with the exact COOP/COEP/CORP headers from
+`npm run serve:static` stages and serves `dist/site` with the exact COOP/COEP/CORP headers from
 `netlify.toml`, matching Netlify and Cloudflare Pages production behaviour.
 
 ## Limits
