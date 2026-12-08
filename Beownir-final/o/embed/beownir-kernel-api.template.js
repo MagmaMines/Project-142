@@ -368,8 +368,6 @@
         this._bootPerfStart = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
         this._setState('booting');
         const container = this._resolveContainer();
-        this._loading?.destroy();
-        if (this._options.loading !== false) this._loading = global.BeownirBootScreen.mount(document.body || document.documentElement);
         const frame = document.createElement('iframe');
         frame.id = CONTAINER_ID;
         frame.title = 'Beownir kernel';
@@ -388,7 +386,6 @@
         }, 600000);
         frame.addEventListener('load', () => {
           if (this._destroyed || this._frame !== frame || !frame.contentWindow) return;
-          this._loading?.update(25, 'Container frame connected…');
           const pair = new MessageChannel();
           this._channel = pair.port1;
           this._channel.onmessage = event => this._receive(event.data);
@@ -419,7 +416,6 @@
     }
 
     _teardown(state, reason) {
-      this._loading?.destroy();
       clearTimeout(this._bootTimer);
       this._bootTimer = null;
       this._setState(state);
@@ -500,7 +496,6 @@
       if (this._destroyed) return;
       clearTimeout(this._bootTimer);
       this._bootTimer = null;
-      this._loading?.fail(error);
       this._setState('failed');
       const wrapped = error instanceof Error ? error : new Error(String(error));
       this._rejectHostRequests(wrapped);
@@ -898,7 +893,6 @@
     }
 
     async mountPreview(iframe, { port = 3000, path = '/', inspector } = {}) {
-      await this._ready.promise;
       if (!iframe || typeof iframe.setAttribute !== 'function') throw new TypeError('mountPreview requires a target iframe element.');
       const targetPort = checkedPort(port);
       let currentPath = checkedPreviewPath(path);
@@ -995,9 +989,12 @@
         cancelLoad?.();
         currentPath = checkedPreviewPath(nextPath);
         previewLoading?.destroy();
+        iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
         previewLoading = this._options.loading === false ? null : global.BeownirBootScreen.mount(iframe, { frame: true, phase: 'preview', message: 'Connecting virtual app…' });
         try {
+          await this._ready.promise;
           const srcdoc = await this._buildPreviewSrcdoc(targetPort, currentPath, token);
+          await previewLoading?.ready;
           if (disposed || sequence !== loadSequence) throw new Error('Preview load was cancelled.');
           previewLoading?.update(75, 'Loading app document…');
           // Permit JS submit events; CSP form-action 'none' still blocks native
@@ -1010,7 +1007,7 @@
             cancelLoad = () => { cleanup(); reject(new Error('Preview load was cancelled.')); };
             iframe.addEventListener('load', onLoad, { once: true });
           });
-          iframe.srcdoc = srcdoc;
+          iframe.srcdoc = this._options.loading === false ? srcdoc : global.BeownirBootScreen.decoratePreview(srcdoc);
           await loaded;
           previewLoading?.complete();
         } catch (error) { if (!disposed && sequence === loadSequence) previewLoading?.fail(error); throw error; }
@@ -1165,7 +1162,6 @@
           break;
         }
         case 'connected': {
-          this._loading?.update(45, 'Preparing compiler and workspace…');
           const channel = this._channel;
           /* The wasm asset ships gzipped (as in the IDE); decompress it here
            * before handing it to the kernel. This is async, and the kernel
@@ -1183,7 +1179,6 @@
               embeddedEsbuildBrowser: browser,
               embeddedPako: BUILD.pako,
             };
-            this._loading?.update(75, 'Initializing runtime…');
             channel.postMessage(init, [wasm.buffer]);
           }).catch(error => this._fail(error));
           break;
@@ -1240,7 +1235,6 @@
           this._setState('ready');
           this._booted.resolve(this);
           this._ready.resolve(this);
-          this._loading?.complete();
           break;
         }
         case 'stdout':

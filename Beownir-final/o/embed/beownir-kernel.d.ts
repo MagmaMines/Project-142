@@ -16,7 +16,7 @@ export interface BeownirKernelOptions {
   profiler?: boolean | { enabled?: boolean; maxSpans?: number };
   hostFetch?: (url: string, init?: { method?: string; headers?: Record<string, string>; body?: unknown }) => Promise<Response>;
   autostart?: boolean;
-  /** Shared startup screen, dismissed only on runtime readiness. Default true. */
+  /** Show startup inside mounted port-preview iframes only. Default true; never covers the host page. */
   loading?: boolean;
 }
 

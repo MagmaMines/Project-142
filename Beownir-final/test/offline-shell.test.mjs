@@ -33,7 +33,7 @@ function fakeCache() {
 function boot({ online = true, cache = fakeCache(), existingCaches = [] } = {}) {
   const listeners = new Map();
   const posted = [];
-  const stores = new Map([[ 'beownir-shell-v4', cache ]]);
+  const stores = new Map([[ 'beownir-shell-v5', cache ]]);
   for (const name of existingCaches) stores.set(name, fakeCache());
   const self = {
     location: { origin: 'https://ide.example.test' },
@@ -79,13 +79,13 @@ test('the worker parses and registers both jobs', () => {
   assert.ok(worker.listeners.has('fetch'), 'fetch listener');
   assert.ok(worker.listeners.has('message'), 'message listener');
   assert.match(source, /Cross-Origin-Embedder-Policy/);
-  assert.match(source, /beownir-shell-v4/);
+  assert.match(source, /beownir-shell-v5/);
 });
 
 test('install precaches the shell and drops stale cache versions', async () => {
   const worker = boot({ existingCaches: ['beownir-shell-v2'] });
   await worker.dispatch('install', {});
-  const cache = worker.stores.get('beownir-shell-v4');
+  const cache = worker.stores.get('beownir-shell-v5');
   const urls = [...cache.entries.keys()];
   assert.ok(urls.some(url => url.endsWith('/') || url.endsWith('/index.html')), 'the shell is cached');
   assert.equal(worker.stores.has('beownir-shell-v2'), false, 'old shells are removed');
@@ -95,7 +95,7 @@ test('a navigation boots from cache when the network is down', async () => {
   const worker = boot();
   await worker.dispatch('install', {});
   worker.self.location.origin = 'https://ide.example.test';
-  const offline = boot({ online: false, cache: worker.stores.get('beownir-shell-v4') });
+  const offline = boot({ online: false, cache: worker.stores.get('beownir-shell-v5') });
   await offline.dispatch('install', {});
   const event = await offline.dispatch('fetch', { request: navigation('https://ide.example.test/') });
   const response = await event.response;
@@ -116,7 +116,7 @@ test('cross-origin and range requests are never cached', async () => {
   const worker = boot();
   await worker.dispatch('fetch', { request: new Request('https://registry.npmjs.org/next') });
   await worker.dispatch('fetch', { request: new Request('https://ide.example.test/shell.js', { headers: { range: 'bytes=0-1023' } }) });
-  const cache = worker.stores.get('beownir-shell-v4');
+  const cache = worker.stores.get('beownir-shell-v5');
   assert.equal(cache.entries.size, 0, 'nothing was written to the shell cache');
   assert.ok(worker.fetchCalls.some(url => url.includes('registry.npmjs.org')));
 });
@@ -129,7 +129,7 @@ test('message commands report and clear the shell cache', async () => {
   await worker.dispatch('message', { data: { type: 'status' }, source: source_ });
   assert.equal(replies[0].type, 'shell-status');
   assert.ok(replies[0].cached >= 1);
-  assert.equal(replies[0].version, 'beownir-shell-v4');
+  assert.equal(replies[0].version, 'beownir-shell-v5');
   await worker.dispatch('message', { data: { type: 'clear-cache' }, source: source_ });
   assert.equal(replies.at(-1).type, 'shell-cleared');
   await worker.dispatch('message', { data: { type: 'skip-waiting' } });
@@ -137,7 +137,7 @@ test('message commands report and clear the shell cache', async () => {
 });
 
 
-test('uncached offline navigation serves shared error screen, never fake readiness', async () => {
+test('uncached offline IDE navigation serves a plain error without app loading UI', async () => {
   const worker = boot({ online: false });
   const event = await worker.dispatch('fetch', { request: navigation('https://ide.example.test/') });
   const response = await event.response;
@@ -145,7 +145,7 @@ test('uncached offline navigation serves shared error screen, never fake readine
   assert.match(response.headers.get('content-type'), /text\/html/);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   const html = await response.text();
-  assert.match(html, /Powered by Beyoneer\.xyz/);
+  assert.doesNotMatch(html, /Powered by Beyoneer\.xyz|data-beownir-boot/);
   assert.match(html, /Offline and no cached workspace/);
   assert.doesNotMatch(html, /Math\.random|setTimeout/);
 });

@@ -45,28 +45,25 @@ npm run e2e:example
 
 `o/runtime/boot-screen.js` is the source of truth for the supplied black pixel
 logo screen, green/blue message, segmented bar, and **Powered by Beyoneer.xyz**
-footer. It is embedded into the IDE, SDK, and existing service worker's offline
-fallback; there are no extra logo/font/CDN downloads. The runtime and API names
-remain unchanged.
+footer. Its display is restricted to the **port-preview iframe** (SDK, IDE,
+and popup app frames), including app-preview documents served by the existing
+service worker. It never covers the IDE or an SDK host page. There are no
+extra logo/font/CDN downloads, and runtime/API names remain unchanged.
 
-- Container percentages are **startup stage milestones**, not download-byte or
-  remaining-time estimates. The screen does not simulate progress or use a
-  timer to announce readiness.
-- A successful container boot removes its screen only when the worker reports
-  ready. Preview loading finishes when the document loads and its bridge is
-  attached—not when arbitrary application hydration/business logic completes.
-- `beyoneer:ready` is dispatched on the host window with `event.detail.phase`
-  equal to `container` or `preview`. It is a notification, not a command to
-  force readiness. Prefer `kernel.whenReady()` for SDK control flow.
-- Errors remain visible with a Dismiss button; they never dispatch success.
-  Stop/destroy removes the container screen. Screen styles live in a shadow
-  root so project or host CSS does not affect them.
-- SDK hosts that supply their own loading interface can use
-  `BeownirKernel.create({ loading: false })`. This disables SDK container and
-  preview loading UI without changing execution behavior.
-- A service worker has no DOM. It cannot display a screen inside itself. Its
-  uncached-offline response is a 503 HTML document carrying the same component
-  and an explicit reconnect error. Cached offline shells still boot normally.
+- Percentages are **startup stage milestones**, not time/download estimates.
+  Readiness is never announced by a simulated progress timer.
+- The preview iframe displays the component during backend retrieval and app
+  document resource loading. Completion is document load/bridge attachment,
+  not arbitrary framework hydration/business readiness.
+- `beyoneer:ready` on the host window has `event.detail.phase: 'preview'`.
+  Container startup has no screen/event; use `kernel.whenReady()` instead.
+- Preview errors remain inside the iframe with a Dismiss button. The component
+  uses a shadow root so app CSS does not alter its styling.
+- `BeownirKernel.create({ loading: false })` disables SDK preview loading UI,
+  without changing execution behavior.
+- A service worker has no DOM. It injects the component into app-preview HTML
+  only. An uncached offline IDE navigation returns a plain 503 reconnect error,
+  not a branded loading page. Cached offline shells still boot normally.
 
 This hardens specific loading, lifecycle, offline, and deployment paths. It is
 not enterprise certification or a claim of universal framework/Node/browser

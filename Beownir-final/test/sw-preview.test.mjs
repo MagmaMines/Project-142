@@ -155,12 +155,14 @@ test('an invalid port under the preview prefix is rejected even for a claimed cl
   assert.equal(worker.posted.length, 1, 'an invalid port must not reach the IDE tab');
 });
 
-test('preview HTML documents get the WebSocket shim injected; other responses do not', async () => {
+test('preview HTML documents get the iframe loader and WebSocket shim; other responses do not', async () => {
   const tab = kernelTab();
   const worker = loadWorker({ windows: [tab] });
   const doc = await worker.fetchEvent(ORIGIN + '/__beownir_preview__/3000/', 'GET', undefined, { headers: { 'sec-fetch-dest': 'iframe' } }).answer();
   const text = await doc.text();
   assert.match(text, /__beownirSwWsShim/);
+  assert.match(text, /Powered by Beyoneer\.xyz/);
+  assert.match(text, /previewLoading\.destroy\(\)/);
   assert.match(text, /BroadcastChannel\('beownir-preview-ws'\)/);
   assert.equal(doc.headers.get('content-length'), null, 'stale content-length must be dropped');
   const plain = await worker.fetchEvent(ORIGIN + '/__beownir_preview__/3000/', 'GET').answer();

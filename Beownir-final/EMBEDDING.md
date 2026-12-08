@@ -335,20 +335,26 @@ Read `DEV_WORKFLOWS.md` for versions/results and `ENTERPRISE_READINESS.md` for
 remaining security, SQL durability, compiler and release limitations. No claim
 of complete Node polyfills or universal/enterprise-certified compatibility is made.
 
-## Shared startup screen
+## Port-preview loading screen
 
-The SDK carries the same pixel-logo loading component as the IDE and existing
-service worker's offline fallback. Its footer is `Powered by Beyoneer.xyz`;
-this does not rename the runtime or any public API. Container completion is
-tied to `kernel.whenReady()`. Preview completion means document load/bridge
-attachment, not arbitrary application hydration. Percentage values are stage
-milestones, not elapsed-time estimates.
+The shared pixel-logo loading screen appears **inside the port-preview iframe
+only**, when `mountPreview()` opens or reloads an app. Starting the SDK or the
+IDE never covers its host page. The footer remains `Powered by Beyoneer.xyz`;
+this does not rename the runtime or any public API.
 
-Hosts with their own loading UI can use `BeownirKernel.create({ loading: false })`.
-The default screen is removed on readiness/stop/destroy; failure remains
-visible with a Dismiss action. `beyoneer:ready` on the host window includes
-`detail.phase` (`container` or `preview`) and is never fired by a timer.
-See `DEPLOYMENT.md` for deploying the SDK example under a URL prefix.
+The iframe shows the screen while waiting for the backend and while the actual
+app document's scripts/styles/images load. It disappears at document load and
+bridge attachment—not arbitrary framework hydration or business readiness.
+Percentages are stage milestones, not elapsed-time estimates. Errors stay
+inside the iframe with a Dismiss action. `beyoneer:ready` on the host window has
+`detail.phase: 'preview'`; container boot no longer emits this UI event. Use
+`kernel.whenReady()` for runtime boot state.
+
+Hosts with their own preview loading UI can use
+`BeownirKernel.create({ loading: false })`. The existing service worker adds
+the same component to app-preview documents, not to the IDE shell or ordinary
+page navigation. An uncached offline IDE request returns a plain reconnect
+error. See `DEPLOYMENT.md` for URL-prefix deployment details.
 
 ## Workspace recovery, acknowledged writes and diagnostics
 

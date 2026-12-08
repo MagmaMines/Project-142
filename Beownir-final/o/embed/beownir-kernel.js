@@ -18,8 +18,8 @@
  *
  * Public surface: window.BeownirKernel (see EMBEDDING.md).
  */
-/* Shared loading surface. Runs in a document or service worker; no network,
- * timers, simulated completion, runtime rename, or project-code evaluation. */
+/* Shared preview-only loading surface. No simulated completion, runtime
+ * rename, host-page overlay, or project-code evaluation. */
 (function installBeownirBootScreen(global) {
   "use strict";
   if (global.BeownirBootScreen) return;
@@ -73,7 +73,58 @@
         }
       }
   }
+  const scriptTag = code => '<script>' + ('(function(){' + code + '})();').replace(/<\/script/gi, '<\\/script') + '<' + '/script>';
+  // Render inside the preview browsing context, never as a host-page overlay.
+  function mountFrame(frame, options) {
+    const view = frame.ownerDocument.defaultView;
+    const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+    let ended = false, resolveReady, rejectReady;
+    let state = { value: 5, text: options.message || 'Connecting virtual app…' };
+    const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+    ready.catch(() => {});
+    const send = () => { if (!ended) frame.contentWindow?.postMessage({ type: 'beownir-preview-loading', token, ...state }, '*'); };
+    const receive = event => {
+      if (event.source !== frame.contentWindow || event.data?.type !== 'beownir-preview-loading-ready' || event.data.token !== token) return;
+      clearTimeout(timer); send(); resolveReady();
+    };
+    const timer = setTimeout(() => { rejectReady(new Error('Preview loading document was blocked by iframe/CSP permissions.')); }, 60000);
+    view.addEventListener('message', receive);
+    const code = '(' + installBeownirBootScreen.toString() + ')(globalThis);' +
+      'const loading=BeownirBootScreen.mount(document.documentElement,{phase:"preview"});' +
+      'const token=' + JSON.stringify(token) + ';' +
+      'addEventListener("message",event=>{const m=event.data;if(event.source!==parent||m?.type!=="beownir-preview-loading"||m.token!==token)return;if(m.destroy)loading.destroy();else if(m.error)loading.fail(m.error);else loading.update(m.value,m.text);});' +
+      'addEventListener("load",()=>parent.postMessage({type:"beownir-preview-loading-ready",token},"*"),{once:true});';
+    frame.onload = null;
+    frame.removeAttribute('src');
+    frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><title>Loading app</title></head><body style="margin:0;background:#000">' + scriptTag(code) + '</body></html>';
+    frame.hidden = false;
+    const destroy = () => {
+      if (ended) return;
+      frame.contentWindow?.postMessage({ type: 'beownir-preview-loading', token, destroy: true }, '*');
+      ended = true; clearTimeout(timer); view.removeEventListener('message', receive);
+      rejectReady(new Error('Preview loading was cancelled.'));
+    };
+    return Object.freeze({
+      element: frame, ready, destroy,
+      update(value, text) { if (ended || state.error) return; state = { value: Math.max(state.value, Math.min(95, Number(value) || 0)), text: String(text || state.text) }; send(); },
+      fail(error) { if (ended) return; state = { ...state, error: String(error?.message || error || 'Preview failed') }; send(); },
+      complete() { if (ended || state.error) return; destroy(); view.dispatchEvent(new view.CustomEvent('beyoneer:ready', { detail: { phase: 'preview' } })); },
+    });
+  }
+  // Keep the loader in the actual app document until its load event (including
+  // module/style/image loads), not just while the virtual HTTP request runs.
+  function decoratePreview(html) {
+    const code = '(' + installBeownirBootScreen.toString() + ')(globalThis);' +
+      'const previewLoading=BeownirBootScreen.mount(document.documentElement,{phase:"preview",message:"Loading app document…"});' +
+      'previewLoading.update(75);addEventListener("load",()=>previewLoading.destroy(),{once:true});';
+    const script = scriptTag(code);
+    if (/<head\b[^>]*>/i.test(html)) return html.replace(/<head\b[^>]*>/i, match => match + script);
+    if (/<html\b[^>]*>/i.test(html)) return html.replace(/<html\b[^>]*>/i, match => match + '<head>' + script + '</head>');
+    const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+    return (doctype ? doctype[0] : '<!doctype html>') + '<head>' + script + '</head>' + (doctype ? html.slice(doctype[0].length) : html);
+  }
   function mount(target, options = {}) {
+    if (options.frame) return mountFrame(target, options);
     const doc = target.ownerDocument || target;
     const host = doc.createElement("div");
     host.setAttribute("data-beownir-boot", "");
@@ -82,42 +133,18 @@
       : "position:fixed;inset:0;z-index:2147483000;background:#000";
     const root = host.attachShadow({ mode: "open" });
     root.innerHTML = "<style>" + css + "</style>" + markup;
-    (options.frame ? doc.body : target).appendChild(host);
+    target.appendChild(host);
     draw(root.querySelector("canvas"));
     const bar = root.querySelector(".bar"),
       pct = root.querySelector(".pct"),
       stage = root.querySelector(".stage");
     let progress = 0,
       ended = false,
-      failed = false,
-      observer = null;
+      failed = false;
     const view = doc.defaultView;
-    const position = () => {
-      if (!options.frame) return;
-      const r = target.getBoundingClientRect();
-      host.style.inset = "auto";
-      host.style.left = r.left + "px";
-      host.style.top = r.top + "px";
-      host.style.width = r.width + "px";
-      host.style.height = r.height + "px";
-    };
-    if (options.frame) {
-      position();
-      view.addEventListener("resize", position);
-      view.addEventListener("scroll", position, true);
-      if (view.ResizeObserver) {
-        observer = new view.ResizeObserver(position);
-        observer.observe(target);
-      }
-    }
     const destroy = () => {
       if (ended) return;
       ended = true;
-      observer?.disconnect();
-      if (options.frame) {
-        view.removeEventListener("resize", position);
-        view.removeEventListener("scroll", position, true);
-      }
       host.remove();
     };
     const update = (value, text) => {
@@ -161,21 +188,11 @@
       },
     });
   }
-  // Workers cannot render DOM. Their offline fallback is a document carrying
-  // this exact component, not a second copy of the UI or a false ready timer.
+  // A missing IDE shell is a page-level offline error, not app startup.
   function offlineDocument() {
-    const code =
-      "(" +
-      installBeownirBootScreen.toString() +
-      ')(globalThis);BeownirBootScreen.mount(document.body).fail("Offline and no cached workspace is available. Reconnect and reload this page.");';
-    return (
-      '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Runtime unavailable</title><body style="margin:0;background:#000"><script>' +
-      code +
-      "<" +
-      "/script></body></html>"
-    );
+    return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Offline</title><body><h1>Offline</h1><p>Offline and no cached workspace is available. Reconnect and reload this page.</p></body></html>';
   }
-  global.BeownirBootScreen = Object.freeze({ mount, offlineDocument });
+  global.BeownirBootScreen = Object.freeze({ mount, decoratePreview, offlineDocument });
 })(typeof globalThis !== "undefined" ? globalThis : self);
 
 /* Versioned workspace backups and opt-in IndexedDB checkpoints.
@@ -953,8 +970,6 @@
         this._bootPerfStart = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
         this._setState('booting');
         const container = this._resolveContainer();
-        this._loading?.destroy();
-        if (this._options.loading !== false) this._loading = global.BeownirBootScreen.mount(document.body || document.documentElement);
         const frame = document.createElement('iframe');
         frame.id = CONTAINER_ID;
         frame.title = 'Beownir kernel';
@@ -973,7 +988,6 @@
         }, 600000);
         frame.addEventListener('load', () => {
           if (this._destroyed || this._frame !== frame || !frame.contentWindow) return;
-          this._loading?.update(25, 'Container frame connected…');
           const pair = new MessageChannel();
           this._channel = pair.port1;
           this._channel.onmessage = event => this._receive(event.data);
@@ -1004,7 +1018,6 @@
     }
 
     _teardown(state, reason) {
-      this._loading?.destroy();
       clearTimeout(this._bootTimer);
       this._bootTimer = null;
       this._setState(state);
@@ -1085,7 +1098,6 @@
       if (this._destroyed) return;
       clearTimeout(this._bootTimer);
       this._bootTimer = null;
-      this._loading?.fail(error);
       this._setState('failed');
       const wrapped = error instanceof Error ? error : new Error(String(error));
       this._rejectHostRequests(wrapped);
@@ -1483,7 +1495,6 @@
     }
 
     async mountPreview(iframe, { port = 3000, path = '/', inspector } = {}) {
-      await this._ready.promise;
       if (!iframe || typeof iframe.setAttribute !== 'function') throw new TypeError('mountPreview requires a target iframe element.');
       const targetPort = checkedPort(port);
       let currentPath = checkedPreviewPath(path);
@@ -1580,9 +1591,12 @@
         cancelLoad?.();
         currentPath = checkedPreviewPath(nextPath);
         previewLoading?.destroy();
+        iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
         previewLoading = this._options.loading === false ? null : global.BeownirBootScreen.mount(iframe, { frame: true, phase: 'preview', message: 'Connecting virtual app…' });
         try {
+          await this._ready.promise;
           const srcdoc = await this._buildPreviewSrcdoc(targetPort, currentPath, token);
+          await previewLoading?.ready;
           if (disposed || sequence !== loadSequence) throw new Error('Preview load was cancelled.');
           previewLoading?.update(75, 'Loading app document…');
           // Permit JS submit events; CSP form-action 'none' still blocks native
@@ -1595,7 +1609,7 @@
             cancelLoad = () => { cleanup(); reject(new Error('Preview load was cancelled.')); };
             iframe.addEventListener('load', onLoad, { once: true });
           });
-          iframe.srcdoc = srcdoc;
+          iframe.srcdoc = this._options.loading === false ? srcdoc : global.BeownirBootScreen.decoratePreview(srcdoc);
           await loaded;
           previewLoading?.complete();
         } catch (error) { if (!disposed && sequence === loadSequence) previewLoading?.fail(error); throw error; }
@@ -1750,7 +1764,6 @@
           break;
         }
         case 'connected': {
-          this._loading?.update(45, 'Preparing compiler and workspace…');
           const channel = this._channel;
           /* The wasm asset ships gzipped (as in the IDE); decompress it here
            * before handing it to the kernel. This is async, and the kernel
@@ -1768,7 +1781,6 @@
               embeddedEsbuildBrowser: browser,
               embeddedPako: BUILD.pako,
             };
-            this._loading?.update(75, 'Initializing runtime…');
             channel.postMessage(init, [wasm.buffer]);
           }).catch(error => this._fail(error));
           break;
@@ -1825,7 +1837,6 @@
           this._setState('ready');
           this._booted.resolve(this);
           this._ready.resolve(this);
-          this._loading?.complete();
           break;
         }
         case 'stdout':
