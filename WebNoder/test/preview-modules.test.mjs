@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const source = fs.readFileSync(new URL('../o/runtime/preview-bridge.js', import.meta.url), 'utf8');
+const lexer = source.slice(source.indexOf('  function decodeStringLiteral'), source.indexOf('  async function resolveSpecifier'));
+const rewrite = source.slice(source.indexOf('  async function rewriteModule'), source.indexOf('  function loadModule('));
+const metadata = source.slice(source.indexOf('  const importMetaCache'), source.indexOf('  window.__webnoderDynamicImport ='));
+const scope = { URL, base: new URL('http://localhost:5173/nested/index.html'), window: null,
+  DEPTH_LIMIT: 16, moduleKey: url => url.pathname + url.search, resolveSpecifier: async spec => spec };
+scope.window = scope;
+vm.createContext(scope);
+vm.runInContext(lexer + rewrite + metadata + '\nglobalThis.rewrite = rewriteModule; globalThis.scan = scanModuleImports;', scope);
+
+const importer = 'http://localhost:5173/nested/main.js?version=1';
+
+test('preview import.meta uses the original HTTP module URL, not its blob URL', async () => {
+  const transformed = await scope.rewrite(`(() => {
+    const meta = import /* comment */ . meta;
+    return [meta.url, new URL(meta.url).hostname, new URL(meta.url).port,
+      meta === import.meta, import.meta.resolve('./child.js'), Object.getPrototypeOf(meta) === null];
+  })()`, importer, 0, new Set());
+  const values = vm.runInContext(transformed, scope);
+  assert.deepEqual([...values], [importer, 'localhost', '5173', true, 'http://localhost:5173/nested/child.js', true]);
+});
+
+test('preview lexer leaves strings, comments, regexes and property names alone', async () => {
+  const unchanged = `const literal = 'import.meta.url';
+    const re = /import.meta/;
+    // import.meta
+    /* import.meta */
+    const obj = { import: { meta: 'property' } };
+    obj.import.meta;
+    const template = \`import.meta.url\`;`;
+  assert.equal(await scope.rewrite(unchanged, importer, 0, new Set()), unchanged);
+  const embedded = await scope.rewrite('`URL=${import.meta.url}`', importer, 0, new Set());
+  assert.equal(vm.runInContext(embedded, scope), 'URL=' + importer);
+});
+
+test('dynamic imports carry their importing module URL instead of resolving at the preview root', async () => {
+  scope.__webnoderDynamicImport = async (spec, from) => new URL(spec, from).href;
+  const transformed = await scope.rewrite(`import('./lazy.js')`, importer, 0, new Set());
+  assert.equal(await vm.runInContext(transformed, scope), 'http://localhost:5173/nested/lazy.js');
+  const methods = `const obj = { import(value) { return value; } }; obj.import('literal');`;
+  assert.equal(await scope.rewrite(methods, importer, 0, new Set()), methods);
+});

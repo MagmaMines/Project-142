@@ -1,0 +1,114 @@
+{
+  "format": "webnoder-browser-matrix/1",
+  "environment": {
+    "platform": "linux",
+    "arch": "x64",
+    "node": "v22.22.3",
+    "playwright": "1.65.1"
+  },
+  "sdkSha256": "733918aa56c0ad5d4be7a1a224d52bf3ed7213ff2afe65776a7f73aa26a0eeeb",
+  "suiteSha256": "e2c330e36b67a26ce3d174718bc0786227bee87b78b7c11541e690bff54e87e2",
+  "browsers": [
+    {
+      "name": "chromium",
+      "version": "158.0.8127.0",
+      "status": "passed",
+      "verifiedGroups": [
+        "loading-lifecycle",
+        "sdk-files-commands",
+        "persistence-sql",
+        "http-preview-input",
+        "frameworks",
+        "host-portability"
+      ],
+      "tests": [
+        {
+          "id": "loading",
+          "group": "loading-lifecycle",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 5368
+        },
+        {
+          "id": "starter",
+          "group": "sdk-files-commands",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 3951
+        },
+        {
+          "id": "recovery",
+          "group": "persistence-sql",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 4153
+        },
+        {
+          "id": "ide-input",
+          "group": "http-preview-input",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6641
+        },
+        {
+          "id": "react-api",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 10687
+        },
+        {
+          "id": "react-api-ide",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 15318
+        },
+        {
+          "id": "sql-example",
+          "group": "persistence-sql",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 52422
+        },
+        {
+          "id": "http-socket",
+          "group": "http-preview-input",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 1332
+        },
+        {
+          "id": "nuxt",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 78134
+        },
+        {
+          "id": "host-portability",
+          "group": "host-portability",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 5270
+        }
+      ]
+    },
+    {
+      "name": "firefox",
+      "version": null,
+      "status": "blocked",
+      "verifiedGroups": [],
+      "tests": [],
+      "reason": "Browser could not launch in this environment; no runtime support result. Install its Playwright browser and system dependencies."
+    },
+    {
+      "name": "webkit",
+      "version": null,
+      "status": "blocked",
+      "verifiedGroups": [],
+      "tests": [],
+      "reason": "Browser could not launch in this environment; no runtime support result. Install its Playwright browser and system dependencies."
+    }
+  ]
+}

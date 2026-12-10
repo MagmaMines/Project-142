@@ -1,7 +1,7 @@
 # Static deployment: verified IDE, SDK, and connected example.
 # Build copies only allowlisted public assets into dist/site.
 [build]
-  base = "Beownir-final"
+  base = "WebNoder"
   publish = "dist/site"
   command = "node tools/deploy-files.mjs && node tools/build-standalone.mjs --check && node tools/build-embed.mjs --check && node tools/stage-site.mjs"
   [build.environment]

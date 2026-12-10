@@ -1,0 +1,228 @@
+# Browser runtime API reference
+
+Use this SDK to connect your own web IDE or host application to the WebNoder
+browser runtime. This is a client-side JS/WASM runtime, **not a remote
+execution REST service** and not full native Node. The public surface is
+`WebNoderKernel` / `create()` from `webnoder` (types in
+`o/embed/webnoder-kernel.d.ts`); it is proprietary, © Beyoneer XYZ team —
+see [LICENSE](LICENSE) and [Terms of Service](TERMS_OF_SERVICE.md).
+
+- [Web IDE integration walkthrough](WEB_IDE_INTEGRATION.md)
+- [Embedding and adapters](EMBEDDING.md)
+- [Recovery and checkpoint contract](WORKSPACE_RECOVERY.md)
+- Authoritative types: `o/embed/webnoder-kernel.d.ts`
+
+## Import and create
+
+Self-host the two files in the same directory for browser ESM:
+
+```js
+import { create, capabilities, WorkspaceStore } from '/runtime/kernel.mjs';
+// /runtime/webnoder-kernel.js must sit next to kernel.mjs.
+const kernel = create({ autostart: false, storageNamespace: 'project-123' });
+await kernel.start();
+```
+
+For the internal local SDK package use `import { create } from 'webnoder'` in
+client-side code. For a classic script load `webnoder-kernel.js`, then use
+`WebNoderKernel.create()`. Do not mix SDK versions in the same page: the browser
+global registration is idempotent and the first loaded copy wins.
+
+`create(options)` / `new WebNoderKernel(options)` accepts:
+
+| Option | Contract |
+| --- | --- |
+| `files` | Initial file map; relative paths resolve under `/project`; text or `{ c, d }`/`{ content, directory }` entries; null deletes |
+| `autostart` | Default true; false lets you restore an offline workspace before boot |
+| `bootTimeoutMs` | Boot handshake deadline in ms, default 600000; lower it to fail fast when a strict host CSP (`script-src` without `'unsafe-inline'`) blocks the kernel's srcdoc bootstrap |
+| `container` | HTMLElement or selector for the hidden runtime iframe, not the app preview |
+| `limits` | `{ bytes, perFile, entries }` workspace budgets; not hard CPU/heap isolation |
+| `network` | `{ allowedFetchDomains, corsProxy, useHostProxy }`; see EMBEDDING network policy |
+| `hostFetch` | Optional host fetch implementation for allowed external requests; never expose privileged credentials to untrusted project code |
+| `storageNamespace` | Stable, project-specific preview storage namespace; not a durable workspace checkpoint |
+| `loading` | Default true; show the shared loading screen **inside mounted port-preview iframes only**. Never covers the host page. False opts out of SDK preview loading |
+| `previewOrigin`, `previewSessionId` | Optional configured HTTP(S) preview origin/template; URL generation does not provision DNS, TLS, hosting, or a proxy |
+| `profiler` | Boolean or `{ enabled, maxSpans }` |
+
+`version` is the SDK version. `capabilities()` reports browser capabilities;
+use `kernel.diagnostics()` for runtime support and warnings. A true browser
+capability does not prove complete Node or framework support.
+
+## Lifecycle and events
+
+| API | Returns / behavior |
+| --- | --- |
+| `start()` | Promise of this kernel when booted; can restart a stopped instance, not a destroyed one |
+| `whenReady()` | Promise of this kernel after readiness; handle rejection |
+| `stop()` | Stops the whole runtime; synchronous, not a checkpoint operation |
+| `destroy()` | Permanently tears down the instance; also destroy preview/inspector handles you own |
+| `state`, `ready`, `ports` | Current state, ready boolean, copied array of listening virtual ports |
+| `on(type, handler)` | Unsubscribe function; attach before boot to capture startup output |
+| `off(type, handler)` | Remove handler and return this kernel |
+| `diagnostics()` | Version/state/ports/pending counts/capabilities/support/warnings; no source file bodies or environment values |
+
+Known events have typed payloads (`WebNoderEventMap`):
+
+| Event | Payload |
+| --- | --- |
+| `state` | `{ state }` |
+| `stdout`, `stderr` | `{ data }` strings; terminal output can include ANSI escapes |
+| `question` | `{ data, pid? }`; an interactive input prompt |
+| `questionend` | Empty object |
+| `server` | `{ port, listening }`; fires for both open and close |
+| `error` | `{ error }`; display safely, not with innerHTML |
+| `exit` | `{ id, code, stdout, stderr }` for a completed submitted command |
+| `files` | `{ files, versions? }` patches; null means deleted |
+| `kernel-processes` | `{ processes }` with pid/ppid/state/command/cwd/ports |
+| `preview-console` | `{ port, level, args }` |
+
+Other protocol events may be forwarded with unknown payloads for forward
+compatibility. Do not use private `_channel`, `_receive`, or `_files` fields as
+an integration API. `beyoneer:ready` is a **window UI event** for completed
+preview loads (`detail.phase: 'preview'`), not runtime boot readiness.
+
+## Filesystem
+
+| API | Contract |
+| --- | --- |
+| `writeFile(path, text)` | Promise `{ path }`; acknowledged canonical VFS write |
+| `writeFileBytes(path, bytes)` | Promise `{ path }`; Uint8Array/ArrayBuffer/view or supported binary-wire string |
+| `setFiles(map)` | Promise `{ files }`; **replaces** the workspace selection, not a patch. Missing host files are removed; do not call on every keystroke |
+| `removeFile(path)` | Promise `{ path }`; recursively remove directory entries |
+| `readFile(path)` | Text from host mirror, or null for missing/binary files |
+| `readFileBytes(path)` | Uint8Array from host mirror, or null |
+| `exists(path)` | Boolean from the host mirror |
+| `files` | Detached copy of the host mirror, not a mutable live VFS |
+| `normalisePath(input, { relativeTo? })` | Exported path normalizer |
+
+Await mutations before running a dependent command. Acknowledgment is not a
+durable disk commit. Worker-written files sync back asynchronously; mirror
+reads are not an atomic checkpoint. Use `createWorkspaceBackup()` for a
+canonical snapshot after quiescing writers. `/project/node_modules` and runtime
+scratch space are dependency-owned; a project restore is not a dependency
+installation restore.
+
+## Commands, input, and stopping
+
+```js
+const unsubscribe = kernel.on('stdout', ({ data }) => terminal.write(data));
+const result = await kernel.run('node task.cjs', {
+  timeoutMs: 30000,
+  maxOutputChars: 1024 * 1024,
+  signal: controller.signal,
+});
+if (result.code !== 0) console.error(result.stderr);
+unsubscribe();
+```
+
+`run(command, options)` resolves `WebNoderRunResult`: `{ code, stdout, stderr,
+cwd?, outputTruncated }`. Nonzero shell exit is a resolved result; protocol,
+timeout, and abort failures reject. Capture defaults to 1 Mi characters; max
+is 16 Mi. `onData({ stream, data })` is an alternative streaming callback; do
+not also print the same chunks from stdout/stderr events unless desired.
+
+- Serialize foreground terminal commands. The SDK is not a full PTY.
+- `run('npm run dev &')` / `run('node server.cjs &')` starts a supported
+  background command and returns control. A foreground server command may
+  never resolve while serving normally.
+- `sendInput(text)` forwards stdin. Send a newline when submitting a line.
+- `kill(pid, signal = 'SIGTERM', { all? })` resolves a boolean acknowledging
+  submission, not confirmed process exit. For all child processes use
+  `kill(0, 'SIGKILL', { all: true })` and wait for relevant ports to close.
+- `run` timeout/abort **stops the entire kernel once submitted**, because
+  arbitrary JS cannot safely be interrupted in place. It is not per-command
+  rollback. `timeoutMs` applies after submission, not to initial boot waiting.
+  Call `whenReady()` first and handle boot failure separately.
+
+## Virtual HTTP and preview
+
+```js
+await kernel.run('node server.cjs &');
+await kernel.waitForServer(3000, { path: '/health', timeoutMs: 15000 });
+const response = await kernel.http('http://localhost:3000/api/items', {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ name: 'Example' }), timeoutMs: 5000,
+  signal: controller.signal,
+});
+const mounted = await kernel.mountPreview(iframe, { port: 3000 });
+await mounted.reload('/');
+// When replacing/unmounting this preview:
+mounted.destroy();
+```
+
+| API | Contract |
+| --- | --- |
+| `http(input, init?)` | Promise `WebNoderHttpResponse`: `{ status, headers, bytes, body }`; status >=400 is not automatically rejected |
+| `httpJson(input, init?)` | Parses JSON; rejects HTTP status >=400 and invalid JSON |
+| `waitForServer(port, { path, timeoutMs, intervalMs, signal })` | Requires actual listen notification and a health response <500; a 404 counts as responsive, so choose a meaningful health path |
+| `mountPreview(iframe, { port, path, inspector })` | Promise `MountedPreviewHandle`; bridges app fetch/forms/assets/console/virtual sockets; do not set iframe.src to localhost |
+| `MountedPreviewHandle.reload(path?)` | Promise of the reloaded document/bridge |
+| `MountedPreviewHandle.destroy()` | Dispose preview listeners/sockets/inspector attachment; does not kill the server or erase files |
+| `resolvePreviewUrl(port, path?)` | Generate a URL for an existing configured routing setup; by itself not a substitute for mountPreview |
+| `setNetworkConfig(network)` | Updates runtime external-network policy; does not make virtual ports real host ports |
+
+`WebNoderHttpOptions` extends RequestInit with `timeoutMs`; default host deadline
+is 30 seconds, including boot and bounded body preparation. Zero disables the
+host deadline, but the frame retains its 10-minute safety bound. Signal abort
+releases waiting/routing state **without stopping the kernel**; it does not
+undo already executed server work. Only credential-free loopback HTTP(S) URLs
+are accepted. Bodies are limited to 1 MiB; GET/HEAD bodies are rejected. Ports
+must be integers 1–65535; preview paths must stay on the selected origin.
+
+Use kernel.http for the **host IDE**. Within the **project preview**, use normal
+relative `fetch('/api/...')` (or a configured Vite proxy to another virtual
+port). The user's browser must not call a real localhost backend by mistake.
+The loading screen lives inside the iframe until document resources load; this
+is not a promise of arbitrary framework hydration/business readiness.
+
+## Preview inspection, profiling, and cookies
+
+- `createInspector()` returns `PreviewInspector`. `mountPreview` attaches one
+  by default; pass `inspector: false` to disable or pass your owned inspector.
+- Inspector methods: `attach`, `detach`, `isAttached`, `ping`, `metrics`,
+  `text`, `console`, `errors`, `networkFailures`, `query`, `dom`, `interactive`,
+  `act`, `waitUntil`, `snapshot`, `destroy`. They are async where declared in
+  the types; selectors/actions run through the preview agent, not direct
+  cross-origin DOM access. These are DOM/telemetry snapshots, not pixel screenshots.
+- `PreviewNotAttachedError`, `PreviewInspectionTimeoutError`, and
+  `PreviewAgentUnavailableError` carry the corresponding `PREVIEW_*` codes.
+- `startProfile({ maxSpans? })`, `getProfile()`, `stopProfile()` return profiler
+  state/reports; timings are browser-worker spans, not host CPU accounting.
+- Kernel cookie methods: `getPreviewCookies(port, path?, { includeHttpOnly? })`
+  returns the Cookie header string; `setPreviewCookie(port, cookie, path?)`
+  sets a document-style cookie; `clearPreviewCookies(port?)` clears one/all ports.
+- `VirtualCookieJar` is an exported utility with `set`, `setDocumentCookie`,
+  `getCookieHeader`, `getCookies`, `exportForBridge`, `clear`. Cookies are scoped
+  to virtual ports; do not treat preview cookies as your host authentication.
+
+## Checkpoints and portable backups
+
+1. Quiesce writers / flush your database. Stop child workers and wait for their
+   ports to close; application-specific database flushing is your responsibility.
+2. `createWorkspaceBackup({ paths?, includeDependencies? })` reads canonical
+   `/project` records with SHA-256 integrity metadata; dependencies excluded by default.
+3. `WorkspaceStore.save(key, backup, { expectedRevision })` is IndexedDB CAS.
+   Zero is for a previously nonexistent key, not permission to overwrite.
+4. `WorkspaceStore.load(key, { generation: 'current' | 'previous' })` returns a
+   checkpoint or null. Deleted keys retain revisioned tombstones.
+5. Create with `autostart: false`; call `restoreWorkspace(backup)` while
+   idle/stopped, then `start()`. Reinstall dependencies if excluded.
+
+Additional exports: `createBackup(files, { createdAt? })`, `validateBackup(input)`;
+store methods `remove(key, { expectedRevision })`, `list()`,
+`storageStatus({ requestPersistence? })`. See WORKSPACE_RECOVERY.md for formats,
+size budgets, explicit rollback, and conflict handling. Checksums are not
+signatures; browser storage can be evicted; explicit exports can contain secrets.
+
+## Error handling checklist
+
+- `ABORT_ERR` / `ETIMEDOUT`: distinguish HTTP cancellation from whole-kernel
+  command cancellation before deciding whether to restart.
+- `EFBIG` / `ENOSPC`: surface workspace/request budget errors; do not update the
+  editor's saved indicator until the acknowledged write resolves.
+- `ERR_WORKSPACE_CONFLICT`: prompt reload/export/explicit merge; do not silently
+  retry with the latest revision and overwrite another tab.
+- `ERR_WORKSPACE_INTEGRITY`: show recovery UI; previous-generation recovery is
+  an explicit user action, not a silent fallback.
+- Missing native modules/OS commands/raw external sockets are unsupported
+  capabilities, not something docs or a wrapper can turn into a full OS.

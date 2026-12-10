@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Build your own web IDE · SDK starter</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10141c;color:#e2e8f0;font:14px/1.5 system-ui,sans-serif}main{max-width:1440px;margin:auto;padding:24px}h1{margin:0 0 8px}p{color:#a9b7ca}a{color:#83baff}button,input,select,textarea{font:inherit;color:inherit;background:#1b2535;border:1px solid #43516a;border-radius:5px;padding:9px}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}section{border:1px solid #344057;border-radius:8px;overflow:hidden;min-width:0}h2{font-size:15px;padding:12px;margin:0;background:#1b2535}textarea{display:block;border:0;width:100%;height:390px;border-radius:0;resize:vertical;font:13px/1.5 ui-monospace,monospace;tab-size:2}iframe{display:block;width:100%;height:440px;background:white;border:0}pre{margin:0;padding:12px;height:210px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,monospace}form{display:flex;gap:8px;padding:10px}form input{flex:1;min-width:0}#status{min-height:24px}small{color:#a9b7ca}@media(max-width:850px){.grid{grid-template-columns:1fr}main{padding:14px}}
+</style></head><body><main>
+<h1>Your web IDE, connected through the SDK</h1><p>ES modules → editor → acknowledged files → terminal → virtual HTTP → preview iframe. No project dependencies or backend execution service.</p>
+<div class="toolbar"><button id="start">Start app</button><select id="files" aria-label="Editor file"></select><button id="save">Save file</button><button id="reload">Reload preview</button><button id="stop" disabled>Stop runtime</button><a href="index.html">React + Express + SQLite demo</a></div>
+<p id="status" role="status" aria-live="polite">Ready to boot. The app loading screen appears only inside the preview iframe.</p>
+<div class="grid"><section><h2>Editor · plain textarea (replace with Monaco or CodeMirror)</h2><textarea id="editor" aria-label="Source editor" spellcheck="false"></textarea></section><section><h2>App preview · virtual port 3000</h2><iframe id="preview" title="Application preview"></iframe></section>
+<section><h2>Terminal output</h2><pre id="terminal" role="log" aria-label="Terminal output"></pre><form id="shell"><input id="command" aria-label="Shell command" value="node -e &quot;console.log(process.version)&quot;"><button id="execute">Run</button></form><form id="stdin"><input id="input" aria-label="Process input" placeholder="Input for a running prompt"><button id="send">Send input</button></form></section>
+<section><h2>Host → virtual API</h2><div class="toolbar" style="padding:0 12px"><button id="get">GET /api/value</button><button id="post">POST /api/value</button></div><pre id="response" aria-label="API response">Start the app, then call its API through kernel.http().</pre><small style="display:block;padding:12px">Stop terminates workers, not a durable save. This starter keeps files only in the current page session. See the recovery guide before adding persistent storage.</small></section></div>
+</main><script type="module">
+import { create } from '../o/embed/kernel.mjs';
+const $ = id => document.getElementById(id);
+const initialFiles = {
+ 'index.html': '<!doctype html><html><head><meta charset="utf-8"><title>Your app</title></head><body style="font:16px system-ui;padding:28px"><h1 id="app-title">Hello from your own IDE</h1><p>Edit index.html, save, and reload this preview.</p><form id="value-form"><input id="value" aria-label="App value" value="Saved from the app"><button id="save-value">POST value</button></form><pre id="result"></pre><script src="/app.js"><\/script></body></html>',
+ 'app.js': "const result=document.getElementById('result'); async function refresh(){result.textContent=JSON.stringify(await(await fetch('/api/value')).json());} document.getElementById('value-form').onsubmit=async event=>{event.preventDefault();await fetch('/api/value',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({value:document.getElementById('value').value})});await refresh();};refresh();",
+ 'server.cjs': `const http=require('node:http'),fs=require('node:fs');
+const data='/project/data.json';
+http.createServer((req,res)=>{
+ if(req.url==='/api/value'){
+  res.setHeader('content-type','application/json');
+  if(req.method==='POST'){
+   let body='';req.on('data',chunk=>body+=chunk);
+   req.on('end',()=>{try{const value=JSON.parse(body).value;if(typeof value!=='string'||value.length>1000)throw new Error('value must be a string up to 1000 characters');fs.writeFileSync(data,JSON.stringify({value}));res.end(JSON.stringify({saved:true}));}catch(error){res.statusCode=400;res.end(JSON.stringify({error:error.message}));}});
+  }else if(req.method==='GET'){res.end(fs.existsSync(data)?fs.readFileSync(data):JSON.stringify({value:'Ready'}));}
+  else{res.statusCode=405;res.end('{}');}return;
+ }
+ const file=req.url==='/'?'/project/index.html':req.url==='/app.js'?'/project/app.js':null;
+ if(!file){res.statusCode=404;res.end('Not found');return;}
+ res.setHeader('content-type',file.endsWith('.js')?'text/javascript':'text/html');res.end(fs.readFileSync(file));
+}).listen(3000,()=>console.log('App listening on virtual port 3000'));`,
+ 'prompt.cjs': "const rl=require('node:readline').createInterface({input:process.stdin,output:process.stdout});rl.question('Your name? ',name=>{console.log('Hello '+name);rl.close();});",
+};
+const kernel = create({ autostart: false, files: initialFiles, storageNamespace: 'web-ide-starter' });
+// This one object owns the runtime. Do not recreate it for each keystroke/render.
+let mounted = null, busy = false, controller = null;
+const unsubscribe = [];
+const output = text => { $('terminal').textContent = ($('terminal').textContent + String(text).replace(/\x1b\[[0-9;]*m/g, '')).slice(-100000); $('terminal').scrollTop = $('terminal').scrollHeight; };
+function controls() { for (const id of ['start','save','reload','execute','get','post','files']) $(id).disabled = busy; $('stop').disabled = !busy && !kernel.ready; $('send').disabled = !kernel.ready; }
+for (const event of ['stdout','stderr']) unsubscribe.push(kernel.on(event, ({data}) => output(data)));
+unsubscribe.push(kernel.on('state', ({state}) => { $('status').textContent = 'Runtime: ' + state; controls(); }));
+unsubscribe.push(kernel.on('question', ({data}) => output(data)));
+unsubscribe.push(kernel.on('error', ({error}) => output('\nRuntime error: ' + error.message + '\n')));
+async function action(fn) { if (busy) return; busy = true; controls(); try { await fn(); } catch(error) { $('status').textContent = 'Error: ' + error.message; output('\n' + error.message + '\n'); } finally { busy = false; controls(); } }
+async function boot() { if (!kernel.ready) { await kernel.start(); await kernel.whenReady(); } }
+async function run(command) { output('\n$ ' + command + '\n'); controller = new AbortController(); try { const result = await kernel.run(command, { signal: controller.signal, timeoutMs: 60000 }); if(result.code!==0)throw new Error('Command exited '+result.code+': '+result.stderr); return result; } finally { controller = null; } }
+async function open() { mounted?.destroy(); mounted = await kernel.mountPreview($('preview'), { port: 3000 }); }
+function showFile() { $('editor').value = kernel.readFile($('files').value) ?? ''; }
+$('files').onchange = showFile;
+$('start').onclick = () => action(async () => {
+ await boot(); mounted?.destroy(); mounted=null;
+ if(kernel.ports.length){await kernel.kill(0,'SIGKILL',{all:true});const deadline=Date.now()+10000;while(kernel.ports.length){if(Date.now()>deadline)throw new Error('Timed out stopping old ports');await new Promise(resolve=>setTimeout(resolve,25));}}
+ await run('node server.cjs &'); await kernel.waitForServer(3000, { path: '/api/value', timeoutMs: 10000 }); await open(); $('status').textContent='App ready · virtual port 3000. Save the editor before restarting.';
+});
+$('save').onclick = () => action(async () => { await boot(); await kernel.writeFile($('files').value,$('editor').value); $('status').textContent='Saved '+$('files').value+'. Reload preview for frontend changes; Start app restarts the backend.'; });
+$('reload').onclick = () => action(async () => { await boot(); if(!kernel.ports.includes(3000))throw new Error('Start app first.'); if(mounted)await mounted.reload();else await open(); });
+$('stop').onclick = () => { mounted?.destroy();mounted=null;controller?.abort();kernel.stop();$('preview').srcdoc='';$('status').textContent='Runtime stopped. Files remain in this page session only.';controls(); };
+$('shell').onsubmit = event => { event.preventDefault(); action(async () => { await boot(); await run($('command').value); }); };
+$('stdin').onsubmit = event => { event.preventDefault(); if(kernel.ready){kernel.sendInput($('input').value+'\n');$('input').value='';} };
+async function request(method) { await boot(); if(!kernel.ports.includes(3000))throw new Error('Start app first.'); const options = {method,timeoutMs:5000}; if(method==='POST'){options.headers={'content-type':'application/json'};options.body=JSON.stringify({value:'Saved from host API'});}const response=await kernel.http('http://localhost:3000/api/value',options);$('response').textContent='HTTP '+response.status+'\n'+response.body; }
+$('get').onclick = () => action(() => request('GET')); $('post').onclick = () => action(() => request('POST'));
+for(const file of Object.keys(initialFiles)){const option=document.createElement('option');option.value=file;option.textContent=file;$('files').append(option);}showFile();controls();
+window.addEventListener('pagehide',()=>{mounted?.destroy();for(const off of unsubscribe)off();kernel.destroy();},{once:true});
+</script></body></html>

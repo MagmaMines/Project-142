@@ -1,0 +1,79 @@
+#!/usr/bin/env node
+/** Build a reproducible, integrity-checked candidate bundle (not a public release). */
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { build as buildEmbed } from './build-embed.mjs';
+import { sdkFiles, integrationDocs, browserEvidenceFiles } from './sdk-files.mjs';
+import { root, verifyArtifact, ARTIFACT_NAME } from './build-standalone.mjs';
+
+const outDir = path.resolve(process.argv[2] || path.join(root, 'dist', 'webnoder-candidate'));
+const artifactPath = path.join(root, ARTIFACT_NAME);
+if (!fs.existsSync(artifactPath)) throw new Error('standalone artifact is missing; run npm run build:standalone');
+const html = fs.readFileSync(artifactPath, 'utf8');
+const { problems, manifest } = verifyArtifact(html);
+if (problems.length) throw new Error('artifact failed verification:\n' + problems.map(x => ' - ' + x).join('\n'));
+if (!manifest) throw new Error('artifact has no integrity manifest');
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const digest = crypto.createHash('sha256').update(html).digest('hex');
+const sourceEmbed = fs.readFileSync(path.join(root, 'o/embed/webnoder-kernel.js'));
+if (!sourceEmbed.equals(Buffer.from(buildEmbed()))) throw new Error('embed bundle is stale; run npm run build:runtime');
+const packagedSources = [...sdkFiles, ...integrationDocs, ...browserEvidenceFiles, 'examples/index.html', 'examples/web-ide.html'];
+for (const file of packagedSources) if (!fs.statSync(path.join(root, file)).isFile()) throw new Error('missing SDK package file: ' + file);
+fs.mkdirSync(outDir, { recursive: true });
+fs.writeFileSync(path.join(outDir, 'webnoder-standalone.html'), html);
+/* The headless embed client ships next to the IDE file: third-party pages load
+ * it instead of the whole IDE (see EMBEDDING.md). */
+const embedPath = path.join(root, 'o', 'embed', 'webnoder-kernel.js');
+if (!fs.existsSync(embedPath)) throw new Error('embed bundle is missing; run node tools/build-embed.mjs');
+const embed = fs.readFileSync(embedPath);
+fs.writeFileSync(path.join(outDir, 'webnoder-kernel.js'), embed);
+// Preserve the original flat global bundle and add a complete local-install
+// package. Keep o/embed + o/site relative paths intact for Node adapters.
+const checksumFiles = ['webnoder-standalone.html', 'webnoder-kernel.js'];
+for (const source of packagedSources) {
+  const target = path.join('sdk', source);
+  fs.mkdirSync(path.dirname(path.join(outDir, target)), { recursive: true });
+  fs.copyFileSync(path.join(root, source), path.join(outDir, target));
+  checksumFiles.push(target);
+}
+const sdkPackage = {
+  name: pkg.name, version: pkg.version, private: true, license: pkg.license,
+  description: 'Internal browser runtime SDK candidate; not cleared for public distribution',
+  engines: pkg.engines, files: ['o', 'examples', ...integrationDocs, ...browserEvidenceFiles, 'README.md'], exports: pkg.exports,
+};
+fs.writeFileSync(path.join(outDir, 'sdk/package.json'), JSON.stringify(sdkPackage, null, 2) + '\n');
+fs.writeFileSync(path.join(outDir, 'sdk/README.md'), `# Browser runtime SDK candidate
+
+This is a private internal candidate, not a published npm release.
+
+Install from a local path in your own web IDE: \`npm install /absolute/path/to/sdk\`.
+Use \`import { create } from 'webnoder'\` in a client-side component/module.
+No runtime Node dependencies are required. The package includes TypeScript
+exports and Vite, Next, and Node server adapters. Native OS execution is not provided.
+
+License: proprietary — see LICENSE and TERMS_OF_SERVICE.md (© Beyoneer XYZ team).
+
+Start with [WEB_IDE_INTEGRATION.md](WEB_IDE_INTEGRATION.md) and
+[API_REFERENCE.md](API_REFERENCE.md). The small example is
+[examples/web-ide.html](examples/web-ide.html); serve this directory over HTTP,
+not file://. The existing React/Express/SQLite demo is examples/index.html.
+Review ENTERPRISE_READINESS.md and the outer CANDIDATE-STATUS.txt before distribution.
+`);
+checksumFiles.push('sdk/package.json', 'sdk/README.md');
+fs.writeFileSync(path.join(outDir, 'CANDIDATE-STATUS.txt'), [
+  `Product: ${pkg.name} ${pkg.version}`,
+  `Artifact SHA-256: ${digest}`,
+  `Manifest format: ${manifest.format}`,
+  `Embedded sources: ${manifest.sources.length}`,
+  '',
+  'INTERNAL CANDIDATE ONLY — NOT CLEARED FOR COMMERCIAL DISTRIBUTION.',
+  `Package metadata declares private=${Boolean(pkg.private)} and license=${pkg.license || 'UNSET'} (proprietary — see LICENSE, (c) Beyoneer XYZ team).`,
+  'Product licensing is declared: proprietary under the WebNoder Proprietary License (LICENSE). Remaining release gates: confirm third-party redistribution notices and complete browser compatibility sign-off.',
+  'This package proves artifact integrity only; it is not a security certification or a claim of full Node.js compatibility.'
+].join('\n') + '\n');
+checksumFiles.push('CANDIDATE-STATUS.txt');
+fs.writeFileSync(path.join(outDir, 'SHA256SUMS'), checksumFiles.map(file => crypto.createHash('sha256').update(fs.readFileSync(path.join(outDir, file))).digest('hex') + '  ' + file.split(path.sep).join('/')).join('\n') + '\n');
+console.log(`verified candidate bundle: ${outDir}`);
+console.log(`version ${pkg.version}; sha256 ${digest}`);
+console.log('commercial release: licensing declared (proprietary, LICENSE); gated on third-party notices + browser sign-off — see CANDIDATE-STATUS.txt');

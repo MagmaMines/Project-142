@@ -1,0 +1,83 @@
+WebNoder — Proprietary License
+Copyright (c) Beyoneer XYZ team. All rights reserved.
+
+This software (the "Software") — the WebNoder runtime library, its SDK,
+adapters, documentation, examples and any accompanying files — is proprietary
+and is made available by the Beyoneer XYZ team ("Beyoneer XYZ", "we", "us").
+
+1. Definitions
+   "Software" means the WebNoder files distributed with this license, in source
+   or compiled form. "You" means the individual or entity exercising rights
+   under this license. "Bundled Components" means third-party code embedded in
+   or required by the Software (for example pako, esbuild WebAssembly, semver,
+   sql.js and similar runtime components), which remain licensed under their
+   own respective licenses.
+
+2. Grant
+   Subject to your compliance with these terms, Beyoneer XYZ grants you a
+   limited, non-exclusive, non-transferable, revocable license to:
+   (a) use the Software internally for evaluation, development and production
+       applications that you operate for yourself or your organization;
+   (b) run the Software in unmodified form as a dependency of your own
+       applications, retaining all copyright, license and attribution notices.
+   Bundled Components are licensed to you under their original licenses, which
+   accompany or are referenced by the Software.
+
+3. Restrictions
+   Except as expressly permitted above, you may not and you may not permit
+   others to:
+   (a) copy, modify, translate, adapt or create derivative works of the
+       Software;
+   (b) distribute, sublicense, rent, sell, lease, rebrand, publish or otherwise
+       make the Software available to third parties, in whole or in part;
+   (c) remove or alter any copyright, trademark, attribution or license
+       notices;
+   (d) use the Beyoneer XYZ name, the WebNoder name, logos or branding to
+       endorse or imply sponsorship without prior written permission;
+   (e) reverse engineer or attempt to extract source or secrets of the
+       Software except to the extent such restriction is prohibited by
+       applicable law.
+   Internal distribution within your organization does not require our prior
+   written consent, provided this license travels with the Software.
+
+4. Ownership
+   The Software is licensed, not sold. Beyoneer XYZ and its licensors retain
+   all right, title and interest in and to the Software, including all
+   intellectual property rights. Feedback you provide may be used by Beyoneer
+   XYZ to improve the Software without obligation.
+
+5. Your applications
+   Applications you build with the Software are your own. You are responsible
+   for your application's compliance with applicable law, and for any third
+   party terms that apply to content or services your application uses.
+
+6. No warranty
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS
+   FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. YOU ASSUME ALL RISK
+   AS TO USE OF THE SOFTWARE. Browser support claims are limited to the
+   evidence published with each release.
+
+7. Limitation of liability
+   TO THE MAXIMUM EXTENT PERMITTED BY LAW, BEYONEER XYZ AND ITS CONTRIBUTORS
+   SHALL NOT BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL OR
+   PUNITIVE DAMAGES, OR ANY LOSS OF DATA, PROFITS OR BUSINESS, ARISING OUT OF
+   OR IN CONNECTION WITH THE SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+   SUCH DAMAGE. BEYONEER XYZ'S TOTAL AGGREGATE LIABILITY SHALL NOT EXCEED THE
+   AMOUNT PAID BY YOU FOR THE SOFTWARE (IF ANY).
+
+8. Termination
+   This license terminates automatically if you breach any of its terms. Upon
+   termination you must cease all use of the Software and destroy all copies
+   in your possession. Sections 4 through 9 survive termination.
+
+9. General
+   This license is governed by the laws applicable to Beyoneer XYZ, without
+   regard to conflict-of-law rules. If any provision is held unenforceable,
+   the remaining provisions remain in effect. This is the entire agreement
+   regarding the Software and supersedes prior agreements on its subject.
+
+   Contact: https://beyoneer.xyz
+
+   WebNoder is made by the Beyoneer XYZ team.
+   "WebNoder" and "Beyoneer" are trademarks or marks of Beyoneer XYZ.

@@ -1,0 +1,583 @@
+{
+  "generatedAt": "2026-12-04T21:02:52.000Z",
+  "node": "v22.22.3",
+  "runtime": "v22.22.3-webnoder",
+  "results": [
+    {
+      "name": "express",
+      "passed": true,
+      "detail": "express 5.3.0 served 200 /hello?name=webnoder",
+      "packages": 68,
+      "versions": [
+        "express@5.3.0"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 885
+    },
+    {
+      "name": "koa",
+      "passed": true,
+      "detail": "koa 3.3.0 served 200 /koa",
+      "packages": 36,
+      "versions": [
+        "koa@3.3.0"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 308
+    },
+    {
+      "name": "fastify",
+      "passed": true,
+      "detail": "fastify 5.12.8 served 200 true",
+      "packages": 48,
+      "versions": [
+        "fastify@5.12.8"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 923
+    },
+    {
+      "name": "hono",
+      "passed": true,
+      "detail": "hono 4.13.23 answered 200 /hello",
+      "packages": 1,
+      "versions": [
+        "hono@4.13.23"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 137
+    },
+    {
+      "name": "react",
+      "passed": true,
+      "detail": "react 19.3.1 rendered <main><h1>webnoder</h1></main>",
+      "packages": 3,
+      "versions": [
+        "react-dom@19.3.1",
+        "react@19.3.1"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 353
+    },
+    {
+      "name": "vue",
+      "passed": true,
+      "detail": "vue 3.5.46 rendered <p>webnoder</p>",
+      "packages": 23,
+      "versions": [
+        "vue@3.5.46",
+        "@vue/server-renderer@3.5.46"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 651
+    },
+    {
+      "name": "preact",
+      "passed": true,
+      "detail": "preact 11.2.0 rendered <section>webnoder</section>",
+      "packages": 2,
+      "versions": [
+        "preact-render-to-string@6.8.3",
+        "preact@11.2.0"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 98
+    },
+    {
+      "name": "svelte",
+      "passed": true,
+      "detail": "svelte 5.59.2 compiled 353 bytes",
+      "note": "ESM-only compiler reached through the \"svelte/compiler\" subpath export",
+      "packages": 19,
+      "versions": [
+        "svelte@5.59.2"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 456
+    },
+    {
+      "name": "vite",
+      "passed": true,
+      "detail": "vite 6.4.6 loaded 36 exports",
+      "note": "Node API loads through the CJS shim + dynamic import; a dev server still needs rollup/esbuild as WASM",
+      "packages": 11,
+      "versions": [
+        "vite@6.4.6"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 627
+    },
+    {
+      "name": "hapi",
+      "passed": true,
+      "detail": "hapi 21.4.14 served 200 {\"ok\":true}",
+      "packages": 30,
+      "versions": [
+        "@hapi/hapi@21.4.14"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 758
+    },
+    {
+      "name": "zod",
+      "passed": true,
+      "detail": "zod 4.6.7 parsed {\"name\":\"webnoder\",\"port\":4000}",
+      "packages": 1,
+      "versions": [
+        "zod@4.6.7"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 247
+    },
+    {
+      "name": "graphql",
+      "passed": true,
+      "detail": "graphql 17.1.0 executed {webnoder}",
+      "packages": 1,
+      "versions": [
+        "graphql@17.1.0"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 261
+    },
+    {
+      "name": "socket.io",
+      "passed": true,
+      "detail": "socket.io 4.8.4 handshake sid=yes status=200",
+      "packages": 21,
+      "versions": [
+        "socket.io@4.8.4"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 454
+    },
+    {
+      "name": "typescript",
+      "passed": true,
+      "detail": "typescript 5.9.3 compiled \"const greet = (name) => \\\"hi \\\" + name;\"",
+      "note": "typescript 7 is the native compiler and only exports its version; ^5 is the JS API",
+      "packages": 1,
+      "versions": [
+        "typescript@5.9.3"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 1079
+    },
+    {
+      "name": "babel",
+      "passed": true,
+      "detail": "babel 8.1.4 transformed JSX",
+      "packages": 48,
+      "versions": [
+        "@babel/core@8.1.4",
+        "@babel/preset-react@8.0.1"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 934
+    },
+    {
+      "name": "postcss",
+      "passed": true,
+      "detail": "postcss 8.5.34 produced \".a { color: blue }\"",
+      "packages": 4,
+      "versions": [
+        "postcss@8.5.34"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 76
+    },
+    {
+      "name": "sass",
+      "passed": true,
+      "detail": "sass 1.108.2 compiled \".a {\\n  color: red;\\n}\"",
+      "packages": 11,
+      "versions": [
+        "sass@1.108.2"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 1026
+    },
+    {
+      "name": "yargs",
+      "passed": true,
+      "detail": "yargs 18.2.0 parsed port=3000 name=webnoder",
+      "packages": 15,
+      "versions": [
+        "yargs@18.2.0"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 262
+    },
+    {
+      "name": "chalk",
+      "passed": true,
+      "detail": "chalk 6.0.1 styled \"webnoder\" at level 0",
+      "note": "chalk resolves \"#ansi-styles\" through its package.json \"imports\" map",
+      "packages": 1,
+      "versions": [
+        "chalk@6.0.1"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 72
+    },
+    {
+      "name": "dotenv",
+      "passed": true,
+      "detail": "dotenv 18.0.10 loaded {\"GREETING\":\"hello\",\"PORT\":\"8080\"}",
+      "packages": 1,
+      "versions": [
+        "dotenv@18.0.10"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 32
+    },
+    {
+      "name": "esbuild",
+      "passed": true,
+      "detail": "esbuild 0.25.12 transformed -> const n = 1;",
+      "note": "require(\"esbuild\") is served by the embedded esbuild WASM build through the shim; the native package binary is never loaded",
+      "packages": 1,
+      "versions": [
+        "esbuild@0.28.2"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 421
+    },
+    {
+      "name": "vite-dev-transform",
+      "passed": true,
+      "detail": "vite 6.4.6 transformed main.ts, imports rewritten to /lib.ts",
+      "note": "Vite 6 dev server: createServer and transformRequest run TypeScript through the WASM esbuild and the WASM Rollup",
+      "packages": 11,
+      "versions": [
+        "vite@6.4.6"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 968
+    },
+    {
+      "name": "vite-http-dev-server",
+      "passed": true,
+      "detail": "vite HTTP 200 index, 200 transformed module on virtual port 5173",
+      "note": "Vite dev server binds to the project virtual loopback; an HTTP client fetches the served HTML and transformed module over the runtime kernel",
+      "packages": 11,
+      "versions": [
+        "vite@6.4.6"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 748
+    },
+    {
+      "name": "vite-production-build",
+      "passed": true,
+      "detail": "vite 6.4.6 production build emitted index.html, index-816tlDbo.js and index-B9-KD18r.css",
+      "note": "Vite 6 production build with the WASM Rollup/esbuild providers; verifies emitted HTML, JS bundle and CSS asset from a real virtual project",
+      "packages": 11,
+      "versions": [
+        "vite@6.4.6"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 726
+    },
+    {
+      "name": "vite-cli-production-build",
+      "passed": true,
+      "detail": "vite/6.4.6\nvite 6.4.6 built 2 output bundle item(s) from /project\n\u001b[33m\u001b[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.\u001b[39m\u001b[0m; verified index.html and index-pfxZuzYB.js",
+      "note": "Runs the Vite 6 command through its installed Node API and WASM bundler; validates TypeScript output and bundle content; unsupported CLI options are rejected rather than silently ignored",
+      "packages": 11,
+      "versions": [
+        "vite@6.4.6"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 589
+    },
+    {
+      "name": "vite-react-production-build",
+      "passed": true,
+      "detail": "vite 6.4.6 + React 19.3.1 production bundle emitted index-BqpCRNZS.js with JSX and createRoot",
+      "note": "Integrated Vite 6 + React 19 production build from a virtual project; validates JSX transform, package resolution, Rollup output and emitted entry bundle (not browser hydration or arbitrary plugins)",
+      "packages": 14,
+      "versions": [
+        "vite@6.4.6",
+        "react@19.3.1",
+        "react-dom@19.3.1"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 3613
+    },
+    {
+      "name": "vite-react-dev-server",
+      "passed": true,
+      "detail": "vite 6.4.6 + React 19.3.1 dev HTTP 200 HTML, 200 JSX module with React imports",
+      "note": "Integrated Vite 6 + React 19 dev server: serves project HTML and transforms JSX with package imports through the virtual HTTP loopback (not browser hydration or HMR WebSocket)",
+      "packages": 14,
+      "versions": [
+        "vite@6.4.6",
+        "react@19.3.1",
+        "react-dom@19.3.1"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 563
+    },
+    {
+      "name": "vite-hmr-websocket",
+      "passed": true,
+      "detail": "vite 6.4.6 HMR WebSocket sent connected then update after src.js edit",
+      "note": "End-to-end Vite HMR over the runtime virtual WebSocket: handshake, connected frame, file edit and update frame. Does not assert browser DOM rendering.",
+      "packages": 11,
+      "versions": [
+        "vite@6.4.6"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 476
+    },
+    {
+      "name": "vite-hmr-invalidation",
+      "passed": true,
+      "detail": "vite-hmr re-transformed main.js after an edit: export const version = 1; -> export const version = 2;",
+      "note": "HMR core: a file edit is seen by the watcher, the module graph invalidates, and the next transform returns the new code. The WebSocket transport is not part of this row",
+      "packages": 11,
+      "versions": [
+        "vite@6.4.6"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 818
+    },
+    {
+      "name": "tailwind-4",
+      "passed": true,
+      "detail": "tailwind 4.3.5 compiled 4882 bytes with flex, bg-red-500, p-4, text-center",
+      "note": "Tailwind v4 through its real PostCSS plugin. The native @tailwindcss/oxide scanner and lightningcss are served by JavaScript compat shims; output is correct but not minified",
+      "packages": 28,
+      "versions": [
+        "postcss@8.5.34",
+        "@tailwindcss/postcss@4.3.5",
+        "tailwindcss@4.3.5"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 1340
+    },
+    {
+      "name": "mocha",
+      "passed": true,
+      "detail": "mocha 12.0.3 passes=2 fails=1 failures=1",
+      "note": "Test runner: a real spec file is written into the virtual project, loaded through the runtime, and run with pass/fail events",
+      "packages": 25,
+      "versions": [
+        "mocha@12.0.3"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 586
+    },
+    {
+      "name": "stylelint",
+      "passed": true,
+      "detail": "stylelint 18.1.0 warnings=1",
+      "note": "Stylelint probes the cache with statSync({ throwIfNoEntry: false }) and must not throw on a cold run",
+      "packages": 30,
+      "versions": [
+        "stylelint@18.1.0"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 649
+    },
+    {
+      "name": "chokidar",
+      "passed": true,
+      "detail": "chokidar 6.0.0 events=ready change:/project/smoke/watch/a.txt",
+      "note": "Live watcher: the initial scan emits ready, and an edit to a watched file emits change through readdirp",
+      "packages": 2,
+      "versions": [
+        "chokidar@6.0.0"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 1655
+    },
+    {
+      "name": "prettier",
+      "passed": true,
+      "detail": "prettier 3.10.1 formatted -> const a = { b: 1 };",
+      "note": "ESM-only formatter reached through require() of a module without top-level await",
+      "packages": 1,
+      "versions": [
+        "prettier@3.10.1"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 272
+    },
+    {
+      "name": "eslint",
+      "passed": true,
+      "detail": "eslint 10.16.0 messages=1",
+      "note": "Flat-config linter run through its Node API with an inline rule",
+      "packages": 78,
+      "versions": [
+        "eslint@10.16.0"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 1222
+    },
+    {
+      "name": "tailwind-3",
+      "passed": true,
+      "detail": "tailwind 3.4.19 compiled css=10210 bytes",
+      "note": "Tailwind v3 is pure JavaScript and needs no native fallbacks; Tailwind v4 runs through its real PostCSS plugin with the oxide scanner and lightningcss served by JavaScript compat shims (the tailwind-4 row)",
+      "packages": 71,
+      "versions": [
+        "tailwindcss@3.4.19",
+        "postcss@8.5.34"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 1418
+    },
+    {
+      "name": "next",
+      "passed": true,
+      "detail": "next 15.5.29 loads; @next/swc-linux-x64-gnu resolves to the wasm twin; transformSync compiled the JSX page to 249 bytes in 82 ms; dev server booted in 2213 ms; full SSR render produced 9889-byte HTML with <main>/<h1> and page content",
+      "note": "Next 15 boots with SWC served by the WASM twin (first transform ~80 ms, 0-13 ms after, measured). The dev server boots natively: next({dev:true}) + server.prepare() complete in ~2 s. Full page SSR render works: renderToHTML produces valid HTML (DOCTYPE, <main>, <h1>, page content) via the React Server Components Flight protocol. Five runtime fixes were required: React interop conditions for react-server-dom, SWC-WASM require shim, AsyncLocalStorage async propagation through Promise.then and queueMicrotask, and a TextEncoder.prototype.encodeInto patch that correctly reports read when the target view is too small",
+      "packages": 22,
+      "versions": [
+        "react@19.3.1",
+        "react-dom@19.3.1",
+        "@next/swc-wasm-nodejs@15.5.29",
+        "next@15.5.29"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 4356
+    },
+    {
+      "name": "nestjs",
+      "passed": true,
+      "detail": "nestjs 12.6.3 served 200 NEST_SMOKE_OK (express adapter)",
+      "note": "NestJS 12 bootstrap with the exact metadata TypeScript decorators emit, defined by hand in plain JavaScript",
+      "packages": 98,
+      "versions": [
+        "rxjs@7.8.2",
+        "reflect-metadata@0.2.2",
+        "express@5.3.0",
+        "@nestjs/platform-express@12.6.3",
+        "@nestjs/common@12.6.3",
+        "@nestjs/core@12.6.3"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 1958
+    },
+    {
+      "name": "nuxt",
+      "passed": true,
+      "detail": "nuxt 4.4.8 dev-rendered the app.vue page",
+      "note": "Nuxt 4.4.8 (last Rollup-based line; >=4.5.0 needs vite 8 / rolldown whose @rolldown/binding-wasm32-wasi spawns a real worker_threads WASI thread pool at require time - impossible in a single-threaded browser worker). Installs cleanly with Vite 7, runs loadNuxt + build(nuxt) in-VM, connects Vite-node over Unix socket IPC to Nitro in its virtual worker_threads Worker, and SSR-renders app/app.vue over loopback HTTP. Nuxt >=4.5.0 recorded as blocked, not claimed",
+      "packages": 566,
+      "versions": [
+        "nuxt@4.4.8"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 35838
+    },
+    {
+      "name": "astro",
+      "passed": true,
+      "detail": "astro 5.18.2 built dist/index.html (86 bytes)",
+      "note": "Astro 5.18.2 static build of a one-page site (Vite + esbuild WASM + Astro compiler). Astro 6 requires Node >=22.23.4, newer than the 22.22.3 differential baseline, so it is not claimed either",
+      "packages": 275,
+      "versions": [
+        "astro@5.18.2"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 10805
+    },
+    {
+      "name": "sveltekit",
+      "passed": true,
+      "detail": "\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G\u001b[2K\u001b[1G                                                                    2:54:15 AM\nRun \u001b[1m\u001b[36mnpm run preview\u001b[22m\u001b[39m to preview your production build locally.\n\u001b[1m\u001b[36m                                                                    2:54:15 AM\n> Using @sveltejs/adapter-node\u001b[22m\u001b[39m\n  \u001b[32m✔ done\u001b[39m                                                           2:54:21 AM\nvite 7.3.8 built 17 output bundle item(s) from /project; adapter-node output present (4810 byte entry, 900 byte handler, gz=13, br=13)",
+      "note": "SvelteKit 2.70.4 sync + vite 7 build with the kit plugin and adapter-node (precompress enabled: both .gz and .br precompressed assets are produced via createGzip and embedded WASM createBrotliCompress). SvelteKit 3 peers vite 8 / rolldown, whose @rolldown/binding-wasm32-wasi spawns a real worker_threads WASI thread pool at require time - a single-threaded browser worker cannot nest real threads, so that line is recorded as blocked here rather than claimed",
+      "packages": 63,
+      "versions": [
+        "vite@7.3.8",
+        "@sveltejs/vite-plugin-svelte@6.2.4",
+        "@sveltejs/adapter-node@5.5.8",
+        "svelte@5.59.2",
+        "@sveltejs/kit@2.70.4"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 14290
+    },
+    {
+      "name": "remix",
+      "passed": true,
+      "detail": "\u001b[7m\u001b[34m info \u001b[39m\u001b[27m building...\u001b[90m (NODE_ENV=production)\u001b[39m\n\u001b[7m\u001b[34m info \u001b[39m\u001b[27m built\u001b[90m (5.9s)\u001b[39m\n\n[2:54:40 AM]  WARN  \u001b[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.\u001b[39m\n\n\u001b[7m\u001b[33m warn \u001b[39m\u001b[27m Fetcher persistence behavior is changing in React Router v7\n\u001b[33m┃\u001b[39m \u001b[90mYou can use the `v3_fetcherPersist` future flag to opt-in early.\u001b[39m\n\u001b[33m┃\u001b[39m \u001b[90m-> https://remix.run/docs/en/2.13.1/start/future-flags#v3_fetcherPersist\u001b[39m\n\u001b[33m┗\u001b[39m\n\u001b[7m\u001b[33m warn \u001b[39m\u001b[27m Route discovery/manifest behavior is changing in React Router v7\n\u001b[33m┃\u001b[39m \u001b[90mYou can use the `v3_lazyRouteDiscovery` future flag to opt-in early.\u001b[39m\n\u001b[33m┃\u001b[39m \u001b[90m-> https://remix.run/docs/en/2.13.1/start/future-flags#v3_lazyRouteDiscovery\u001b[39m\n\u001b[33m┗\u001b[39m\n\u001b[7m\u001b[33m warn \u001b[39m\u001b[27m Relative routing behavior for splat routes is changing in React Router v7\n\u001b[33m┃\u001b[39m \u001b[90mYou can use the `v3_relativeSplatPath` future flag to opt-in early.\u001b[39m\n\u001b[33m┃\u001b[39m \u001b[90m-> https://remix.run/docs/en/2.13.1/start/future-flags#v3_relativeSplatPath\u001b[39m\n\u001b[33m┗\u001b[39m\n\u001b[7m\u001b[33m warn \u001b[39m\u001b[27m Data fetching is changing to a single fetch in React Router v7\n\u001b[33m┃\u001b[39m \u001b[90mYou can use the `v3_singleFetch` future flag to opt-in early.\u001b[39m\n\u001b[33m┃\u001b[39m \u001b[90m-> https://remix.run/docs/en/2.13.1/start/future-flags#v3_singleFetch\u001b[39m\n\u001b[33m┗\u001b[39m\n\u001b[7m\u001b[33m warn \u001b[39m\u001b[27m The format of errors thrown on aborted requests is changing in React Router v7\n\u001b[33m┃\u001b[39m \u001b[90mYou can use the `v3_throwAbortReason` future flag to opt-in early.\u001b[39m\n\u001b[33m┃\u001b[39m \u001b[90m-> https://remix.run/docs/en/2.13.1/start/future-flags#v3_throwAbortReason\u001b[39m\n\u001b[33m┗\u001b[39m; 5793 byte server bundle",
+      "note": "Remix v2 compiler build (esbuild-based) of a one-route app",
+      "packages": 575,
+      "versions": [
+        "react@18.3.1",
+        "react-dom@18.3.1",
+        "isbot@5.2.4",
+        "@remix-run/react@2.17.5",
+        "@remix-run/node@2.17.5",
+        "@remix-run/dev@2.17.5"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 25752
+    },
+    {
+      "name": "angular",
+      "passed": true,
+      "detail": "angular 22.3.0 server-rendered a standalone component",
+      "note": "Angular platform-server renderApplication of a zoneless standalone component",
+      "packages": 8,
+      "versions": [
+        "rxjs@7.8.2",
+        "@angular/platform-server@22.3.0",
+        "@angular/compiler@22.3.0",
+        "@angular/platform-browser@22.3.0",
+        "@angular/core@22.3.0",
+        "@angular/common@22.3.0"
+      ],
+      "installFailures": 0,
+      "resolveFailures": 0,
+      "ms": 1757
+    }
+  ]
+}

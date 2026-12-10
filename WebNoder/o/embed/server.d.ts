@@ -1,0 +1,8 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { WebNoderIntegrationOptions } from './vite.js';
+
+export function getCrossOriginIsolationHeaders(options?: WebNoderIntegrationOptions): Record<string, string>;
+export function resolveEmbedAssets(): { embedDir: string; siteDir: string; kernelPath: string; swPath: string };
+export function applyIsolationHeaders(res: ServerResponse, options?: WebNoderIntegrationOptions): void;
+export function createWebNoderMiddleware(options?: WebNoderIntegrationOptions): (req: IncomingMessage, res: ServerResponse, next?: () => void) => void;
+export function createWebAssetResponse(request: Request, options?: WebNoderIntegrationOptions): Response | null;
