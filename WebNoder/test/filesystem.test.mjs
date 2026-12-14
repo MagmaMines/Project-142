@@ -159,3 +159,14 @@ test('fs.cp runs its callback asynchronously via microtask', () => withScratch(a
   assert.equal(firedSync, false, 'fs.cp must not invoke its callback synchronously');
   assert.equal(fs.readFileSync('/project/scratch/dst.txt', 'utf8'), 'copy-me');
 }));
+
+test('fs.rename replaces an existing destination like POSIX rename(2), with Node error shapes', () => withScratch(async () => {
+  // Expected output is what Node 22 prints for the same script on Linux. The
+  // runtime used to throw EEXIST for an existing destination file, which broke
+  // every temp-file + rename writer on its second run (webpack's pack cache
+  // logged "Caching failed for pack" on a repeat `next build`).
+  fs.writeFileSync('/project/scratch/rn.js', "const fs = require('fs'); const R = process.argv[2] || '/project/rn';\nfs.rmSync(R, { recursive: true, force: true }); fs.mkdirSync(R + '/d1/sub', { recursive: true }); fs.mkdirSync(R + '/empty'); fs.mkdirSync(R + '/full'); fs.writeFileSync(R + '/full/x', ''); fs.writeFileSync(R + '/a', 'A'); fs.writeFileSync(R + '/b', 'B');\nconst rel = s => String(s).split(R).join('R');\nfor (const [x, y] of [['a', 'b'], ['missing', 'b'], ['b', 'empty'], ['d1', 'b'], ['d1', 'full'], ['d1', 'd1/sub/in'], ['d1', 'empty'], ['b', 'nodir/x'], ['empty', 'empty']]) {\n  try { fs.renameSync(R + '/' + x, R + '/' + y); console.log(x, y, 'ok', fs.readdirSync(R).sort().join(','), fs.existsSync(R + '/b') ? fs.readFileSync(R + '/b', 'utf8') : '-', fs.existsSync(R + '/empty/sub') ? 'moved-sub' : ''); }\n  catch (e) { console.log(x, y, e.code, rel(e.message), rel(e.path), rel(e.dest), e.syscall, e.errno); }\n}\nfs.writeFileSync(R + '/t1', 'one'); fs.writeFileSync(R + '/t2', 'two');\nfs.rename(R + '/t1', R + '/t2', e => { console.log('cb', e, fs.readFileSync(R + '/t2', 'utf8'));\n  fs.promises.writeFile(R + '/t3', 'three').then(() => fs.promises.rename(R + '/t3', R + '/t2')).then(() => console.log('promise', fs.readFileSync(R + '/t2', 'utf8'), fs.existsSync(R + '/t3'))); });\n");
+  const result = await rt.run('node /project/scratch/rn.js /project/scratch/rnx');
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout, "a b ok b,d1,empty,full A \nmissing b ENOENT ENOENT: no such file or directory, rename 'R/missing' -> 'R/b' R/missing R/b rename -2\nb empty EISDIR EISDIR: illegal operation on a directory, rename 'R/b' -> 'R/empty' R/b R/empty rename -21\nd1 b ENOTDIR ENOTDIR: not a directory, rename 'R/d1' -> 'R/b' R/d1 R/b rename -20\nd1 full ENOTEMPTY ENOTEMPTY: directory not empty, rename 'R/d1' -> 'R/full' R/d1 R/full rename -39\nd1 d1/sub/in EINVAL EINVAL: invalid argument, rename 'R/d1' -> 'R/d1/sub/in' R/d1 R/d1/sub/in rename -22\nd1 empty ok b,empty,full A moved-sub\nb nodir/x ENOENT ENOENT: no such file or directory, rename 'R/b' -> 'R/nodir/x' R/b R/nodir/x rename -2\nempty empty ok b,empty,full A moved-sub\ncb null one\npromise three false\n");
+}));

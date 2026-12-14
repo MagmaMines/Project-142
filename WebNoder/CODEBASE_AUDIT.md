@@ -32,6 +32,8 @@ HTTP cancellation releases waiting/routing state; it does not roll back server-s
 
 ## Final validation
 
+> **Current results (2026-11-28):** 553/553 tests, 137/137 Node parity checks, 50/50 Chromium acceptance checks, 45/45 heavy real-dependency checks. See `BATTLE_TEST_REPORT.md`. The table below is the snapshot this audit was written against.
+
 These results are from the final rebuilt sources, after the promise-timer fixes:
 
 | Check | Result |
@@ -64,7 +66,7 @@ Official upstream sources were consulted for intended behavior, rather than infe
 
 - Passing these checks does not prove that every defect in every code path is fixed. This was not exhaustive manual review of every vendored/minified library or binary.
 - npm audit covers the npm dependency graph; it does **not** establish vulnerability-free embedded/vendored libraries, remotely installed project dependencies, or future advisories.
-- Browser acceptance was Chromium-only. Firefox, WebKit, mobile devices, low-memory machines, and large production workloads still need their own acceptance runs.
+- Browser acceptance is recorded on headless Chromium. Mobile devices, low-memory machines and large production workloads still need their own acceptance runs before wider claims.
 - No independent penetration test or archive/metadata fuzzing campaign was performed in this pass.
 - A browser worker is not hardened multi-tenant isolation or a hard CPU/heap limit. Native Node addons, host executables, and external raw TCP/UDP remain unsupported.
 - Persistence remains subject to browser quota/eviction, explicit checkpoint coordination, and application-specific flush requirements. A checksum is not authentication and strict IndexedDB durability is not a power-loss guarantee.

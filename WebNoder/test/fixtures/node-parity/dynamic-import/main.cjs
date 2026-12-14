@@ -1,0 +1,1 @@
+require('./lib/loader.cjs')().then(([a, b]) => console.log(a.v, b.v, (function () {}) instanceof Function, typeof Function.prototype.call, new Function('a', 'b', 'return a + b')(2, 3), Function.prototype.constructor === Function || 'ctor-differs'));

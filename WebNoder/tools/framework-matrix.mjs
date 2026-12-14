@@ -861,8 +861,11 @@ const run = async ({ only, write, check }) => {
   })()`);
   const results = [];
   for (const profile of profiles) {
-    if (only && !profile.name.includes(only)) continue;
+    /* `--only` accepts a comma-separated list so a suspect stretch of rows can
+     * be replayed together (e.g. --only=nuxt,astro,sveltekit). */
+    if (only && !only.split(',').filter(Boolean).some(needle => profile.name.includes(needle))) continue;
     resetProject();
+    const rowStart = Date.now();
     const started = Date.now();
     const tree = await resolveTree(profile.packages, { maxPackages: 1000 });
     const { files, installed, failures } = await installTree(tree.packages, { nested: [...tree.nested.values()] });
@@ -874,10 +877,37 @@ const run = async ({ only, write, check }) => {
      * cannot provide). A row that exceeds its budget is a failure with the
      * timeout named, not a wedged harness. */
     const timeoutMs = profile.timeoutMs || 240000;
-    const withTimeout = (promise, ms) => Promise.race([
-      promise,
-      new Promise((_, reject) => setTimeout(() => reject(new Error('row timed out after ' + ms + ' ms')), ms)),
-    ]);
+    /* A heartbeat while a row is in flight: when a row times out, the log shows
+     * it was still running (and how far into its budget) rather than silently
+     * swallowing the wait. */
+    const withTimeout = (promise, ms) => {
+      const beatStarted = Date.now();
+      const postsAtStart = rt.posts ? rt.posts.length : 0;
+      const beat = setInterval(() => {
+        let fsEntries = '?', detail = '';
+        try {
+          fsEntries = rt.evaluate('Object.keys(__internal.getFS()).length');
+          /* Which half of a `sync && build` style command has produced output
+           * so far — tells a hung row where it stopped. */
+          const marks = rt.evaluate('(() => { const f = __internal.getFS(); return [f["/project/.svelte-kit"] ? "sync" : "", f["/project/build"] ? "build" : "", f["/project/dist"] ? "dist" : ""].filter(Boolean).join("+") || "-"; })()');
+          const mods = rt.evaluate('(() => { const c = (CORE.module && CORE.module._cache) || {}; const k = Object.keys(c); return k.length + " loaded"; })()');
+          const cwd = rt.evaluate('CWD');
+          const posts = rt.posts || [];
+          const stdout = posts.filter(m => m && m.type === 'stdout');
+          const settles = stdout.filter(m => String(m.data || '').includes('settle-wait'));
+          const lastOut = stdout.length ? String(stdout[stdout.length - 1].data || '').replace(/\s+/g, ' ').slice(-70) : '';
+          const ports = rt.kernelPorts ? [...rt.kernelPorts.keys()].join(',') : '';
+          const settleLast = settles.length ? String(settles[settles.length - 1].data || '').replace(/\s+/g, ' ').slice(0, 460) : '';
+          detail = ` marks=${marks} mods=${mods} cwd=${cwd} posts=+${posts.length - postsAtStart} settles=${settles.length} ports=[${ports}] out="${lastOut}"${settleLast ? ` settle="${settleLast}"` : ''}`;
+        } catch (error) { detail = ` diag-error=${String(error).slice(0, 60)}`; }
+        const heapMB = Math.round(process.memoryUsage().heapUsed / 1048576);
+        console.log(`… ${profile.name} still running (${Math.round((Date.now() - beatStarted) / 1000)}s / ${Math.round(ms / 1000)}s) [fs=${fsEntries} heap=${heapMB}MB]${detail}`);
+      }, 60000);
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('row timed out after ' + ms + ' ms')), ms)),
+      ]).finally(() => clearInterval(beat));
+    };
     try {
       if (profile.command) {
         const result = await withTimeout(rt.run(profile.command), timeoutMs);
@@ -896,7 +926,12 @@ const run = async ({ only, write, check }) => {
       outcome = formatError(failure); code = 1;
     }
     results.push({ name: profile.name, passed: code === 0, detail: outcome, note: profile.note, packages: installed.length, versions, installFailures: failures.length, resolveFailures: tree.failures.length, ms: Date.now() - started });
-    console.log(`${code === 0 ? '  ok  ' : ' FAIL '} ${profile.name.padEnd(9)} ${outcome}`);
+    const elapsed = Date.now() - rowStart;
+    console.log(`${code === 0 ? '  ok  ' : ' FAIL '} ${profile.name.padEnd(9)} ${outcome}${code === 0 ? ` (${Math.round(elapsed / 1000)}s)` : ` (row total ${Math.round(elapsed / 1000)}s)`}`);
+    try {
+      const fsEntries = rt.evaluate('Object.keys(__internal.getFS()).length');
+      console.log(`       [diag] fs=${fsEntries} heap=${Math.round(process.memoryUsage().heapUsed / 1048576)}MB`);
+    } catch { /* runtime busy */ }
   }
   const passed = results.filter(result => result.passed).length;
   console.log(`\n${passed}/${results.length} frameworks ran inside the virtual runtime`);

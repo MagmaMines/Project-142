@@ -252,7 +252,7 @@ default, override with the `limits` option). Exceeding them fails with `ENOSPC`
   600 s default when a host CSP or browser policy blocks the bootstrap.
 - **Your page's CSP does not need `unsafe-eval`.** The client code never
   evaluates anything in your page. On engines without `DecompressionStream`
-  (Firefox < 113, Safari < 16.4) the esbuild wasm is gunzipped inside a second
+  without `DecompressionStream` the esbuild wasm is gunzipped inside a second
   sandboxed iframe running the bundled pako — still outside your policy.
 - `destroy()` terminates every Worker, timer and virtual server; nothing keeps
   running afterwards.
@@ -273,14 +273,12 @@ default, override with the `limits` option). Exceeding them fails with `ENOSPC`
 
 ## Browser support
 
-Same floor as the IDE: **Chrome 85+, Edge 85+, Firefox 79+, Safari 14+** —
-enforced by a build-time scan (`npm run check` fails on any language feature
-newer than the floor, the embed client included). What has actually been
-**executed** here is headless Chromium: `npm run embed:e2e` runs the 16-check
-suite below on every change we make. Firefox and Safari are covered by the
-floor scan and the runtime's own differential suite against real Node, not by
-a browser run in this repository's CI — no Firefox/WebKit binaries are
-available in the sandbox that builds this.
+Same floor as the IDE: **Chrome 85+, Edge 85+** — enforced by a build-time
+scan (`npm run check` fails on any language feature newer than the floor, the
+embed client included). What is **executed** on every change is headless
+Chromium: `npm run embed:e2e` (19 checks) plus the full real-browser
+acceptance matrix recorded in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md), and
+the runtime's own differential suite against real Node.
 
 ## What is actually tested
 

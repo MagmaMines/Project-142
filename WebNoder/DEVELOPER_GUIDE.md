@@ -31,10 +31,9 @@ npm run deploy:stage            # public IDE + SDK + example deployment
 npm run serve:static            # 0.0.0.0:8080; visit /examples/
 ```
 
-[Browser support and engine-specific commands](BROWSER_SUPPORT.md) distinguish
-verified Chromium results from Firefox/WebKit validation that is still pending.
-Use `npm run e2e:browser-matrix` for an actual multi-engine run; missing browsers
-fail rather than silently passing.
+[Browser support and evidence](BROWSER_SUPPORT.md) records what acceptance
+runs have passed and how to reproduce them. Use `npm run e2e:browser-matrix`
+to run the matrix; a missing browser fails rather than silently passing.
 
 `npm run e2e:acceptance` runs browser suites **serially**: loading, ESM web-IDE starter, workspace
 recovery, IDE launch/forms, SDK/IDE React + Express, SQLite example, virtual

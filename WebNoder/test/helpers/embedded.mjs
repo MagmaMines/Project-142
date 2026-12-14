@@ -6,7 +6,8 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-export const siteFile = path.join(root, 'o', 'site', 'index.html');
+/* WEBNODER_SITE_FILE lets diagnostics boot a historical site build. */
+export const siteFile = process.env.WEBNODER_SITE_FILE || path.join(root, 'o', 'site', 'index.html');
 
 export function readSite() {
   return fs.readFileSync(siteFile, 'utf8');

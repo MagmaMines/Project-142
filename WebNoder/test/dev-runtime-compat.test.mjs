@@ -37,6 +37,23 @@ test('require("esbuild") resolves to the WASM-backed shim and transforms TypeScr
   assert.equal(result.resolvedTo, '/.webnoder/runtime/esbuild-shim.js');
 });
 
+test('esbuild bundles TypeScript that imports siblings by their emitted .js name', async () => {
+  // The TS convention `import './lib.js'` for a lib.ts source must resolve
+  // through the virtual fs exactly as esbuild's native resolver does.
+  const bundled = await rt.evaluate(`(async () => {
+    const require = CORE.module.createRequire('/project/index.js');
+    const fs = require('fs');
+    fs.mkdirSync('/project/esb-ts/src', { recursive: true });
+    fs.writeFileSync('/project/esb-ts/src/lib.ts', 'export interface User { name: string }\\nexport const greet = (u: User): string => "hello " + u.name;\\n');
+    fs.writeFileSync('/project/esb-ts/src/app.ts', 'import { greet, type User } from "./lib.js";\\nconst u: User = { name: "Ada" };\\nconsole.log(greet(u));\\n');
+    const result = await require('esbuild').build({ entryPoints: ['/project/esb-ts/src/app.ts'], bundle: true, write: false, format: 'esm', platform: 'node', logLevel: 'silent' });
+    return result.outputFiles[0].text;
+  })()`);
+  assert.match(bundled, /\/\/ esb-ts\/src\/lib\.ts/);
+  assert.match(bundled, /var greet = /);
+  assert.doesNotMatch(bundled, /interface|: User/);
+});
+
 test('Rollup native.js is served by the WASM build, whatever binary the project installed', async () => {
   const outcome = JSON.parse(await rt.evaluate(`(async () => {
     const require = CORE.module.createRequire('/project/index.js');

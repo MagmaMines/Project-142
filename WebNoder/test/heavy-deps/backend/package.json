@@ -1,0 +1,40 @@
+{
+  "name": "heavy-backend",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "axios": "latest",
+    "ws": "latest",
+    "express": "latest",
+    "helmet": "latest",
+    "cors": "latest",
+    "compression": "latest",
+    "cookie-parser": "latest",
+    "express-rate-limit": "latest",
+    "multer": "latest",
+    "jsonwebtoken": "latest",
+    "bcryptjs": "latest",
+    "uuid": "latest",
+    "nanoid": "latest",
+    "joi": "latest",
+    "yup": "latest",
+    "ajv": "latest",
+    "ajv-formats": "latest",
+    "@apollo/server": "latest",
+    "graphql": "latest",
+    "nodemailer": "latest",
+    "winston": "latest",
+    "pino": "latest",
+    "commander": "latest",
+    "fs-extra": "latest",
+    "glob": "latest",
+    "execa": "latest",
+    "rxjs": "latest",
+    "passport": "latest",
+    "passport-jwt": "latest"
+  },
+  "overrides": {
+    "esbuild": "npm:esbuild-wasm@0.27.3",
+    "rollup": "npm:@rollup/wasm-node@4.65.0"
+  }
+}

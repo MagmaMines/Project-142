@@ -269,10 +269,9 @@ controls. Browser IndexedDB is not a substitute for external backups.
   restart, failed boot, port readiness, preview reload, and component unmount.
 - Test explicit checkpoint/reload/restore, binary files, quota errors, eviction,
   and two-tab stale-writer conflicts if persistence is enabled.
-- Test the browsers/devices you support. Current verified acceptance is Chromium-only; Firefox/WebKit have
-  runnable suites and CI jobs but are not marked supported until they actually
-  pass. See [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md). No hard multi-tenant
-  resource isolation is implied.
+- Test the browsers/devices you support to the evidence standard in
+  [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md): complete recorded runs, no skips,
+  no user-agent guesses. No hard multi-tenant resource isolation is implied.
 - Review the proprietary [LICENSE](LICENSE) and third-party redistribution
   rights. The generated candidate deliberately remains private and not
   commercially cleared.

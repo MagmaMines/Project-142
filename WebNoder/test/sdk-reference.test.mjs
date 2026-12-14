@@ -28,3 +28,20 @@ test('new integration docs link to real repository documentation', () => {
     assert.match(text,/inside.*iframe|inside.*port-preview/);
   }
 });
+
+test('every host adapter export and integration option is documented', async () => {
+  for (const entry of ['vite', 'next', 'server']) {
+    const mod = await import(path.join(root, 'o/embed', entry + '.mjs'));
+    const declared = fs.readFileSync(path.join(root, 'o/embed', entry + '.d.ts'), 'utf8');
+    for (const name of Object.keys(mod)) {
+      if (name === 'default') continue;
+      assert.match(declared, new RegExp('\\b' + name + '\\b'), 'webnoder/' + entry + ' ' + name + ' is typed');
+      assert.match(reference, new RegExp('\\b' + name + '\\b'), 'webnoder/' + entry + ' ' + name + ' is documented');
+    }
+    assert.match(reference, new RegExp('webnoder/' + entry + '\\b'), 'webnoder/' + entry + ' entry point is documented');
+  }
+  const optionsBlock = fs.readFileSync(path.join(root, 'o/embed/vite.d.ts'), 'utf8').match(/interface WebNoderIntegrationOptions \{([\s\S]*?)\n\}/)[1];
+  for (const [, option] of optionsBlock.matchAll(/^\s+(\w+)\?:/gm)) {
+    assert.match(reference, new RegExp('`' + option + '`'), 'integration option ' + option + ' is documented');
+  }
+});

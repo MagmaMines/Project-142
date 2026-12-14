@@ -41,7 +41,12 @@ test('stars require every suite in a group, and blocked browsers receive none', 
   const fake = report(); fake.browsers[1].status = 'passed';
   assert.throws(() => renderBrowserSupport(fake), /Incomplete evidence/);
   const duplicate = report(); duplicate.browsers.push(duplicate.browsers[0]);
-  assert.throws(() => renderBrowserSupport(duplicate), /exactly one/);
+  assert.throws(() => renderBrowserSupport(duplicate), /at most one/);
+  const chromiumOnly = report(); chromiumOnly.browsers = chromiumOnly.browsers.slice(0, 1);
+  const onlyBlock = renderBrowserSupport(chromiumOnly);
+  assert.match(onlyBlock, /Chromium/);
+  assert.doesNotMatch(onlyBlock, /Firefox|WebKit/);
+  assert.equal((onlyBlock.match(/★/g) || []).length, groupCount);
 });
 
 test('README support snapshot and local logo assets stay consistent with evidence', async () => {

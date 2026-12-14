@@ -358,3 +358,28 @@ test('ECDH.convertKey re-serialises peer points the way Node does', () => {
   assert.equal(hex(CRYPTO.ECDH.convertKey(peer.getPublicKey(), 'prime256v1', undefined, undefined, 'compressed')), hex(nodeCrypto.ECDH.convertKey(peer.getPublicKey(), 'prime256v1', undefined, undefined, 'compressed')), 'uncompressed to compressed');
   assert.ok(CRYPTO.createECDH('prime256v1') instanceof CRYPTO.ECDH, 'createECDH returns an ECDH');
 });
+
+test('secret KeyObjects are real keys for createHmac, createCipheriv and hkdf (jsonwebtoken v9 path)', () => {
+  const ko = secret => CRYPTO.createSecretKey(Buffer.from(secret));
+  const mac = key => CRYPTO.createHmac('sha256', key).update('payload').digest('hex');
+  const oracle = secret => nodeCrypto.createHmac('sha256', secret).update('payload').digest('hex');
+  // The regression: every KeyObject produced the same digest, whatever its bytes.
+  assert.equal(mac(ko('secret')), oracle('secret'));
+  assert.equal(mac(ko('wrong')), oracle('wrong'));
+  assert.notEqual(mac(ko('secret')), mac(ko('wrong')));
+  assert.equal(mac(new Uint8Array(Buffer.from('secret')).buffer), oracle('secret'));
+  assert.equal(mac(new DataView(new Uint8Array(Buffer.from('secret')).buffer)), oracle('secret'));
+
+  const raw = Buffer.alloc(32, 7), iv = Buffer.alloc(16, 1);
+  const cipher = CRYPTO.createCipheriv('aes-256-cbc', CRYPTO.createSecretKey(raw), iv);
+  const reference = nodeCrypto.createCipheriv('aes-256-cbc', raw, iv);
+  assert.equal(hex(Buffer.concat([Buffer.from(cipher.update('hello')), Buffer.from(cipher.final())])), Buffer.concat([reference.update('hello'), reference.final()]).toString('hex'));
+
+  const derived = CRYPTO.hkdfSync('sha256', CRYPTO.createSecretKey(raw), new Uint8Array([1, 2]).buffer, 'info', 16);
+  assert.equal(rt.evaluate('value => value instanceof ArrayBuffer')(derived), true, 'hkdfSync returns an ArrayBuffer like Node');
+  assert.equal(hex(derived), Buffer.from(nodeCrypto.hkdfSync('sha256', nodeCrypto.createSecretKey(raw), new Uint8Array([1, 2]).buffer, 'info', 16)).toString('hex'));
+
+  assert.throws(() => CRYPTO.createHmac('sha256', {}), error => error.code === 'ERR_INVALID_ARG_TYPE');
+  const { publicKey } = CRYPTO.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  assert.throws(() => CRYPTO.createHmac('sha256', publicKey), error => error.code === 'ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE');
+});

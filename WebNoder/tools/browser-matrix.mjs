@@ -39,14 +39,39 @@ export function verifiedGroups(tests) {
   return [...new Set(suites.map(s => s.group))].filter(group => suites.filter(s => s.group === group).every(s => tests.some(t => t.id === s.id && t.status === 'passed')));
 }
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
+const ANNOTATION_LINES = 60;
+/* GitHub workflow command; %, CR and LF must be escaped in the message. */
+function githubAnnotation(level, title, message) {
+  const escape = text => String(text).replace(/\x1b\[[0-9;]*m/g, '').replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  process.stdout.write('\n::' + level + ' title=' + escape(title).replace(/[:,]/g, ' ') + '::' + escape(message).slice(0, 60000) + '\n');
+}
 async function runSuite(suite, browser) {
   console.log('\n[matrix] ' + browser + ' / ' + suite.id);
   const start = performance.now();
   return new Promise(resolve => {
-    const child = spawn(process.execPath, [path.join(root, 'test/browser', suite.file), ...suite.args], { cwd: root, env: { ...process.env, WEBNODER_BROWSER: browser }, stdio: 'inherit' });
+    /* In GitHub Actions the suite output is also kept (last lines) so each
+     * result can be published as a check annotation: annotations are readable
+     * through the REST API even where log and artifact downloads are not. */
+    const annotate = Boolean(process.env.GITHUB_ACTIONS);
+    const child = spawn(process.execPath, [path.join(root, 'test/browser', suite.file), ...suite.args], { cwd: root, env: { ...process.env, WEBNODER_BROWSER: browser }, stdio: annotate ? ['ignore', 'pipe', 'pipe'] : 'inherit' });
+    const tail = [];
+    if (annotate) for (const [stream, sink] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+      let partial = '';
+      stream.on('data', chunk => {
+        sink.write(chunk);
+        const lines = (partial + chunk).split('\n');
+        partial = lines.pop();
+        for (const line of lines) { tail.push(line); if (tail.length > ANNOTATION_LINES) tail.shift(); }
+      });
+    }
     let timedOut = false;
     const timeout = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 15 * 60 * 1000);
-    const finish = (code, error) => { clearTimeout(timeout); resolve({ id: suite.id, group: suite.group, status: code === 0 && !timedOut && !error ? 'passed' : 'failed', exitCode: code, elapsedMs: Math.round(performance.now() - start), ...(timedOut ? { reason: 'Suite exceeded 15-minute safety deadline.' } : {}) }); };
+    const finish = (code, error) => {
+      clearTimeout(timeout);
+      const outcome = { id: suite.id, group: suite.group, status: code === 0 && !timedOut && !error ? 'passed' : 'failed', exitCode: code, elapsedMs: Math.round(performance.now() - start), ...(timedOut ? { reason: 'Suite exceeded 15-minute safety deadline.' } : {}) };
+      if (annotate) githubAnnotation(outcome.status === 'passed' ? 'notice' : 'error', browser + ' / ' + suite.id + ': ' + outcome.status + ' (exit ' + code + ', ' + Math.round(outcome.elapsedMs / 1000) + 's)', outcome.status === 'passed' ? 'passed' : tail.join('\n'));
+      resolve(outcome);
+    };
     child.once('error', () => finish(null, true));
     child.once('exit', code => finish(code, false));
   });

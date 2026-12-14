@@ -9,7 +9,7 @@ Two pure-browser ways to run the exact same single-file IDE — no project serve
 
 ## Requirements
 
-- **Browser**: Chrome/Edge 85+, Firefox 79+, or Safari 14+ (tested primarily on Chromium).
+- **Browser**: Chrome/Edge 85+ (recorded acceptance runs on headless Chromium — see [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md)).
 - **Node.js**: 18.17+ (22 LTS recommended) for local tooling, tests, and static dev server (`npm run serve:static`). Nothing in the browser needs Node.
 
 ## A. Open the single file

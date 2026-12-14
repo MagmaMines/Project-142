@@ -157,8 +157,9 @@ test('keys exported by the runtime are readable by OpenSSL and vice versa', asyn
 
 test('unsupported asymmetric features fail loudly instead of returning wrong bytes', async () => {
   /* Unknown curves, unsupported RSA padding modes (RSA_NO_PADDING), invalid keys,
-   * unknown digests, synchronous RSA keygen and encrypted PEM export fail loudly
-   * with stable Node error codes instead of silently returning bad bytes. */
+   * unknown digests and encrypted PEM export fail loudly with stable Node error
+   * codes instead of silently returning bad bytes. Synchronous RSA keygen used
+   * to be on this list; it is implemented now and must produce a usable pair. */
   const runtime = await runtimeWithKey();
   const result = run(runtime, `    const crypto = require('crypto');
     const fs = require('fs');
@@ -172,23 +173,26 @@ test('unsupported asymmetric features fail loudly instead of returning wrong byt
         outcome(() => crypto.createPrivateKey('not a key')),
         outcome(() => crypto.publicEncrypt(crypto.createPublicKey(key), Buffer.alloc(300))),
         outcome(() => crypto.publicEncrypt(crypto.createPublicKey(key), Buffer.alloc(4), { padding: crypto.constants.RSA_NO_PADDING })),
-        outcome(() => crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })),
         outcome(() => key.export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'pw' })),
       ],
       noPadCode: codeOf(() => crypto.sign('sha256', Buffer.from('x'), { key, padding: crypto.constants.RSA_NO_PADDING })),
       badKeyCode: codeOf(() => crypto.createPrivateKey('not a key')),
       digestCode: codeOf(() => crypto.createSign('sha3-999').sign(key)),
       tooLargeCode: codeOf(() => crypto.publicEncrypt(crypto.createPublicKey(key), Buffer.alloc(300))),
-      syncRsaCode: codeOf(() => crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })),
+      syncRsa: (() => {
+        const pair = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });
+        const sig = crypto.sign('sha256', Buffer.from('k'), pair.privateKey);
+        return [pair.privateKey.asymmetricKeyDetails.modulusLength, crypto.verify('sha256', Buffer.from('k'), pair.publicKey, sig)];
+      })(),
       pssConstant: crypto.constants.RSA_PKCS1_PSS_PADDING,
     });
 `);
-  assert.deepEqual(plain(result).outcomes, ['threw', 'threw', 'threw', 'threw', 'threw', 'threw', 'threw']);
+  assert.deepEqual(plain(result).outcomes, ['threw', 'threw', 'threw', 'threw', 'threw', 'threw']);
   assert.equal(result.noPadCode, 'ERR_CRYPTO_OPERATION_FAILED');
   assert.equal(result.badKeyCode, 'ERR_OSSL_UNSUPPORTED');
   assert.equal(result.digestCode, 'ERR_CRYPTO_INVALID_DIGEST');
   assert.equal(result.tooLargeCode, 'ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE');
-  assert.equal(result.syncRsaCode, 'ERR_CRYPTO_OPERATION_FAILED');
+  assert.deepEqual(plain(result).syncRsa, [1024, true]);
   assert.equal(result.pssConstant, 6);
 });
 

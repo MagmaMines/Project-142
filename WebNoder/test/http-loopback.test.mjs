@@ -313,7 +313,10 @@ test('ClientRequest emits socket before end, supports appendHeader, and pipes al
     const response = await request({ port: gateway.port, path: '/async-proxy' });
     assert.equal(response.status, 200);
     assert.equal(response.body, 'ok:10.0.0.1, 10.0.0.2');
-    assert.deepEqual(JSON.parse(JSON.stringify(response.headers['x-multi'])), ['one', 'two']);
+    // Node joins a repeated non-set-cookie header in IncomingMessage.headers
+    // ('one, two'), and the gateway forwards that single value (verified
+    // against Node 22 with the same servers).
+    assert.equal(response.headers['x-multi'], 'one, two');
   } finally { gateway.close(); backend.close(); }
 });
 

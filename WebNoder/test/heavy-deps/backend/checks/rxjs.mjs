@@ -1,0 +1,13 @@
+import assert from 'node:assert';
+import { interval, from, lastValueFrom, firstValueFrom, timer, Subject } from 'rxjs';
+import { map, filter, take, toArray, bufferCount, mergeMap, debounceTime, retry, catchError } from 'rxjs/operators';
+assert.deepEqual(await lastValueFrom(interval(5).pipe(take(6), filter(n => n % 2 === 0), map(n => n * 10), toArray())), [0, 20, 40]);
+assert.deepEqual(await lastValueFrom(from([1, 2, 3, 4, 5]).pipe(bufferCount(2), toArray())), [[1, 2], [3, 4], [5]]);
+assert.deepEqual(await lastValueFrom(from([1, 2]).pipe(mergeMap(n => timer(10 * (3 - n)).pipe(map(() => n))), toArray())), [2, 1]);
+const s = new Subject(); const debounced = firstValueFrom(s.pipe(debounceTime(20)));
+s.next(1); s.next(2); setTimeout(() => s.next(3), 5);
+assert.equal(await debounced, 3);
+let attempts = 0;
+const recovered = await lastValueFrom(new (await import('rxjs')).Observable(sub => { attempts++; if (attempts < 3) sub.error(new Error('x')); else { sub.next('ok'); sub.complete(); } }).pipe(retry(3), catchError(() => from(['failed']))));
+assert.equal(recovered, 'ok'); assert.equal(attempts, 3);
+console.log('PASS rxjs');

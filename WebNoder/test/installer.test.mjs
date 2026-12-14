@@ -369,7 +369,14 @@ test('parallel installer hoists root dependencies, nests conflicts, skips unchan
   const shared2 = buildPack('shared', '2.0.0');
   const parentA = buildPack('parent-a', '1.0.0', { shared: '^1.0.0' }, { 'index.js': "module.exports = require('shared');\n" });
   const parentB = buildPack('parent-b', '1.0.0', { shared: '^2.0.0' }, { 'index.js': "module.exports = require('shared');\n" });
-  const extraPkg = buildPack('extra-pkg', '1.0.0');
+  // A bin under an npm: alias must link to the alias directory, not the
+  // package's manifest name (that link dangled: `rollup: Unknown command`).
+  const extraTgz = makeTarball({
+    'package.json': JSON.stringify({ name: 'extra-pkg', version: '1.0.0', bin: { 'extra-cli': 'cli.js' } }),
+    'index.js': 'module.exports = "extra-pkg@1.0.0";\n',
+    'cli.js': '#!/usr/bin/env node\nconsole.log("extra-cli");\n',
+  });
+  const extraPkg = { version: '1.0.0', dependencies: {}, bin: { 'extra-cli': 'cli.js' }, tarball: '/tar/extra-pkg/1.0.0.tgz', bytes: extraTgz, integrity: integrityOf(extraTgz) };
 
   const packuments = new Map([
     ['shared', { name: 'shared', 'dist-tags': { latest: '2.0.0' }, versions: { '1.0.0': shared1, '2.0.0': shared2 } }],
@@ -395,7 +402,7 @@ test('parallel installer hoists root dependencies, nests conflicts, skips unchan
     const origin = 'http://' + req.headers.host;
     const versions = {};
     for (const [v, info] of Object.entries(meta.versions)) {
-      versions[v] = { name: meta.name, version: v, dependencies: info.dependencies, dist: { tarball: origin + info.tarball, integrity: info.integrity } };
+      versions[v] = { name: meta.name, version: v, dependencies: info.dependencies, ...(info.bin ? { bin: info.bin } : {}), dist: { tarball: origin + info.tarball, integrity: info.integrity } };
     }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ name: meta.name, 'dist-tags': meta['dist-tags'], versions }));
@@ -420,6 +427,9 @@ test('parallel installer hoists root dependencies, nests conflicts, skips unchan
       : JSON.parse(vfs.readFileSync('/project/node_modules/parent-a/node_modules/shared/package.json', 'utf8')).version;
     assert.deepEqual([rootShared, nestedVersion].sort(), ['1.0.0', '2.0.0']);
     assert.equal(JSON.parse(vfs.readFileSync('/project/node_modules/aliased-extra/package.json', 'utf8')).version, '1.0.0');
+    const binEntry = vfs.lstatSync ? (() => { try { return vfs.readlinkSync('/project/node_modules/.bin/extra-cli'); } catch { return vfs.readFileSync('/project/node_modules/.bin/extra-cli', 'utf8'); } })() : vfs.readFileSync('/project/node_modules/.bin/extra-cli', 'utf8');
+    assert.match(String(binEntry), /aliased-extra\/cli\.js/, 'alias bin points into node_modules/aliased-extra');
+    assert.doesNotMatch(String(binEntry), /extra-pkg\/cli\.js/);
 
     // Incremental re-install skips already-matching tarballs (0 new HTTP hits!)
     const hitsAfterFirst = [...tarballHits.values()].reduce((a, b) => a + b, 0);
@@ -501,4 +511,42 @@ test('writeBnpkToVfs decodes packed BNPK archives into the virtual filesystem', 
   assert.equal(unpacked, c1.length + c2.length);
   assert.equal(vfs.readFileSync('/project/node_modules/bnpk-demo/package.json', 'utf8'), '{"name":"bnpk-demo","version":"1.2.3"}');
   assert.equal(vfs.readFileSync('/project/node_modules/bnpk-demo/bin/run.js', 'utf8'), '#!/usr/bin/env node\nconsole.log(42);\n');
+});
+
+test('dependency checkpoints keep symlinks (.bin links, linked dirs, dangling) and modes for child processes', async () => {
+  // A background job, fork or worker restores node_modules from this archive.
+  // It used to store a symlink as a plain copy, so `npm start &` ran
+  // node_modules/.bin/next as a file under .bin/ and next's relative
+  // require('../server/require-hook') failed.
+  const { loadRuntime } = await import('./helpers/runtime.mjs');
+  const source = loadRuntime({ keep: true });
+  const fs = source.CORE.fs;
+  fs.mkdirSync('/project/node_modules/tool/bin', { recursive: true });
+  fs.mkdirSync('/project/node_modules/tool/lib', { recursive: true });
+  fs.mkdirSync('/project/node_modules/.bin', { recursive: true });
+  fs.writeFileSync('/project/node_modules/tool/lib/x.js', 'module.exports = "lib-ok";');
+  fs.writeFileSync('/project/node_modules/tool/bin/cli.js', 'console.log("tool:", require("../lib/x.js"), __filename);');
+  fs.chmodSync('/project/node_modules/tool/bin/cli.js', 0o755);
+  fs.symlinkSync('../tool/bin/cli.js', '/project/node_modules/.bin/tool');
+  fs.mkdirSync('/project/packages/shared', { recursive: true });
+  fs.writeFileSync('/project/packages/shared/index.js', 'module.exports = 1;');
+  fs.symlinkSync('../packages/shared', '/project/node_modules/shared');
+  fs.symlinkSync('../nowhere.js', '/project/node_modules/.bin/broken');
+  const bytes = new Uint8Array(source.evaluate('new Uint8Array(packDependencies())'));
+
+  const child = loadRuntime({ keep: true });
+  child.sandbox.__checkpointBytes = bytes;
+  await child.evaluate('restoreDependencyCheckpoint(__checkpointBytes)');
+  const restored = child.CORE.fs;
+  assert.equal(restored.readlinkSync('/project/node_modules/.bin/tool'), '../tool/bin/cli.js');
+  assert.equal(restored.lstatSync('/project/node_modules/.bin/tool').isSymbolicLink(), true);
+  assert.equal(restored.readlinkSync('/project/node_modules/shared'), '../packages/shared');
+  assert.equal(restored.lstatSync('/project/node_modules/shared').isSymbolicLink(), true);
+  assert.equal(restored.readFileSync('/project/node_modules/shared/index.js', 'utf8'), 'module.exports = 1;');
+  assert.equal(restored.readlinkSync('/project/node_modules/.bin/broken'), '../nowhere.js');
+  assert.equal(restored.existsSync('/project/node_modules/.bin/broken'), false);
+  assert.equal(restored.statSync('/project/node_modules/tool/bin/cli.js').mode & 0o777, 0o755);
+  const ran = await child.run('tool');
+  assert.equal(ran.code, 0);
+  assert.equal(ran.stdout.trim(), 'tool: lib-ok /project/node_modules/tool/bin/cli.js');
 });

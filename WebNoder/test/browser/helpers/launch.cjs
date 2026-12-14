@@ -17,7 +17,7 @@ async function launchBrowser() {
   }
   const options = { headless: true };
   if (executablePath) options.executablePath = executablePath;
-  if (name === 'chromium') options.args = ['--no-sandbox', '--disable-gpu'];
+  if (name === 'chromium') options.args = ['--no-sandbox', '--disable-gpu', ...String(process.env.WEBNODER_CHROMIUM_EXTRA_ARGS || '').split(/\s+/).filter(Boolean)];
   const browser = await playwright[name].launch(options);
   console.log('[browser] ' + name + ' ' + browser.version());
   return browser;

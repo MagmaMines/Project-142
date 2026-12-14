@@ -54,7 +54,9 @@ function save() { localStorage.setItem('nuxt-note', 'NUXT_LOCAL_SAVED'); stored.
         'dev.cjs': `const { loadNuxt, build } = require('nuxt');
 (async () => {
  console.log('NUXT_LOADING');
- const nuxt = await loadNuxt({ cwd: '/project', dev: true });
+ /* nuxt's own loadNuxt reads dev from overrides (nuxi passes it the same way);
+  * NODE_ENV is unset by default, exactly as in Node. */
+ const nuxt = await loadNuxt({ cwd: '/project', dev: true, overrides: { dev: true } });
  console.log('NUXT_LOADED');
  nuxt.hook('build:done', () => console.log('NUXT_BUILD_DONE_HOOK'));
  await build(nuxt);

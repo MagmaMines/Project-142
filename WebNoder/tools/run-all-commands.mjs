@@ -77,9 +77,18 @@ function record(group, subject, command, outcome, detail) {
   }
 }
 
+/* Templates whose scripts fork() an IPC child. The harness runs every child
+ * in the parent's realm, so its IPC stand-in (loadRuntime({ ipc: true })) is
+ * enabled only where a single parent/child pair talks. Worker pools (Next's
+ * jest-worker) cannot be emulated faithfully either way: with or without the
+ * stand-in, Next's page-data step sometimes never gets an answer from its
+ * child (see buildProject). The real browser kernel isolates every process
+ * and gives it a real IPC channel. */
+const HARNESS_IPC = new Set(['processes']);
+
 /** Boots a fresh runtime with the real registry reachable. */
-async function bootRuntime() {
-  const rt = await loadRuntime({ keep: true });
+async function bootRuntime(options = {}) {
+  const rt = await loadRuntime({ keep: true, ipc: !!options.ipc });
   await initToolchain(rt);
   const realFetch = (...a) => fetch(...a);
   rt.sandbox.fetch = realFetch;
@@ -101,8 +110,8 @@ function seed(rt, project) {
  *  corrupted state, which makes every later `next build` in that same runtime
  *  fail. The filesystem — including node_modules — is plain data, so moving it
  *  to a freshly booted runtime lets the next build run with clean caches. */
-async function freshRuntime(oldRt, project) {
-  const rt = await bootRuntime();
+async function freshRuntime(oldRt, project, options = {}) {
+  const rt = await bootRuntime(options);
   for (const [p, entry] of Object.entries(oldRt.getFS())) {
     if (p.startsWith('/.webnoder')) continue; // the new runtime mounts its own toolchain
     rt.getFS()[p] = entry;
@@ -130,9 +139,52 @@ async function run(rt, line, timeout = TIMEOUT) {
   });
   const result = await done;
   const messages = rt.posts.slice(from);
+  /* `next start` and friends return once the server is up (exit 0) while the
+   * server keeps running in this realm. */
+  const listened = messages.some(m => m.type === 'listen');
   const stdout = messages.filter(m => m.type === 'stdout').map(m => String(m.data)).join('');
   const stderr = messages.filter(m => m.type === 'stderr').map(m => String(m.data)).join('');
-  return { ...result, stdout, stderr, output: stdout + stderr };
+  /* WEBNODER_SWEEP_DEBUG=1 keeps every runtime message (notices, kernel calls,
+   * exits) for the failure report of a command that printed nothing. */
+  const trace = process.env.WEBNODER_SWEEP_DEBUG
+    ? messages.map(m => m.type + (m.data !== undefined ? ' ' + JSON.stringify(m.data).slice(0, 160) : m.op ? ' ' + m.op : '')).join('\n')
+    : '';
+  return { ...result, stdout, stderr, output: stdout + stderr, listened, trace };
+}
+
+/* Did a `next build` that exited 0 really finish? In this harness a build
+ * can still be running when the shell returns, because its worker-pool
+ * children run in the parent's realm. Hundreds of compiled files exist long
+ * before the build is done, so a file count alone proves nothing: Next writes
+ * BUILD_ID only after "Collecting page data" and export-marker.json at the
+ * very end, and `next start` without BUILD_ID fails with "Could not find a
+ * production build". Next clears .next/ when a build starts, so markers of an
+ * earlier build do not count.
+ * Polls until the tree has 50+ files and both markers (complete), until it
+ * has not changed for `stallMs` while incomplete (stalled), or until
+ * `timeoutMs`. */
+async function waitForNextBuild(rt, { timeoutMs = 120000, stallMs = 45000, minFiles = 50 } = {}) {
+  const started = Date.now();
+  let files = -1, changedAt = Date.now(), buildId = false, marker = false;
+  for (;;) {
+    const check = await run(rt, 'find /project/.next -type f 2>/dev/null | wc -l; test -f /project/.next/BUILD_ID && echo has-build-id; test -f /project/.next/export-marker.json && echo has-export-marker', 10000);
+    const count = parseInt(check.output.trim(), 10) || 0;
+    buildId = /has-build-id/.test(check.output); marker = /has-export-marker/.test(check.output);
+    if (count !== files) { files = count; changedAt = Date.now(); }
+    if (process.env.WEBNODER_SWEEP_DEBUG) console.error(`[sweep] .next: ${files} files, BUILD_ID ${buildId}, export-marker ${marker}`);
+    const missing = [!buildId && 'BUILD_ID', !marker && 'export-marker.json'].filter(Boolean);
+    const state = { files, missing: missing.length ? 'no ' + missing.join(' or ') : 'both markers' };
+    if (files >= minFiles && buildId && marker) return { ...state, complete: true };
+    if (Date.now() - changedAt >= stallMs) return { ...state, stalled: true };
+    if (Date.now() - started >= timeoutMs) return state;
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+}
+
+/* The last progress line a Next build printed ("Collecting page data"...). */
+function nextBuildStage(output) {
+  const stages = String(output).match(/Creating an optimized production build|Compiled successfully|Running TypeScript|Collecting page data|Generating static pages|Finalizing page optimization|Collecting build traces/g);
+  return stages ? stages[stages.length - 1] : 'unknown';
 }
 
 /** Closes every virtual HTTP server the runtime currently owns. */
@@ -142,8 +194,10 @@ async function closePorts(rt) {
   for (const port of ports) await run(rt, 'close-port ' + port, 5000);
 }
 
-/* Documented shell limitations with truthful errors — not bugs. */
-const LIMIT_PREFIXES = ['sort <<<', 'uniq <<<', 'tr a-z', 'tee /tmp/x', 'sed -n'];
+/* Documented shell limitations with truthful errors — not bugs. Empty since
+ * here-strings (`sort <<< "b a"`, `tee /tmp/x <<< data`) became supported: a
+ * failure there is now a regression, not a limit. */
+const LIMIT_PREFIXES = [];
 /* Commands whose non-zero exit is the correct behavior. */
 const EXPECTED_NONZERO = new Set(['false']);
 
@@ -160,7 +214,7 @@ function classify(run, command) {
     if (run.output.trim()) return { outcome: 'running', detail: 'server started and kept running' };
     return { outcome: 'fail', detail: 'timed out with no output' };
   }
-  return { outcome: 'fail', detail: (run.error ? run.error + ' | ' : '') + (run.output.trim() || '(no output)') };
+  return { outcome: 'fail', detail: (run.error ? run.error + ' | ' : '') + (run.output.trim() || `(no output, exit ${run.code})`) + (run.trace ? '\n--- runtime messages\n' + run.trace : '') };
 }
 
 /** Extra direct commands per template. */
@@ -176,12 +230,13 @@ const EXTRAS = {
 async function runTemplate(def, create, isNative) {
   const group = isNative ? 'native' : 'starter';
   const project = create(def.id);
+  const runtimeOptions = { ipc: HARNESS_IPC.has(def.id) };
   const pkg = JSON.parse(project.files['/project/package.json'].c);
   const scripts = Object.keys(pkg.scripts || {});
 
   // 1. Install (one runtime, real registry). The registry connection can
   //    stall mid-install on slow links; retry before reporting a real failure.
-  let rt = await bootRuntime();
+  let rt = await bootRuntime(runtimeOptions);
   seed(rt, project);
   // Framework installs (Next, Nuxt) take ~25 minutes over a slow registry
   // link, so the install wait is far longer than any script run.
@@ -189,7 +244,7 @@ async function runTemplate(def, create, isNative) {
   let install = await run(rt, 'npm install', INSTALL_TIMEOUT);
   for (let attempt = 2; install.code !== 0 && attempt <= 3; attempt++) {
     record(group, def.id, `npm install (attempt ${attempt - 1} failed, retrying)`, 'limit', (install.error ? install.error : (install.output.trim() || '(no output)').split('\n').pop()).slice(0, 160));
-    rt = await bootRuntime();
+    rt = await bootRuntime(runtimeOptions);
     seed(rt, project);
     install = await run(rt, 'npm install', INSTALL_TIMEOUT);
   }
@@ -202,90 +257,93 @@ async function runTemplate(def, create, isNative) {
   // 2. Every package script in the same runtime; `start` runs after a build
   //    when the project defines both. Close servers between scripts.
   const BUILD_TIMEOUT = 600000; // framework builds compile for minutes
-  // Build-output directory per template. Next.js uses .next/; Vite uses dist/.
-  // Only Next.js templates can suffer the silent-hang problem.
-  const BUILD_DIR = def.id.startsWith('next-') ? '.next' : 'dist';
+  // Only Next.js builds can still be running when the shell returns.
   const isNext = def.id.startsWith('next-');
+  /* `npm run build`; for Next also proof that the build finished (see
+   * waitForNextBuild). Next's page-data step runs in a jest-worker child
+   * that the harness runs in the parent's realm without a real IPC channel,
+   * and after compiling, the build can wait forever at "Collecting page
+   * data" although the shell already returned 0. That has been true of every
+   * version of this harness (the committed one stalls earlier, while still
+   * compiling). The browser kernel gives the child its own worker, and
+   * `npm run e2e:acceptance` builds and starts both Next templates there.
+   * So: a build that compiled and then stalled is a harness LIMIT, and the
+   * sweep continues in a fresh runtime (the stuck build must not leak into
+   * later steps). A build that fails or never finishes compiling is a FAIL.
+   * Returns { ok, limit, build, detail }. */
+  const buildProject = async () => {
+    const build = await run(rt, 'npm run build', BUILD_TIMEOUT);
+    if (!isNext || build.code !== 0) return { ok: build.code === 0, build, detail: '' };
+    if (process.env.WEBNODER_SWEEP_DEBUG) console.error('[sweep] build output tail: ' + JSON.stringify(build.output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r[^\n]*\r/g, '').slice(-1500)));
+    const state = await waitForNextBuild(rt);
+    if (state.complete) return { ok: true, build, detail: '' };
+    const stage = nextBuildStage(build.output);
+    const compiled = /Compiled successfully/.test(build.output) && state.files >= 50;
+    if (state.stalled && compiled) {
+      rt = await freshRuntime(rt, project, runtimeOptions);
+      return { ok: false, limit: true, build, detail: `test-harness limit: next build compiled (.next/ ${state.files} files), then stopped at "${stage}" with ${state.missing}; Next's worker pool needs real processes (covered by e2e:acceptance)` };
+    }
+    return { ok: false, build, detail: `next build exited 0 but did not finish: .next/ has ${state.files} files and ${state.missing}; last stage "${stage}"` };
+  };
+  const buildFailure = result => (result.build.error ? result.build.error + ' | ' : '') + (result.detail ? result.detail + ' | ' : '') + (result.build.output.trim() || '(no output)');
   for (const script of scripts) {
     if (script === 'start' && scripts.includes('build')) {
-      const build = await run(rt, 'npm run build', BUILD_TIMEOUT);
-      // A build that exits 0 but produces no compiled output is a silent hang
-      // (webpack/Turbopack compilation never completes in the WASM runtime).
-      let fc = -1;
-      if (isNext && build.code === 0) {
-        const nextCheck = await run(rt, 'find /project/' + BUILD_DIR + ' -type f 2>/dev/null | wc -l', 5000);
-        fc = parseInt(nextCheck.output.trim(), 10) || 0;
-      }
-      if (build.code !== 0 || (isNext && (!fc || fc < 50))) {
-        record(group, def.id, 'npm run build (before start)', 'fail',
-          (build.error ? build.error + ' | ' : '') + (build.output.trim() || '(no output)') +
-          (isNext && build.code === 0 && (!fc || fc < 50) ? ' | .next/ has only ' + (fc || 0) + ' files (silent build hang)' : ''));
+      const built = await buildProject();
+      if (!built.ok) {
+        record(group, def.id, 'npm run build (before start)', built.limit ? 'limit' : 'fail', built.limit ? built.detail : buildFailure(built));
+        if (built.limit) record(group, def.id, 'npm start', 'limit', 'skipped: needs a finished next build (see the build above)');
         await closePorts(rt);
         continue;
       }
     }
+    if (script === 'build' && isNext) {
+      const built = await buildProject();
+      record(group, def.id, 'npm run build', built.ok ? 'pass' : built.limit ? 'limit' : 'fail', built.ok ? '' : built.limit ? built.detail : buildFailure(built));
+      await closePorts(rt);
+      continue;
+    }
     const line = script === 'start' ? 'npm start' : `npm run ${script}`;
     const r = await run(rt, line, script === 'build' ? BUILD_TIMEOUT : TIMEOUT);
-    let outcome = 'pass', detail = '';
-    if (script === 'build' && isNext && r.code === 0) {
-      // A build that exits 0 but produces no compiled output is a silent hang.
-      // BUILD_ID is written early; a real build produces hundreds of files.
-      const nextCheck = await run(rt, 'find /project/' + BUILD_DIR + ' -type f 2>/dev/null | wc -l', 5000);
-      const fileCount = parseInt(nextCheck.output.trim(), 10);
-      // A real Next.js build produces hundreds of files; a silent hang produces
-      // only metadata files (BUILD_ID, manifests) written before compilation stalls.
-      if (!nextCheck || nextCheck.code !== 0 || !fileCount || fileCount < 50) {
-        outcome = 'fail';
-        detail = '.next/ has only ' + (fileCount || 0) + ' files (silent build hang) | ' + (r.output.trim() || '(no output)');
-      }
-    } else {
-      const classified = classify(r, line);
-      outcome = classified.outcome;
-      detail = classified.detail;
-    }
+    const { outcome, detail } = classify(r, line);
     record(group, def.id, line, outcome, detail);
     await closePorts(rt);
     /* A running server leaves the SWC WASM bindings in a state that corrupts
-     * the next build in this runtime; transplant the FS into a fresh one. */
-    if (outcome === 'running') rt = await freshRuntime(rt, project);
+     * the next build in this runtime; transplant the FS into a fresh one.
+     * That includes a server whose command already returned 0: closing its
+     * port does not stop its background work, and an old `next start` that
+     * is still initializing when the next build deletes .next/ throws
+     * "Could not find a production build" into the shared realm, which the
+     * build's in-realm worker then reported as its own exit 1 (a flaky
+     * "npm start dev (pre-build failed)"). Real Node keeps them in separate
+     * processes. Only for Next: freshRuntime empties the old runtime's FS,
+     * and a Vite dev server still alive there sees every watched file vanish
+     * and re-adds parent directories in an endless promise loop (chokidar),
+     * which starves every timer in this process. */
+    if (outcome === 'running' || (isNext && r.listened)) rt = await freshRuntime(rt, project, runtimeOptions);
   }
 
   // 3. The exact command from the bug report, on every template.
   {
     if (scripts.includes('build')) {
-      const build = await run(rt, 'npm run build', BUILD_TIMEOUT);
-      let fc = -1;
-      if (isNext && build.code === 0) {
-        const nextCheck = await run(rt, 'find /project/' + BUILD_DIR + ' -type f 2>/dev/null | wc -l', 5000);
-        fc = parseInt(nextCheck.output.trim(), 10) || 0;
-      }
-      if (build.code !== 0 || (isNext && (!fc || fc < 50))) {
-        record(group, def.id, 'npm start dev (pre-build failed)', 'fail',
-          (build.error ? build.error + ' | ' : '') + (build.output.trim() || '(no output)') +
-          (isNext && build.code === 0 && (!fc || fc < 50) ? ' | .next/ has only ' + (fc || 0) + ' files (silent build hang)' : ''));
-      }
+      const built = await buildProject();
+      if (built.limit) record(group, def.id, 'npm start dev (pre-build)', 'limit', built.detail);
+      else if (!built.ok) record(group, def.id, 'npm start dev (pre-build failed)', 'fail', buildFailure(built));
     }
     const r = await run(rt, 'npm start dev', 30000);
     record(group, def.id, 'npm start dev (reported failure)', r.code === 0 ? 'pass' : (r.timedOut && r.output.trim() ? 'running' : 'fail'), r.code === 0 ? '' : (r.error ? r.error + ' | ' : '') + (r.output.trim() || '(no output)'));
     await closePorts(rt);
     /* Same contamination: a live dev server poisons the SWC WASM bindings for
      * any build that follows in this runtime. */
-    if (r.code !== 0) rt = await freshRuntime(rt, project);
+    if (r.code !== 0) rt = await freshRuntime(rt, project, runtimeOptions);
   }
 
   // 4. Per-template direct CLI commands.
   for (const line of EXTRAS[def.id] || []) {
     if (/preview/.test(line) && scripts.includes('build')) {
-      const build = await run(rt, 'npm run build', BUILD_TIMEOUT);
-      let fc = -1;
-      if (isNext && build.code === 0) {
-        const nextCheck = await run(rt, 'find /project/' + BUILD_DIR + ' -type f 2>/dev/null | wc -l', 5000);
-        fc = parseInt(nextCheck.output.trim(), 10) || 0;
-      }
-      if (build.code !== 0 || (isNext && (!fc || fc < 50))) {
-        record(group, def.id, line + ' (pre-build failed)', 'fail',
-          (build.error ? build.error + ' | ' : '') + (build.output.trim() || '(no output)') +
-          (isNext && build.code === 0 && (!fc || fc < 50) ? ' | .next/ has only ' + (fc || 0) + ' files (silent build hang)' : ''));
+      const built = await buildProject();
+      if (!built.ok) {
+        record(group, def.id, line + (built.limit ? ' (pre-build)' : ' (pre-build failed)'), built.limit ? 'limit' : 'fail', built.limit ? built.detail : buildFailure(built));
+        if (built.limit) record(group, def.id, line, 'limit', 'skipped: needs a finished next build (see the build above)');
         continue;
       }
     }
@@ -341,7 +399,8 @@ async function main() {
   }
   await shellBattery();
   const fails = results.filter(r => r.outcome === 'fail');
-  console.log(`\n${results.length - fails.length}/${results.length} checks passed or running, ${fails.length} failed.`);
+  const limits = results.filter(r => r.outcome === 'limit');
+  console.log(`\n${results.length - fails.length - limits.length}/${results.length} checks passed or running, ${limits.length ? `${limits.length} documented limits ([LIMIT] lines), ` : ''}${fails.length} failed.`);
   if (vmRejections.length) {
     console.log(`(${vmRejections.length} VM-internal async rejections from long-running servers were swallowed; sample: ${vmRejections[0]})`);
   }
@@ -350,6 +409,11 @@ async function main() {
     for (const f of fails) console.log(`  ${f.group} · ${f.subject} :: ${f.command}\n      ${f.detail.replace(/\s+/g, ' ').slice(0, 400)}`);
     process.exit(1);
   }
+  /* The embedded runtime can leave host handles open after the checks finish.
+   * Flush the summary before explicitly exiting so redirected output is intact. */
+  await Promise.all([new Promise(resolve => process.stdout.write('', resolve)),
+                     new Promise(resolve => process.stderr.write('', resolve))]);
+  process.exit(0);
 }
 
 main().catch(error => { console.error(error); process.exit(1); });

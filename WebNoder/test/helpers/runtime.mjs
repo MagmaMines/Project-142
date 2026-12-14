@@ -10,17 +10,86 @@ let cached = null;
  * globals *before* the runtime source runs, which is how the degraded-browser
  * tests simulate a worker without WebCrypto, CompressionStream, OPFS, caches,
  * localStorage or fetch. `options.keep` drops the instance instead of caching
- * it, so a test can boot several environments in one process. */
+ * it, so a test can boot several environments in one process. `options.ipc`
+ * relays fork() IPC between a parent and one child sharing this realm (see the
+ * spawn op); it is off by default because worker pools cannot be isolated. */
 export function loadRuntime(options = {}) {
-  const custom = options.globals || options.mutate || options.keep;
+  const custom = options.globals || options.mutate || options.keep || options.ipc;
   if (!custom && cached) return cached;
   const html = readSite();
-  const source = scriptById(html, 'runtimeSource');
+  let source = scriptById(html, 'runtimeSource');
+  /* WEBNODER_SETTLE_DEBUG=1: when `settleEntryWork` waits on shared pending
+   * work (leaked timers/jobs/watchers from earlier commands), log which
+   * bucket is holding the wait open every ~2s. Diagnosis aid for matrix
+   * hangs; off by default, zero impact when unset. */
+  if (process.env.WEBNODER_SETTLE_DEBUG) {
+    const anchor = `async function settleEntryWork() {
+  for (;;) {
+    await new Promise(resolve => runtimeNativeSetTimeout(resolve, 0));
+    if (processExitRequested || kernelExiting || !entryWorkPending()) break;
+  }
+  dropSettledEntryTimers();
+}`;
+    const replacement = `async function settleEntryWork() {
+  const __t0 = performance.now();
+  let __lastLog = 0;
+  const __snap = () => JSON.stringify({
+    esbuild: globalThis.__webnoderEsbuildJobs || 0,
+    fsJobs,
+    kernelPending: kernelPending.size,
+    fetches: [...pendingFetches.values()].join(',') || '-',
+    timersRef: [...kernelTimers.values()].filter(t => t && t._referenced).length,
+    childrenRef: [...kernelChildren].filter(c => c._referenced && !c._closed).length,
+    kernelThreads: [...KERNEL_THREADS.values()].filter(t => t && t._referenced && !t._exited).length,
+    virtThreads: [...VIRTUAL_THREADS.values()].filter(t => t && t._referenced && !t._exited).length,
+    msgPorts: [...ACTIVE_MESSAGE_PORTS].filter(pt => pt && pt._referenced && !pt._closed).length,
+    watchers: [...fsWatchers].filter(w => !w.closed && w._webnoderRef !== false).length,
+    watcherPaths: [...fsWatchers].map(w => String(w.path || '?') + (w.closed ? '(closed)' : w._webnoderRef === false ? '(unref)' : '(ref)')).join(' | '),
+    fsWatchFile: [...fsWatchFile.values()].reduce((n, set) => n + [...set].filter(w => w._webnoderRef !== false).length, 0),
+    servers: SERVERS.size,
+    hostWork: [...pendingHostWork.values()].join(',') || '-',
+    entry: (processObj.argv && processObj.argv[1]) || '',
+    entrySeq,
+    timerSeqs: [...kernelTimers.values()].filter(t => t && t._referenced).map(t => t.entrySeq).join(','),
+    childSeqs: [...kernelChildren].filter(c => c._referenced && !c._closed).map(c => c.entrySeq + ':' + c.pid).join(','),
+    deferrals: [...pendingDeferrals.values()].join(','),
+  });
+  for (;;) {
+    await new Promise(resolve => runtimeNativeSetTimeout(resolve, 0));
+    if (processExitRequested || kernelExiting || !entryWorkPending()) {
+      try { __webnoderHostLog('[settle-done +' + (performance.now() - __t0).toFixed(0) + 'ms]', 'exitReq=' + processExitRequested + ' kernelExiting=' + kernelExiting + ' pending=' + !!entryWorkPending() + ' exitCode=' + processObj.exitCode + ' entrySeq=' + entrySeq + ' depth=' + kernelInternalDepth + ' timers=' + JSON.stringify([...kernelTimers.values()].map(t => [t._referenced, t.entrySeq])) + ' prepares=' + pendingPrepares.size + ' deferrals=' + JSON.stringify([...pendingDeferrals.values()]) + ' hostWork=' + JSON.stringify([...pendingHostWork.values()]), __snap()); } catch {}
+      break;
+    }
+    const now = performance.now();
+    if (now - __t0 > 2000 && now - __lastLog > 2000) {
+      __lastLog = now;
+      try { __webnoderHostLog('[settle-wait +' + Math.round((now - __t0) / 1000) + 's]', __snap()); } catch {}
+    }
+  }
+  dropSettledEntryTimers();
+}`;
+    const instrumented = source.replace(anchor, () => replacement);
+    if (instrumented === source) throw new Error('WEBNODER_SETTLE_DEBUG: settleEntryWork anchor not found');
+    source = instrumented;
+  }
   const pakoSource = scriptById(html, 'pakoSource');
   const posts = [];
+  /* Every post gets a serial number, so a child's output can be told apart
+   * from that of terminal lines that started after it (indexes shift when an
+   * earlier child takes its piped output out of `posts`). */
+  const postSerial = new WeakMap();
+  let nextPostSerial = 0;
+  const pushPost = message => {
+    if (message && typeof message === 'object') postSerial.set(message, nextPostSerial);
+    nextPostSerial += 1;
+    posts.push(message);
+  };
+  /* Serial at which each terminal (non-child) line started. */
+  const terminalLineStarts = [];
+  let startingChildLine = false;
   const listeners = new Map();
   const self = {
-    postMessage: message => posts.push(message),
+    postMessage: message => pushPost(message),
     addEventListener: (type, handler) => { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(handler); },
     removeEventListener() {},
     setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask,
@@ -35,6 +104,8 @@ export function loadRuntime(options = {}) {
    * take the browser branch and hit `document`, which a worker does not have. */
   self.fetch = () => Promise.reject(new Error('offline test'));
   const sandbox = {
+    /* WEBNODER_SETTLE_DEBUG traces go to the host's stderr, live, not into the captured output. */
+    __webnoderHostLog: (...parts) => process.stderr.write(parts.map(part => typeof part === 'string' ? part : JSON.stringify(part)).join(' ') + '\n'),
     ...self,
     self,
     Buffer, TextEncoder, TextDecoder, URL, URLSearchParams, AbortController, Blob,
@@ -45,6 +116,7 @@ export function loadRuntime(options = {}) {
     ReadableStream, WritableStream, TransformStream, ByteLengthQueuingStrategy, CountQueuingStrategy,
     CompressionStream, DecompressionStream, TextEncoderStream, TextDecoderStream,
     MessageChannel, MessagePort, EventTarget, Event, AbortSignal,
+    DOMException, BroadcastChannel, CustomEvent: globalThis.CustomEvent, performance, crypto,
     // SharedArrayBuffer and Atomics come from the VM context itself, exactly as
     // a cross-origin-isolated worker exposes them. A degraded scenario removes
     // them through options.globals rather than changing the default surface.
@@ -95,6 +167,11 @@ export function loadRuntime(options = {}) {
   internal.evaluate("CWD = '/project'; processObj.env.PWD = '/project';");
   internal.posts = posts;
   internal.listeners = listeners;
+  const rawExecuteLine = internal.executeLine;
+  internal.executeLine = line => {
+    if (!startingChildLine) terminalLineStarts.push(nextPostSerial);
+    return rawExecuteLine(line);
+  };
   internal.sandbox = sandbox;
 
   /** Runs a command line the way the terminal does and captures its output. */
@@ -112,6 +189,10 @@ export function loadRuntime(options = {}) {
   // browser would, instead of a test-only shortcut.
   const kernelPorts = new Map();
   let kernelPidCounter = 1000;
+  const ipcChildren = new Set();
+  const heldIpcExits = new Map(); // pid -> release(signal)
+  const earlyIpcEnds = new Map(); // pid -> signal (or null) requested before the hold began
+  const killChild = new Map(); // pid -> kill(signal) for a running non-IPC child
   const reply = (id, result, error) => {
     try { sandbox.self.onmessage({ data: { type: 'kernel-reply', id, result, error } }); } catch (failure) { console.error('kernel reply failed', failure); }
   };
@@ -160,26 +241,136 @@ export function loadRuntime(options = {}) {
         return true;
       }
       if (op === 'ps') { reply(id, [{ pid: 1, ppid: 0, state: 'running', command: 'webnoder', ports: [...kernelPorts.keys()] }]); return true; }
-      if (op === 'kill') { reply(id, {}); return true; }
+      if (op === 'kill') {
+        reply(id, {});
+        if (data && ipcChildren.has(data.pid) && data.signal !== 0 && data.signal !== '0') {
+          const signal = data.signal || 'SIGTERM';
+          if (heldIpcExits.has(data.pid)) heldIpcExits.get(data.pid)(signal); else earlyIpcEnds.set(data.pid, signal);
+        } else if (data && killChild.has(data.pid) && data.signal !== 0 && data.signal !== '0') {
+          killChild.get(data.pid)(data.signal || 'SIGTERM');
+        }
+        return true;
+      }
       if (op === 'spawn') {
+        if (process.env.WEBNODER_SETTLE_DEBUG) console.log('[harness-spawn]', JSON.stringify(data && { command: data.command, args: data.args }).slice(0, 300));
         // Emulate a virtual child process in-process: hand back a pid, run the
         // command through the real shell, and stream stdout/stderr/exit back as
         // kernel-child messages. This lets the API's exec/spawn/shell methods run
         // against the same code path a browser worker uses.
         const pid = ++kernelPidCounter;
         reply(id, { pid });
+        /* fork()/spawn with an 'ipc' stdio slot: the nested child shares this
+         * realm, so give it a process.send that reaches the parent's
+         * ChildProcess as a kernel-child 'message' event, and route the
+         * parent's child.send (op 'ipc' with this pid) to the child's
+         * process 'message' listeners as kernel-ipc — the same messages the
+         * real kernel exchanges between two process workers. */
+        /* Opt-in (loadRuntime({ ipc: true })): every child shares this realm and
+         * its single process emitter, so a framework worker pool that forks
+         * several IPC children would see each other's messages. */
+        if (data && data.ipc && options.ipc) {
+          ipcChildren.add(pid);
+          sandbox.__harnessIpcToParent = (message) => {
+            setTimeout(() => { try { sandbox.self.onmessage({ data: { type: 'kernel-child', pid, event: 'message', message } }); } catch { /* closed */ } }, 0);
+          };
+          sandbox.__harnessIpcDisconnect = () => { if (heldIpcExits.has(pid)) heldIpcExits.get(pid)(null); else if (!earlyIpcEnds.has(pid)) earlyIpcEnds.set(pid, null); };
+          /* The realm is shared with the parent, so remember what the child's
+           * IPC surface replaced and put it back when the child exits. */
+          internal.evaluate("__harnessIpcSaved = { connected: processObj.connected, send: processObj.send, disconnect: processObj.disconnect }; processObj.connected = true; processObj.send = (value, callback) => { if (!processObj.connected) { const e = virtualError('ERR_IPC_CHANNEL_CLOSED', 'Virtual IPC channel is closed.'); if (typeof callback === 'function') queueMicrotask(() => callback(e)); else throw e; return false; } __harnessIpcToParent(JSON.parse(JSON.stringify(value))); if (typeof callback === 'function') queueMicrotask(() => callback(null)); return true; }; processObj.disconnect = () => { if (!processObj.connected) return; processObj.connected = false; queueMicrotask(() => { processEvents.emit('disconnect'); __harnessIpcDisconnect(); }); };");
+        }
         let childError = null;
+        let exitSignal = null;
         const emit = (event, data) => {
           const message = { type: 'kernel-child', pid, event, data };
-          if (event === 'exit') { message.code = code; message.signal = null; if (childError) message.error = childError; }
+          if (event === 'exit') { message.code = exitSignal ? null : code; message.signal = exitSignal; if (childError) message.error = childError; }
           try { sandbox.self.onmessage({ data: message }); } catch { /* closed */ }
         };
         let code = 0;
         (async () => {
-          const from = posts.length;
+          /* The browser kernel reports 'spawn' (frame-kernel childEvent 'spawn');
+           * execa and others wait for it. Report it one tick later, once the
+           * ChildProcess is registered by pid, but start the child itself
+           * synchronously: delaying the child's line changes which line the
+           * parent's next handles belong to, and a Next build then settles
+           * too early. The timer is queued before any output or 'exit'. */
+          setTimeout(() => { if (!childError) emit('spawn'); }, 0);
+          const fromSerial = nextPostSerial;
+          /* A real child worker with piped stdio has non-TTY stdout/stderr (so
+           * console.error is not coloured). This child shares the parent's
+           * realm, so mirror that for the duration of its run. */
+          const piped = Array.isArray(data && data.stdio) ? data.stdio.map(mode => mode === undefined || mode === null ? 'pipe' : mode)
+            : typeof (data && data.stdio) === 'string' ? [data.stdio, data.stdio, data.stdio] : ['pipe', 'pipe', 'pipe'];
+          const savedTTY = internal.evaluate('[processObj.stdout && processObj.stdout.isTTY, processObj.stderr && processObj.stderr.isTTY]');
+          /* The child shares this realm: its process.exit()/exitCode must not
+           * become the parent's status (a real child is its own process). */
+          const savedExit = internal.evaluate('[processObj.exitCode, processExitRequested]');
+          /* executeLine starts a new terminal line (entrySeq += 1), and the
+           * runtime only counts handles stamped with the current line. In a
+           * browser the child is its own worker; here it shares the realm, so
+           * the parent's handles (this ChildProcess included) would turn into
+           * "background work" and the parent's entry could report finished
+           * mid-run (jest's watchman probe ended `jest` before any test ran).
+           * Hold the parent's line open while the child runs, then restore it.
+           * The child's own line must not be held: a `node file` child settles
+           * its line before returning, so a marker on it would deadlock.
+           * A child that outlives its parent's line (a worker pool's process
+           * the harness cannot kill) finishes later, maybe in the middle of
+           * another command: entrySeq is only rewound if the child's own line
+           * is still the current one. */
+          /* The parent line is the one that owns this ChildProcess — it is in
+           * kernelChildren already, still without a pid. Not simply the current
+           * line: that may be a sibling child's (two spawns in flight). */
+          sandbox.__harnessSpawnCommand = String(data && data.command);
+          const parentSeq = internal.evaluate(`(() => {
+            const pending = [...kernelChildren].filter(c => c.pid === undefined && !c._closed && !c._harnessClaimed);
+            const owner = pending.find(c => basename(String(c.spawnfile)) === __harnessSpawnCommand) || pending[0];
+            if (!owner) return entrySeq;
+            owner._harnessClaimed = true;
+            return owner.entrySeq;
+          })()`);
+          let childSeq = null;
+          const runChildLine = line => {
+            startingChildLine = true;
+            let pending;
+            try { pending = internal.executeLine(line); } finally { startingChildLine = false; }
+            childSeq = internal.evaluate('entrySeq');
+            return pending;
+          };
+          internal.evaluate(`pendingHostWork.set('harness-parent-${pid}', ${parentSeq});`);
+          /* Give the parent its state back exactly once: when the child's line
+           * finishes, or when the parent kills it. Only while the child's line
+           * is still the current one (or it never started one: node -e runs
+           * synchronously): a child that finishes late, mid-way through some
+           * other command, must not write a stale exit status, TTY mode or line
+           * number over it — it only drops its hold on the parent's line. A worker pool's child (Next's
+           * jest-worker processChild) never finishes on its own; the pool ends
+           * it with kill(). The harness cannot stop code running in this realm,
+           * so a kill ends the child as far as the parent can tell (hold released,
+           * 'exit' with the signal) and whatever it does later is dropped —
+           * restoring then would clobber whichever command is running by then. */
+          let released = false, killedWith = null;
+          const release = () => {
+            if (released) return;
+            released = true;
+            killChild.delete(pid);
+            internal.evaluate(`pendingHostWork.delete('harness-parent-${pid}');`);
+            if (childSeq !== null && internal.evaluate('entrySeq') !== childSeq) return;
+            internal.evaluate(`if (processObj.stdout) processObj.stdout.isTTY = ${JSON.stringify(savedTTY[0])}; if (processObj.stderr) processObj.stderr.isTTY = ${JSON.stringify(savedTTY[1])};`);
+            internal.evaluate(`processObj.exitCode = ${savedExit[0] === undefined ? 'undefined' : JSON.stringify(savedExit[0])}; processExitRequested = ${Boolean(savedExit[1])};`);
+            if (childSeq !== null) internal.evaluate(`entrySeq = ${parentSeq};`);
+          };
+          if (!ipcChildren.has(pid)) {
+            killChild.set(pid, signal => {
+              if (released) return;
+              release();
+              killedWith = signal;
+              setTimeout(() => { exitSignal = signal; emit('exit', null, code); }, 0);
+            });
+          }
+          internal.evaluate(`if (processObj.stdout) processObj.stdout.isTTY = ${piped[1] === 'pipe' ? 'false' : 'processObj.stdout.isTTY'}; if (processObj.stderr) processObj.stderr.isTTY = ${piped[2] === 'pipe' ? 'false' : 'processObj.stderr.isTTY'};`);
           try {
             if (data && data.command === 'sh' && Array.isArray(data.args) && data.args[0] === '-c') {
-              code = await internal.executeLine(data.args[1] || '');
+              code = await runChildLine(data.args[1] || '');
             } else if (data && ['node', 'nodejs'].includes(data.command) && ['-e', '--eval', '-p'].includes(data.args && data.args[0])) {
               /* Evaluate node -e code directly. Going through runNode would call
                * settleEntryWork(), which waits for entry work to settle — but this
@@ -194,7 +385,7 @@ export function loadRuntime(options = {}) {
               }
             } else {
               const line = [String(data && data.command)].concat(((data && data.args) || []).map(a => internal.shellQuote(String(a)))).join(' ');
-              code = await internal.executeLine(line);
+              code = await runChildLine(line);
             }
           } catch (failure) {
             emit('stderr', String(failure && failure.message || failure) + '\n');
@@ -202,26 +393,76 @@ export function loadRuntime(options = {}) {
             /* A command that cannot spawn rejects (like Node's ENOENT), rather
              * than resolving with a non-zero code — mirror spawn semantics. */
             childError = { code: 'ENOENT', message: String(failure && failure.message || failure) };
+          } finally {
+            release();
           }
+          if (killedWith !== null) return; // already reported as killed
           // Let the WorkerChildProcess finish registering in kernelChildrenByPID
           // (it registers on the microtask after the kernelCall reply resolves)
           // before streaming child output, or the kernel-child messages are dropped.
           await new Promise(resolve => setTimeout(resolve, 0));
-          for (const message of posts.slice(from)) {
-            if (message.type === 'stdout') emit('stdout', message.data);
-            else if (message.type === 'stderr') emit('stderr', message.data);
+          /* Piped output belongs to the child's stdout/stderr streams only; it
+           * must not also show up as the parent's terminal output (inherited
+           * stdio stays in the parent's stream, as in Node). Only output from
+           * before the next terminal line is the child's: a worker-pool child
+           * that finishes during a later command (Next's jest-worker after
+           * `next build`) used to take that command's whole output with it,
+           * so `npm start` reported nothing at all. */
+          const untilSerial = terminalLineStarts.find(serial => serial > fromSerial) ?? Infinity;
+          const claimed = [];
+          let write = 0;
+          for (let read = 0; read < posts.length; read++) {
+            const message = posts[read];
+            const serial = message && typeof message === 'object' ? postSerial.get(message) : undefined;
+            const mode = message && message.type === 'stdout' ? piped[1] : message && message.type === 'stderr' ? piped[2] : null;
+            const ours = serial !== undefined && serial >= fromSerial && serial < untilSerial;
+            if (ours && (mode === 'pipe' || mode === 'ignore')) { if (mode === 'pipe') claimed.push(message); continue; }
+            posts[write++] = message;
           }
+          posts.length = write;
+          if (process.env.WEBNODER_HARNESS_CHILD_DEBUG && untilSerial !== Infinity) {
+            console.error('[harness] child ' + pid + ' (' + String(data && data.command) + ') finished after a later terminal line; code ' + code + ', claimed ' + claimed.length + ' posts: ' + JSON.stringify(claimed.map(m => String(m.data)).join('').slice(-600)));
+          }
+          for (const message of claimed) emit(message.type, message.data);
           // Stream.push() delivers 'data' events asynchronously; wait a tick so
           // captureWorker's listeners receive the output before 'close' fires.
           await new Promise(resolve => setTimeout(resolve, 0));
+          /* A forked child whose entry finished (its server keeps listening in
+           * this shared realm) stays alive while its IPC channel is open, as in
+           * Node; disconnect or kill ends it. */
+          if (ipcChildren.has(pid) && code === 0 && !childError) {
+            exitSignal = earlyIpcEnds.has(pid) ? earlyIpcEnds.get(pid) : await new Promise(resolve => heldIpcExits.set(pid, resolve));
+          }
+          earlyIpcEnds.delete(pid);
+          if (ipcChildren.has(pid)) {
+            internal.evaluate("if (typeof __harnessIpcSaved === 'object' && __harnessIpcSaved) { processObj.connected = __harnessIpcSaved.connected; processObj.send = __harnessIpcSaved.send; processObj.disconnect = __harnessIpcSaved.disconnect; __harnessIpcSaved = null; }");
+            emit('disconnect');
+          }
+          ipcChildren.delete(pid); heldIpcExits.delete(pid);
           emit('exit', null, code);
         })();
         return true;
       }
-      // process.send(): the parent never needs to act on child IPC messages in
-      // tests, so acknowledge the send without relaying it anywhere.
-      if (op === 'ipc') { reply(id, {}); return true; }
-      if (op === 'disconnect') { reply(id, {}); return true; }
+      // Parent child.send() to an IPC child of this harness: deliver it to the
+      // (shared-realm) child's process 'message' listeners. Other sends are
+      // acknowledged without relaying.
+      if (op === 'ipc') {
+        reply(id, {});
+        /* What the runtime's kernel-ipc handler does, minus its wait for the
+         * per-process input-ready flag that only a real child worker sets. */
+        if (data && ipcChildren.has(data.pid)) {
+          sandbox.__harnessIpcMessage = data.message;
+          setTimeout(() => internal.evaluate("(() => { const m = __harnessIpcMessage; try { processEvents.emit('message', m); } catch (e) { kernelUnhandled(e); } kernelMaybeIdle(); })()"), 0);
+        }
+        return true;
+      }
+      if (op === 'disconnect') {
+        reply(id, {});
+        /* From the parent (pid given) or from a child's process.disconnect(). */
+        const pids = data && data.pid !== undefined ? [data.pid] : [...heldIpcExits.keys()];
+        for (const held of pids) if (heldIpcExits.has(held)) heldIpcExits.get(held)(null); else if (ipcChildren.has(held) && !earlyIpcEnds.has(held)) earlyIpcEnds.set(held, null);
+        return true;
+      }
       reply(id, null, { code: 'ENOSYS', message: 'Unsupported virtual syscall in tests: ' + op });
       return true;
     } catch (failure) { reply(id, null, { code: 'ERR_KERNEL', message: String(failure?.message || failure) }); return true; }
@@ -232,8 +473,8 @@ export function loadRuntime(options = {}) {
   internal.serveRemote = (port, handler) => { remoteServers.set(Number(port), handler); return { close: () => remoteServers.delete(Number(port)) }; };
   // Route every postMessage through the miniature kernel first.
   sandbox.self.postMessage = message => {
-    if (message && typeof message === 'object' && kernel(message)) { posts.push(message); return; }
-    posts.push(message);
+    if (message && typeof message === 'object' && kernel(message)) { pushPost(message); return; }
+    pushPost(message);
   };
 
   const initial = Object.keys(internal.FS);
@@ -241,6 +482,7 @@ export function loadRuntime(options = {}) {
     for (const key of Object.keys(internal.FS)) if (!initial.includes(key)) delete internal.FS[key];
     internal.evaluate("CWD = '/project'; SHELL.history.length = 0; SHELL.lastCode = 0;");
     posts.length = 0;
+    terminalLineStarts.length = 0;
   };
   if (!options.keep) cached = internal;
   return internal;

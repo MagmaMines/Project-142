@@ -386,3 +386,58 @@ test('curl fetches virtual loopback servers with methods, repeated headers and -
     srv.close();
   }
 }));
+
+test('curl and wget report a refused virtual port with real exit codes instead of throwing', () => withScratch(async () => {
+  const refused = await run('curl http://localhost:4999/x');
+  assert.equal(refused.code, 7);
+  assert.equal(refused.stdout, '');
+  assert.equal(refused.stderr, 'curl: (7) Failed to connect to localhost port 4999: Connection refused\n');
+  const silent = await run('curl -s http://localhost:4999/x');
+  assert.equal(silent.code, 7);
+  assert.equal(silent.stderr, '');
+  assert.match((await run('curl -sS http://localhost:4999/x')).stderr, /^curl: \(7\) Failed to connect/);
+  const fallback = await run('curl -sf http://localhost:4999/ || echo down');
+  assert.equal(fallback.code, 0);
+  assert.equal(fallback.stdout, 'down\n');
+  const wget = await run('wget http://127.0.0.1:4998/; echo code=$?');
+  assert.equal(wget.stdout, 'code=4\n');
+  assert.match(wget.stderr, /wget: unable to connect to 127\.0\.0\.1:4998: Connection refused/);
+  assert.equal((await run('wget -q http://127.0.0.1:4998/')).code, 4);
+  await assert.rejects(run('curl https://example.invalid/'), /Network restricted/);
+}));
+
+test('a failing command in a ; / && / || list reports, sets $? and the list goes on; alone it still rejects', () => withScratch(async () => {
+  // Embedders rely on a single failing command rejecting (kernel.shell()).
+  await assert.rejects(run('cat /project/scratch/missing.txt'), /ENOENT/);
+  await assert.rejects(run('cat /project/scratch/missing.txt && echo never'), /ENOENT/);
+  const listed = await run('cat /project/scratch/missing.txt; echo "code=$?"');
+  assert.equal(listed.code, 0);
+  assert.equal(listed.stdout, 'code=1\n');
+  assert.match(listed.stderr, /ENOENT: no such file or directory/);
+  assert.equal((await run('ls /project/scratch/nope || echo fallback')).stdout, 'fallback\n');
+  assert.equal((await run('cat /project/scratch/nope && echo skipped; echo after')).stdout, 'after\n');
+  // An unknown command in a list exits 127, as in sh.
+  assert.equal((await run('definitely-not-a-command; echo "status=$?"')).stdout, 'status=127\n');
+  // Captured stderr is plain text, and 2>&1 keeps the write order.
+  assert.equal((await run('M=$(cat /project/scratch/nope 2>&1); echo "[$M]"')).stdout, '[✖ ENOENT: no such file or directory, open "/project/scratch/nope"]\n');
+  assert.equal((await run('node -e "console.log(1); console.error(2); console.log(3)" 2>&1 | cat')).stdout, '1\n2\n3\n');
+  // set -e stops the list at the failure.
+  await assert.rejects(run('set -e; cat /project/scratch/nope; echo unreachable'), /ENOENT/);
+  await run('set +e');
+}));
+
+test('spawning an unknown command from a captured parent (2>&1, a pipe, $(...)) still reports ENOENT', () => withScratch(async () => {
+  // jest probes `watchman` this way; under `npm test 2>&1` the probe used to be
+  // folded into the parent's capture as "exit 1", which sent jest down the
+  // wrong path. A capture only absorbs errors of the line that created it.
+  rt.CORE.fs.writeFileSync('/project/scratch/probe.cjs', `
+const { spawn } = require('child_process');
+const probe = () => new Promise(resolve => { const c = spawn('no-such-tool', ['--version']); c.on('error', e => resolve('error ' + e.code)); c.on('close', code => resolve('close ' + code)); });
+Promise.all([probe(), probe()]).then(r => { console.log(r.join(' ')); process.stderr.write('after\\n'); });`);
+  await run('cd /project/scratch');
+  try {
+    assert.equal((await run('node probe.cjs 2>&1')).stdout, 'error ENOENT error ENOENT\nafter\n');
+    assert.equal((await run('node probe.cjs 2>&1 | cat')).stdout, 'error ENOENT error ENOENT\nafter\n');
+    assert.equal((await run('echo "[$(node probe.cjs 2>&1)]"')).stdout, '[error ENOENT error ENOENT\nafter]\n');
+  } finally { await run('cd /project'); }
+}));

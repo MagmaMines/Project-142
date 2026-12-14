@@ -1,0 +1,47 @@
+[
+  {
+    "id": "cli-tsc",
+    "cmd": "npm run build:tsc && node dist/tsc/app.js && ls dist/tsc/lib.d.ts",
+    "expect": "hello Ada pages=2[\\s\\S]*lib\\.d\\.ts"
+  },
+  {
+    "id": "cli-esbuild",
+    "cmd": "npm run bundle:esbuild && node dist/esb.mjs",
+    "expect": "hello Ada pages=2"
+  },
+  {
+    "id": "cli-rollup",
+    "cmd": "npm run build:tsc && npm run bundle:rollup && node dist/rollup.mjs",
+    "expect": "hello Ada pages=2"
+  },
+  {
+    "id": "cli-webpack",
+    "cmd": "npm run build:tsc && npm run bundle:webpack && node dist/webpack/bundle.cjs",
+    "expect": "hello Ada pages=2"
+  },
+  {
+    "id": "cli-vitest",
+    "cmd": "npm run test:vitest",
+    "expect": "3 passed"
+  },
+  {
+    "id": "cli-jest",
+    "cmd": "npm run test:jest 2>&1",
+    "expect": "Tests:\\s+3 passed, 3 total"
+  },
+  {
+    "id": "cli-mocha",
+    "cmd": "npm run test:mocha",
+    "expect": "2 passing"
+  },
+  {
+    "id": "cli-eslint",
+    "cmd": "npm run lint && echo LINT-CLEAN",
+    "expect": "LINT-CLEAN"
+  },
+  {
+    "id": "cli-prettier",
+    "cmd": "npm run format:check",
+    "expect": "All matched files use Prettier code style"
+  }
+]

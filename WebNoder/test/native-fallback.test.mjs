@@ -26,12 +26,13 @@ test('a mapped native binding loads its installed JS-only fallback', () => {
   makePackage('@next/swc-linux-x64-gnu', 'binding.node', 'not really a binary');
   makePackage('@next/swc-wasm-nodejs', 'index.js', "module.exports = { transform: () => 'JS_FALLBACK_OK' };\n");
   const binding = requireFromProject('@next/swc-linux-x64-gnu');
-  assert.equal(binding.transform(), 'JS_FALLBACK_OK');
+  /* Called with the native signature (src, isModule, optionsBuffer). */
+  assert.equal(binding.transform('src', false, Buffer.from('{}')), 'JS_FALLBACK_OK');
   /* The same binding reached through process.dlopen gets the same treatment. */
   const viaDlopen = rt.evaluate(`(() => {
     const mod = { exports: {} };
     CORE.process.dlopen(mod, '/project/node_modules/@next/swc-linux-x64-gnu/binding.node');
-    return mod.exports.transform();
+    return mod.exports.transform('src', false, Buffer.from('{}'));
   })()`);
   assert.equal(viaDlopen, 'JS_FALLBACK_OK');
 });

@@ -6,8 +6,8 @@
     "node": "v22.22.3",
     "playwright": "1.65.1"
   },
-  "sdkSha256": "733918aa56c0ad5d4be7a1a224d52bf3ed7213ff2afe65776a7f73aa26a0eeeb",
-  "suiteSha256": "e2c330e36b67a26ce3d174718bc0786227bee87b78b7c11541e690bff54e87e2",
+  "sdkSha256": "645ebb46fe15569334d6de5c7c15b9cea7bbae1398ba3b8ee39ad68e1f3b1e53",
+  "suiteSha256": "559c2cac1b1c8f5530fc98b816ca8efbb2858d578b632527a80ef7cde5be4e46",
   "browsers": [
     {
       "name": "chromium",
@@ -27,88 +27,72 @@
           "group": "loading-lifecycle",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 5368
+          "elapsedMs": 5163
         },
         {
           "id": "starter",
           "group": "sdk-files-commands",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 3951
+          "elapsedMs": 3889
         },
         {
           "id": "recovery",
           "group": "persistence-sql",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 4153
+          "elapsedMs": 4228
         },
         {
           "id": "ide-input",
           "group": "http-preview-input",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 6641
+          "elapsedMs": 7294
         },
         {
           "id": "react-api",
           "group": "frameworks",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 10687
+          "elapsedMs": 10333
         },
         {
           "id": "react-api-ide",
           "group": "frameworks",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 15318
+          "elapsedMs": 16353
         },
         {
           "id": "sql-example",
           "group": "persistence-sql",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 52422
+          "elapsedMs": 48827
         },
         {
           "id": "http-socket",
           "group": "http-preview-input",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 1332
+          "elapsedMs": 1119
         },
         {
           "id": "nuxt",
           "group": "frameworks",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 78134
+          "elapsedMs": 68955
         },
         {
           "id": "host-portability",
           "group": "host-portability",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 5270
+          "elapsedMs": 5130
         }
       ]
-    },
-    {
-      "name": "firefox",
-      "version": null,
-      "status": "blocked",
-      "verifiedGroups": [],
-      "tests": [],
-      "reason": "Browser could not launch in this environment; no runtime support result. Install its Playwright browser and system dependencies."
-    },
-    {
-      "name": "webkit",
-      "version": null,
-      "status": "blocked",
-      "verifiedGroups": [],
-      "tests": [],
-      "reason": "Browser could not launch in this environment; no runtime support result. Install its Playwright browser and system dependencies."
     }
   ]
 }

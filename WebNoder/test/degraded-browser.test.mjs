@@ -171,7 +171,9 @@ test('worker_threads is virtualized on the single main thread', async () => {
     const collected = { isMainThread: threads.isMainThread, parentPort: threads.parentPort, port: typeof threads.MessagePort, channel: typeof threads.BroadcastChannel };
     try { new threads.Worker('1'); collected.worker = 'no throw'; }
     catch (error) { collected.worker = error.message; }
-    collected.channelName = typeof new threads.BroadcastChannel('probe').postMessage;
+    const channel = new threads.BroadcastChannel('probe');
+    collected.channelName = typeof channel.postMessage;
+    channel.close();
     return collected;
   })()`);
   assert.equal(result.isMainThread, true);

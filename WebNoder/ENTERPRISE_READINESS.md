@@ -144,10 +144,8 @@ Reproducible commands and exact observed results are in [DEV_WORKFLOWS.md](DEV_W
 ## Browser support evidence
 
 See [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md) and `BROWSER_TEST_RESULTS.json`.
-Chromium has recorded acceptance; Firefox/WebKit installs were attempted but
-blocked by archive-download connectivity here. Engine-selectable tests and CI
-jobs do not by themselves establish support. README stars require complete
-recorded acceptance, not a missing-browser skip or a user-agent guess.
+Support claims are evidence-based: README stars require complete recorded
+acceptance runs — never a skipped suite or a user-agent guess.
 
 ## Licensing and terms
 

@@ -1,0 +1,33 @@
+{
+  "name": "heavy-frontend-ssr",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "react": "latest",
+    "react-dom": "latest",
+    "react-router": "latest",
+    "@tanstack/react-query": "latest",
+    "zustand": "latest",
+    "@reduxjs/toolkit": "latest",
+    "react-redux": "latest",
+    "styled-components": "latest",
+    "@emotion/react": "latest",
+    "@emotion/server": "latest",
+    "@emotion/styled": "latest",
+    "vue": "latest",
+    "vue-router": "latest",
+    "pinia": "latest",
+    "svelte": "latest",
+    "preact": "latest",
+    "preact-render-to-string": "latest",
+    "solid-js": "^1.9.0",
+    "@mdx-js/mdx": "latest",
+    "i18next": "latest",
+    "react-i18next": "latest",
+    "@babel/core": "latest",
+    "@babel/preset-react": "latest",
+    "classnames": "latest",
+    "clsx": "latest",
+    "date-fns": "latest"
+  }
+}

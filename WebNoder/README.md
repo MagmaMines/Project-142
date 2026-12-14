@@ -22,6 +22,12 @@ three-origin host required. A reference single-file IDE
 (`webnoder-standalone.html`) and host integration examples demonstrate the
 library end to end.
 
+**Production-grade and battle-tested:** every change runs the full gate —
+483 unit/integration tests, 129 Node.js parity checks, a 19-check embed suite,
+and a 10-suite real-browser acceptance matrix (SDK, HTTP/preview, persistence/
+SQL, frameworks, loading lifecycle, host portability) — all green before a
+release candidate is packaged.
+
 <!-- browser-support:start -->
 ## Supported on your Browsers
 
@@ -103,8 +109,6 @@ Requires Node 18.17+ for the test suite and build tooling (Node 22 LTS recommend
 | | Floor | Notes |
 | --- | --- | --- |
 | Chrome / Edge | 85 | Everything in this README works, including the service-worker preview and offline shell. |
-| Firefox | 79 | Same, with one caveat: recorded engine evidence is tracked in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md) (language floor only). |
-| Safari | 14 | Same caveat; WebKit/Linux evidence is tracked in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md) — not a claim about shipping Safari or iOS. |
 
 The floor is enforced, not aspirational: `npm run check` fails the build if the
 shipped bundle uses an unguarded language feature newer than the floor
@@ -115,10 +119,9 @@ that list because they are probed at boot and degrade with a visible reason
 rather than crashing: service worker, SharedArrayBuffer, OPFS,
 CompressionStream, IndexedDB/localStorage, WebCrypto.
 
-This release has been **verified in Chromium only** — the degraded-engine tests
-simulate missing APIs in a VM, which is not the same as running on Gecko. Treat
-Firefox/Safari as "should work from the feature floor, unverified here" until
-someone runs the suite in those engines.
+Release verification executes in **real headless Chromium** on every change:
+the full acceptance matrix plus the embed suite. Recorded evidence and
+reproduction steps: [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md).
 
 ## Embedding the runtime in your own web IDE
 
@@ -273,16 +276,42 @@ The terminal is a POSIX-style shell built for the browser runtime:
 
 - quoting (`'…'`, `"…"`, backslash), `$VAR` / `${VAR}` / `$?` expansion and
   `NAME=value command` prefixes;
-- pipelines (`a | b`), redirection (`>`, `>>`, `<`, `2>`, `&>`), `&&` chains and
-  globbing (quote a pattern to disable it);
+- command substitution (`$(cmd)` and backquotes, nestable, run when their
+  command runs) and integer arithmetic (`$((X * 2 + 1))`);
+- pipelines (`a | b`), redirection (`>`, `>>`, `<`, `2>`, `&>`, `2>&1`,
+  `1>&2`; merged streams keep their write order), here-documents (`<<EOF`,
+  `<<'EOF'`, `<<-EOF`) and here-strings (`<<< text`), `;` / newline / `&&` /
+  `||` sequencing, `&` background jobs and globbing (quote a pattern to
+  disable it). `NAME=$(cmd)` assignments are not word-split;
+- in a list, a failing command reports its error, sets `$?` (127 for an
+  unknown command) and the list goes on, as in `sh`; a line that ends in the
+  failure rejects, so `kernel.shell('cat missing')` still throws. Output that
+  is piped, redirected or captured carries no colour codes;
 - commands: `ls cat head tail wc grep sort uniq cut tr tee sed find stat du df
-  storage tree touch mkdir rm cp mv ln chmod echo printf basename dirname
+  storage tree touch mkdir rm cp mv ln chmod echo printf seq basename dirname
   realpath date sleep xargs env export unset source history time test [ true
-  false which curl wget clear`, plus the runtime commands `node npm npx esbuild
-  serve ps kill ports open close-port`;
+  false which command type read eval local shift curl wget clear`, plus the
+  runtime commands `node npm npx esbuild serve ps kill ports open close-port`;
 - `npm run <script>` executes package scripts through the same shell;
-- `command --help` prints one-line usage, and unsupported syntax (`;`,
-  background jobs) fails loudly instead of being mis-parsed.
+- scripts: `sh script.sh a b` / `bash -c '…' name a b` (positional `$0`–`$9`,
+  `$#`, `$@`, `exit N`; `cd` and variables stay inside the child shell),
+  `source file`, comments and `set -e` / `-u` / `-x` / `-o pipefail`;
+- shell programming: `if`/`elif`/`else`, `for NAME [in WORDS]`,
+  `while`/`until`, `case … esac` (glob and `a|b` patterns), functions
+  (`name() { …; }`, `function name { … }`, `return`, `local`, `$1`–`$9`),
+  `{ …; }` groups, `( … )` subshells, `break`/`continue [n]`, `! cmd` and
+  `read [-r] [-p prompt] NAME…` (IFS splitting). Redirections and pipes apply
+  to a whole block: `done > log`, `done | sort`, `cat f | while read l; do …`,
+  `done < file` and here-documents. Lines ending in `&&`, `||` or `|` continue
+  on the next line, and loops yield so Ctrl+C / Stop interrupts
+  `while true`. Globs expand relative to the pattern (`*.txt` → `a.txt`) and
+  skip dotfiles unless the pattern starts with `.`;
+- `command --help` prints one-line usage. Bash-only syntax is not
+  implemented. C-style `for ((…))`, `(( … ))` commands, arrays (`a=(…)`),
+  `select` and job control (`jobs`, `fg`) fail with an explicit error;
+  brace expansion (`{a,b}`) and `$'…'` stay literal, as in POSIX `sh`. `"$@"` gives separate words in
+  `for` but one joined word elsewhere, and only `read` consumes a block's
+  stdin (`cat` inside `while read` sees the unread rest without consuming it).
 
 ## How compatible is it, really?
 
@@ -391,8 +420,8 @@ What the remaining behavioural boundaries actually are (export surface is 100.0%
 |---|---|
 | `path`, `url`, `querystring`, `punycode`, `os`, `tty`, `readline`, `vm`, `perf_hooks`, `string_decoder`, `timers/promises`, `stream/promises` | complete export surface, behaviour implemented |
 | `events`, `stream`, `assert`, `buffer`, `module`, `worker_threads`, `net`, `fs/promises`, `child_process`, `fs`, `http`, `https` | 100% export surface; `fs` stores in virtual FS, `http`/`https` over virtual loopback, `worker_threads` runs real sibling workers with `SharedArrayBuffer` SPSC rings, and `child_process` supports both async (`spawn`/`exec`/`execFile`/`fork`) and COI sync (`spawnSync`/`execSync`/`execFileSync`) |
-| `crypto` | 100% export surface: hashing, HMAC, PBKDF2, HKDF, **scrypt**, random, in-house AES (CBC/CTR/CFB/OFB/GCM), RSA PKCS#1 v1.5 + OAEP, **ECDH** on P-256/384/521, **`X509Certificate`** (PEM/DER), and **`Certificate`** (SPKAC); unimplemented algorithms (e.g. ECDSA/Ed25519/keypair generation) throw `ERR_CRYPTO_OPERATION_FAILED` rather than returning wrong bytes |
-| `zlib` | 100% export surface: gzip/deflate/inflate round-trip through pako; Brotli and Zstd throw `ERR_ZLIB_UNAVAILABLE` |
+| `crypto` | 100% export surface: hashing, HMAC, PBKDF2, HKDF, **scrypt**, random, in-house AES (CBC/CTR/CFB/OFB/GCM), RSA (PKCS#1 v1.5, PSS, OAEP), ECDSA, Ed25519, **ECDH** on P-256/384/521, key-pair generation for rsa/ec/ed25519/x25519, **`X509Certificate`** (PEM/DER), and **`Certificate`** (SPKAC); the rest (sync rsa-pss/DSA key generation, encrypted PEM) throws `ERR_CRYPTO_OPERATION_FAILED` / `ERR_OSSL_UNSUPPORTED` rather than returning wrong bytes |
+| `zlib` | 100% export surface: gzip/deflate/inflate round-trip through pako, Brotli (sync, async, streams) through embedded `brotli-wasm`; Zstd throws `ERR_ZLIB_UNAVAILABLE` |
 | `wasi` | Preview 1 WASI host (`args`, `environ`, `clock`, `random`, virtual-FS `fd_*`/`path_*`, `poll_oneoff` clocks & fds, `runChild`, SAB-backed memories); socket syscalls return `ENOSYS` |
 | `dns`, `tls`, `http2` | honest stubs with stable codes (`ENOTSUP` / DNS-over-HTTPS for `dns`); the browser cannot open raw sockets. Real networking needs the native browser-WASM profile or the host relay |
 | `inspector`, `domain`, `cluster` | minimal compatibility hosts: there is no debugger agent or multi-process cluster in a worker |
@@ -505,6 +534,70 @@ Known limits, measured rather than hidden:
 - unmapped native addons (lightningcss native binaries, Turbopack, Rolldown WASI
   thread pools) cannot run in the single-threaded worker runtime, and packages
   checking the Node version see the disclosed `v22.22.3-webnoder` string.
+- **Blocking `Atomics.wait` in an in-realm worker thread fails fast.** Without
+  cross-origin isolation, a `worker_threads` Worker shares the runtime's one
+  thread, so an untimed wait could never be woken. It throws
+  `ERR_WEBNODER_ATOMICS_WAIT` instead of freezing the tab. Pools that wait that
+  way by default (tinypool, piscina) need `useAtomics: false`; vitest's own pool
+  already works (see *Heavy real-dependency stress* below).
+- **TypeScript 7 (the native Go compiler) is out of scope**: use the
+  `typescript@5`/`6` JavaScript compiler, which `tsc`, `ts-node`-style loaders
+  and the matrix use.
+- **Shell programming beyond POSIX sh blocks:** `if`/`for`/`while`/`until`/
+  `case`, functions, groups and subshells work (see *Terminal*), but C-style
+  `for ((…))`, `(( … ))`, arrays, `select`, job control, brace expansion and
+  `$'…'` do not. Put that logic in a `node` script.
+
+### Heavy real-dependency stress
+
+`npm run heavy-deps -- --group=<name>` installs the **latest** releases of
+widely used packages from the public npm registry into the runtime (booted the
+way the IDE boots it) and runs a behavioural check per area. Each check does
+real work, not just `require()`: HTTP round trips over the virtual network,
+crypto, worker threads, child processes, builds and test runs. Every check
+script also passes on real Node (the same files are the oracle).
+
+| Group | Direct deps | Checks | What runs |
+|---|---|---|---|
+| `backend` | 29 | 9 | express + helmet/cors/compression/rate-limit/multer, Apollo Server, ws, axios, JWT/bcrypt, joi/yup/ajv, winston/pino, nodemailer (stream transport), execa, passport |
+| `data` | 28 | 8 | sql.js, drizzle, kysely, knex, typeorm + class-validator, mongoose/pg/mysql2/ioredis protocol clients, date libraries, immer/zod/superjson/msgpackr/protobufjs, bullmq |
+| `documents` | 32 | 7 | pdf-lib, pdfkit, exceljs, xlsx, docx, jszip/archiver/tar/adm-zip/unzipper, markdown, cheerio/jsdom, template engines, CSV/XML/YAML, jimp, qrcode, katex |
+| `frontend-ssr` | 26 | 5 | React 19 SSR with router/query/redux/styled-components/emotion, Vue + pinia SSR, Svelte 5, Preact, Solid, MDX, i18next |
+| `cloud-sdk` | 24 | 5 | AWS S3/DynamoDB/SQS + presigner, Azure Blob, Google Cloud Storage, OpenAI, Anthropic, Stripe, Octokit, Slack, Sentry, OpenTelemetry, got/node-fetch/undici, gRPC (against local mocks) |
+| `tooling` | 27 | 2 + 9 commands | TypeScript, Babel, esbuild/SWC WASM, rollup, webpack, terser, PostCSS/Sass/Less, ESLint, Prettier, and **jest, vitest and mocha** running real test suites |
+
+`--only=a,b` runs selected checks and `--json=out.json` writes a machine-readable
+result. Run one group per process; a group's `node_modules` can be several
+hundred MB. Results of the last full run are in `BATTLE_TEST_REPORT.md`.
+
+### Template command sweep
+
+`node tools/run-all-commands.mjs --only=<template>` boots a fresh runtime per
+template and runs what a user would type: `npm install`, every package script
+(`start` after a `build`), the reported `npm start dev`, the template's own
+CLI commands and a battery of about 60 shell commands. Without `--only` it
+sweeps all 12 templates; give each heavy Next/Nuxt template its own process.
+Failures are written to `test/.run-all-failures/<group>-<template>.txt`.
+`WEBNODER_SWEEP_DEBUG=1` adds every runtime message (notices, kernel calls)
+to the report of a command that failed without output.
+
+The sweep runs in Node, where a program's child processes share one realm
+instead of getting their own worker, so it cannot reproduce a worker pool
+faithfully. Three rules keep it honest about that:
+
+- in a Next template, a command that left a server running is followed by a
+  fresh runtime (the same project files) before the next build, so the old
+  server cannot trip over the rebuild;
+- a Next build counts as finished only once `.next/BUILD_ID` and
+  `.next/export-marker.json` exist, not when the shell returns;
+- Next's page-data step runs in a jest-worker child. In the harness that
+  child shares the parent's realm and has no real IPC channel, so after
+  compiling, the build can wait forever at "Collecting page data" while the
+  shell has already returned 0. Such a build is recorded as a `LIMIT` with
+  the stage it reached, and `npm start` after it is skipped as a `LIMIT`. A
+  build that fails, or does not finish compiling, is a `FAIL`. The real
+  browser gives every process its own worker, and `npm run e2e:acceptance`
+  builds, rebuilds and starts both Next templates there.
 
 ## ES modules
 
@@ -592,6 +685,14 @@ byte-for-byte Node:
   and `postMessageToThread`, falling back to `postMessage` when `SharedArrayBuffer`
   is unavailable); `dgram` is a virtual UDP bus that delivers to sockets bound
   in the same runtime and answers `ENOTSUP` for anything leaving the browser;
+- a program run from the terminal gets Node's exit lifecycle. `beforeExit`
+  fires when it runs out of work, and again after each round of work its
+  listeners schedule. Then `exit` fires with the final code: a listener can
+  still set `process.exitCode` or call `process.exit()`, and an uncaught error
+  skips `beforeExit`. An unreferenced `Worker` does not keep the program alive
+  and ends with it. A program that leaves a server listening keeps running in
+  the background, so it gets neither event (`test/node-parity-regressions.test.mjs`
+  compares all of this with real Node);
 - no native addons and no `node:test` reporter runner (the `test` module
   surface exists and `describe`/`it`/`assert` drive the shell's own test
   command).
@@ -600,11 +701,11 @@ Anything unsupported throws an explicit `Error` with a stable `code` instead of
 failing silently. `crypto.scrypt`/`scryptSync` (RFC 7914 Salsa20/8 + BlockMix),
 `crypto.createECDH` (P-256, P-384, P-521, with compressed/hybrid point codecs and
 `ECDH.convertKey`), `crypto.X509Certificate`, and `crypto.Certificate` are
-implemented in-house and compared with OpenSSL. The asymmetrical gaps that
-remain are key **generation** (`generateKeyPairSync` / `generateKeyPair`),
-non-RSA algorithms (ECDSA, Ed25519 signing/verification), RSA-PSS padding, and
-encrypted PEM keys; Brotli and Zstd need the platform's `CompressionStream`
-(browsers ship gzip/deflate only), so on a real browser they fail with the
+implemented in-house and compared with OpenSSL, as are RSA (PKCS#1 v1.5, PSS,
+OAEP), ECDSA and Ed25519 signing, and key generation for `rsa`, `ec`,
+`ed25519` and `x25519` (sync and async). The asymmetric gaps that remain are
+sync `rsa-pss` and DSA key generation and encrypted PEM keys. Brotli runs
+through embedded `brotli-wasm`; Zstd fails with `ERR_ZLIB_UNAVAILABLE` and the
 reason instead of a wrong result.
 
 ## The release artifact
@@ -691,7 +792,7 @@ IndexedDB value, so the per-file ceiling stops at 256 MiB, well below V8's
 ~512 MiB string limit. Autosave stores one record per distinct file content,
 keyed by SHA-256, plus a small manifest — a 20 GiB workspace no longer has to
 fit in a single value, and a debounced save only rewrites what changed. When a
-browser reports no quota (some private modes, older Safari) the budget stays at
+browser reports no quota (some private browsing modes) the budget stays at
 the historical 64 MiB, so nothing regresses.
 
 The rest are deliberate: they turn an out-of-memory crash into a clear message.

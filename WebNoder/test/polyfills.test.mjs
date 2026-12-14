@@ -86,12 +86,17 @@ test('crypto covers randomness, kdf and honest failures for signing', () => {
   assert.equal(typeof local.constants, 'object');
 
   assert.equal(local.createHash('sha256').update('x').digest('hex'), crypto.createHash('sha256').update('x').digest('hex'));
-  // Sync EC key pair generation works natively; sync RSA prime generation
-  // fails cleanly with ERR_CRYPTO_OPERATION_FAILED; generateKeyPair validates callback.
+  // Sync EC and RSA key pair generation both work (RSA primes are generated
+  // in-house and the pair must sign/verify); generateKeyPair validates callback.
   const ecPair = local.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   assert.equal(ecPair.publicKey.asymmetricKeyType, 'ec');
   assert.equal(ecPair.privateKey.asymmetricKeyDetails.namedCurve, 'prime256v1');
-  assert.throws(() => local.generateKeyPairSync('rsa', { modulusLength: 2048 }), error => error.code === 'ERR_CRYPTO_OPERATION_FAILED');
+  const rsaPair = local.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  assert.equal(rsaPair.privateKey.asymmetricKeyDetails.modulusLength, 2048);
+  const signature = local.sign('sha256', Buffer.from('payload'), rsaPair.privateKey);
+  assert.equal(crypto.verify('sha256', Buffer.from('payload'), crypto.createPublicKey(rsaPair.publicKey.export({ type: 'spki', format: 'pem' })), signature), true);
+  // Sync rsa-pss generation is a documented gap and must fail cleanly.
+  assert.throws(() => local.generateKeyPairSync('rsa-pss', { modulusLength: 2048 }), error => error.code === 'ERR_CRYPTO_OPERATION_FAILED');
   assert.throws(() => local.generateKeyPair(), error => error.code === 'ERR_INVALID_ARG_TYPE');
   // ECDH is implemented for the NIST prime curves; the agreement itself is
   // checked against OpenSSL in test/crypto.test.mjs.

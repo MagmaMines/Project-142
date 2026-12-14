@@ -128,7 +128,9 @@ test('http/https ClientRequest forwards multi-value Set-Cookie headers cleanly',
 
   assert.equal(result.status, 200);
   assert.equal(result.body, 'done');
-  assert.deepEqual(result.setCookie, ['a=1; Path=/; HttpOnly', 'b=2; Path=/; SameSite=Lax']);
+  // The array comes from the runtime's vm realm; compare its contents.
+  assert.ok(Array.isArray(result.setCookie));
+  assert.deepEqual([...result.setCookie], ['a=1; Path=/; HttpOnly', 'b=2; Path=/; SameSite=Lax']);
 });
 
 test('relative corsProxy paths relay through kernel host-fetch instead of failing in opaque blob workers', async () => {

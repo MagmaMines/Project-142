@@ -10,7 +10,10 @@ see [LICENSE](LICENSE) and [Terms of Service](TERMS_OF_SERVICE.md).
 - [Web IDE integration walkthrough](WEB_IDE_INTEGRATION.md)
 - [Embedding and adapters](EMBEDDING.md)
 - [Recovery and checkpoint contract](WORKSPACE_RECOVERY.md)
-- Authoritative types: `o/embed/webnoder-kernel.d.ts`
+- Authoritative types: `o/embed/webnoder-kernel.d.ts` (adapters:
+  `o/embed/vite.d.ts`, `next.d.ts`, `server.d.ts`)
+- [Host server adapters](#host-server-adapters-webnodervite-webnodernext-webnoderserver)
+  for Vite, Next.js and Node servers
 
 ## Import and create
 
@@ -121,6 +124,17 @@ timeout, and abort failures reject. Capture defaults to 1 Mi characters; max
 is 16 Mi. `onData({ stream, data })` is an alternative streaming callback; do
 not also print the same chunks from stdout/stderr events unless desired.
 
+- `command` is a line for the runtime's POSIX-style shell (README →
+  *Terminal*): quoting, `$VAR`/`$?`/positional expansion, `$(…)`, `$((…))`,
+  pipelines, redirections including `2>&1`, here-documents and here-strings,
+  `;`/`&&`/`||` lists, `sh script.sh`, `sh -c`, `source` and `set -e/-u/-x/-o
+  pipefail`. A failing command inside a list sets `$?` and the list continues;
+  a line that ends in a failure resolves with a nonzero `code` and the error on
+  `stderr`. POSIX blocks work too: `if`/`for`/`while`/`until`/`case`,
+  functions (`return`, `local`), `{ …; }`, `( … )`, `break`/`continue`, `read`,
+  and redirections or pipes on a whole block. Bash-only syntax (`for ((…))`,
+  `(( … ))`, arrays, `select`) fails with an explicit error; brace expansion
+  and `$'…'` stay literal as in POSIX `sh`. Run that logic in a `node` script.
 - Serialize foreground terminal commands. The SDK is not a full PTY.
 - `run('npm run dev &')` / `run('node server.cjs &')` starts a supported
   background command and returns control. A foreground server command may
@@ -213,6 +227,72 @@ store methods `remove(key, { expectedRevision })`, `list()`,
 `storageStatus({ requestPersistence? })`. See WORKSPACE_RECOVERY.md for formats,
 size budgets, explicit rollback, and conflict handling. Checksums are not
 signatures; browser storage can be evicted; explicit exports can contain secrets.
+
+## Host server adapters (`webnoder/vite`, `webnoder/next`, `webnoder/server`)
+
+These run in **your host's Node.js server or build config**, not in the
+browser. They solve two hosting problems: sending the cross-origin isolation
+headers (needed for `SharedArrayBuffer` and worker threads), and serving the
+kernel and service worker from your own origin with no CDN. They have no
+dependencies and are ESM-only.
+
+All three accept the same `WebNoderIntegrationOptions`:
+
+| Option | Default | Contract |
+| --- | --- | --- |
+| `coop` | `'same-origin'` | `'same-origin'` or `'same-origin-allow-popups'` |
+| `coep` | `'require-corp'` | `'require-corp'` or `'credentialless'` |
+| `corp` | `'same-origin'` | `'same-origin'`, `'same-site'` or `'cross-origin'` |
+| `extraHeaders` | none | Extra headers merged into the isolation set; `null`/`undefined` values are skipped |
+| `exclude` | none | Paths that get **no** isolation headers: a string (prefix match), RegExp, function `(pathname) => boolean`, or an array of these. Ignored by `webnoder/next` |
+| `basePath` | `'/__webnoder__'` | Route prefix for the kernel; `'/'` or `''` serves it at the root |
+| `kernelPath` | bundled `o/embed/webnoder-kernel.js` | File to serve as the kernel |
+| `swPath` | bundled `o/site/coi-sw.js` | File to serve as the service worker |
+| `serveRootKernel` | `false` | Also serve the kernel at `/webnoder-kernel.js` |
+
+An unrecognised `coop`/`coep`/`corp` value **silently falls back to the
+default**; it does not throw. Every response gets `Origin-Agent-Cluster: ?1`.
+
+Served routes (GET and HEAD only; any other method passes through to your app):
+
+| Route | Cache-Control | Extra headers |
+| --- | --- | --- |
+| `{basePath}/webnoder-kernel.js` | `public, max-age=300` | isolation set, `X-Content-Type-Options: nosniff` |
+| `/coi-sw.js` and `{basePath}/coi-sw.js` | `no-cache` | isolation set, `Service-Worker-Allowed: /` |
+
+Files are read from disk and re-read when their size or mtime changes.
+
+| Entry point | Export | Returns / behavior |
+| --- | --- | --- |
+| `webnoder/vite` | `webnoder(options)` (also default) | Vite plugin `webnoder:cross-origin-isolation`; covers both `vite dev` and `vite preview`. Does **not** affect a static build you deploy elsewhere |
+| `webnoder/next` | `withWebNoder(nextConfig, options)` (also default) | Returns your config with a `headers()` that keeps your existing rules and appends WebNoder's. It sets headers only; it does not serve the kernel file |
+| `webnoder/next` | `getWebNoderHeaders(options)` | The raw `headers()` rules: isolation headers on `options.source` (default `'/(.*)'`) plus a `/coi-sw.js` rule |
+| `webnoder/server` | `createWebNoderMiddleware(options)` | `(req, res, next)` middleware for Express, Connect or plain `node:http`: serves the asset routes, otherwise sets isolation headers and calls `next()` |
+| `webnoder/server` | `createWebAssetResponse(request, options)` | Web Fetch helper: a `Response` for an asset route, otherwise `null` (Next route handlers, Hono, Remix, SvelteKit hooks) |
+| `webnoder/server` | `applyIsolationHeaders(res, options)` | Sets the isolation headers on one Node `ServerResponse` |
+| all three | `getCrossOriginIsolationHeaders(options)` | The header map as a plain object |
+| `next`, `server` | `resolveEmbedAssets()` | Absolute paths `{ embedDir, siteDir, kernelPath, swPath }` of the bundled assets |
+
+```js
+// vite.config.js
+import { webnoder } from 'webnoder/vite';
+export default { plugins: [webnoder({ exclude: '/api' })] };
+
+// next.config.mjs (pair with createWebAssetResponse in a route handler to serve the kernel)
+import { withWebNoder } from 'webnoder/next';
+export default withWebNoder({ reactStrictMode: true });
+
+// Express
+import express from 'express';
+import { createWebNoderMiddleware } from 'webnoder/server';
+const app = express();
+app.use(createWebNoderMiddleware());
+```
+
+Cross-origin isolation applies to the **whole page**: with `require-corp`,
+every cross-origin image, script or iframe on an isolated page must send CORP
+or CORS headers, or the browser blocks it. Use `exclude` for routes that do not
+host the IDE. Use `coep: 'credentialless'` only where the browser supports it.
 
 ## Error handling checklist
 

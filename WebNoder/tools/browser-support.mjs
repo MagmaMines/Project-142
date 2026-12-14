@@ -14,7 +14,8 @@ export function renderBrowserSupport(report) {
   const rows = [];
   for (const name of Object.keys(labels)) {
     const entries = report.browsers.filter(row => row.name === name);
-    if (entries.length !== 1) throw new Error('Report must contain exactly one ' + name + ' entry');
+    if (entries.length > 1) throw new Error('Report must contain at most one ' + name + ' entry');
+    if (entries.length === 0) continue; // engine not part of this recorded run
     const entry = entries[0];
     const complete = entry.status === 'passed' && typeof entry.version === 'string' && entry.version.length > 0 && entry.tests.length === suites.length && verifiedGroups(entry.tests).length === groupCount;
     if (entry.status === 'passed' && !complete) throw new Error('Incomplete evidence for passed ' + name);

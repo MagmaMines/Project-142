@@ -366,3 +366,95 @@ test('worker_threads preserves WebAssembly.Module, avoids double onmessage dispa
   assert.equal(r.asyncMain, false);
   assert.equal(r.exit, 0);
 });
+
+test('in-realm worker process.exit/exitCode/uncaught errors end only that worker, with Node exit codes', async () => {
+  // Expected output is what Node 22 prints for the same file. Before the fix a
+  // worker's process.exit() from a timer (or any exit, which set the main
+  // program's exit request) terminated the main program, a worker's
+  // process.exitCode leaked into the main one, and a throw in a worker timer
+  // crashed the program instead of emitting the Worker's 'error'.
+  const rt = loadRuntime({ keep: true, globals: { SharedArrayBuffer: undefined } });
+  {
+    rt.CORE.fs.writeFileSync('/project/exit-worker.js', `
+const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
+if (isMainThread) {
+  const run = (mode, source) => new Promise(resolve => {
+    const w = source ? new Worker(source, { eval: true }) : new Worker(__filename, { workerData: mode });
+    const events = [];
+    w.on('message', m => { events.push('msg:' + m); if (m === 'ready') w.postMessage('quit'); });
+    w.on('error', e => events.push('error:' + e.message));
+    w.on('exit', c => { events.push('exit:' + c); resolve(mode + ' => ' + events.join(' ')); });
+    if (mode === 'terminate') setTimeout(() => w.terminate(), 30);
+  });
+  (async () => {
+    for (const m of ['syncExit', 'bareExit', 'timerExit', 'exitCode', 'throw', 'timerThrow', 'portExit', 'intervalExit', 'unrefTimer', 'refTimer', 'terminate', 'exitCodeThenExit']) console.log(await run(m));
+    console.log(await run('evalExit', 'setTimeout(() => process.exit(6), 5)'));
+    console.log('main exitCode ' + process.exitCode);
+    // process.exit() with no argument uses process.exitCode, as in Node.
+    setTimeout(() => { process.exitCode = 3; process.exit(); }, 0);
+  })();
+} else {
+  const mode = workerData;
+  if (mode === 'syncExit') { parentPort.postMessage('hi'); process.exit(3); }
+  if (mode === 'bareExit') process.exit();
+  if (mode === 'timerExit') setTimeout(() => process.exit(2), 10);
+  if (mode === 'exitCode') process.exitCode = 5;
+  if (mode === 'throw') throw new Error('boom');
+  if (mode === 'timerThrow') setTimeout(() => { throw new Error('late boom'); }, 5);
+  if (mode === 'portExit') { parentPort.on('message', m => { if (m === 'quit') process.exit(9); }); parentPort.postMessage('ready'); }
+  if (mode === 'intervalExit') { let n = 0; setInterval(() => { parentPort.postMessage('tick' + n); if (++n === 3) process.exit(4); }, 5); }
+  if (mode === 'unrefTimer') setTimeout(() => parentPort.postMessage('never'), 50).unref();
+  if (mode === 'refTimer') setTimeout(() => parentPort.postMessage('fired'), 20);
+  if (mode === 'terminate') setInterval(() => {}, 1000);
+  if (mode === 'exitCodeThenExit') { process.exitCode = 7; setTimeout(() => process.exit(), 5); }
+}`);
+    const result = await rt.run('node exit-worker.js; echo code=$?');
+    assert.equal(result.stderr, '');
+    assert.equal(result.stdout, [
+      'syncExit => msg:hi exit:3',
+      'bareExit => exit:0',
+      'timerExit => exit:2',
+      'exitCode => exit:5',
+      'throw => error:boom exit:1',
+      'timerThrow => error:late boom exit:1',
+      'portExit => msg:ready exit:9',
+      'intervalExit => msg:tick0 msg:tick1 msg:tick2 exit:4',
+      'unrefTimer => exit:0',
+      'refTimer => msg:fired exit:0',
+      'terminate => exit:1',
+      'exitCodeThenExit => exit:7',
+      'evalExit => exit:6',
+      'main exitCode undefined',
+      'code=3',
+      '',
+    ].join('\n'));
+  }
+});
+
+test('an untimed Atomics.wait in an in-realm worker fails fast instead of freezing the runtime', async () => {
+  // Without cross-origin isolation a worker_threads Worker shares the runtime's
+  // single thread, so an untimed Atomics.wait could never be notified. The
+  // guard throws ERR_WEBNODER_ATOMICS_WAIT (tinypool/piscina: useAtomics:false)
+  // and keeps native semantics for the not-equal fast path and once no
+  // in-realm thread is alive.
+  const rt = loadRuntime({ keep: true, globals: { SharedArrayBuffer: undefined } });
+  rt.CORE.fs.writeFileSync('/project/atomics-worker.js', `
+const { Worker, isMainThread, parentPort } = require('worker_threads');
+const probe = (value) => { try { return String(Atomics.wait(new Int32Array(4), 0, value)); } catch (e) { return e.code || e.constructor.name; } };
+if (isMainThread) {
+  const w = new Worker(__filename);
+  w.on('message', m => console.log('worker ' + m));
+  w.on('exit', code => { console.log('exit ' + code); console.log('main after exit ' + probe(0)); });
+} else {
+  parentPort.postMessage('untimed ' + probe(0) + ' not-equal ' + probe(1));
+}`);
+  const result = await rt.run('node atomics-worker.js');
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout, [
+    'worker untimed ERR_WEBNODER_ATOMICS_WAIT not-equal not-equal',
+    'exit 0',
+    // Native Atomics.wait rejects a non-shared array; the guard is out of the way.
+    'main after exit TypeError',
+    '',
+  ].join('\n'));
+});
