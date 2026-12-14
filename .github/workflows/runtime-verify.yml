@@ -51,6 +51,13 @@ jobs:
         run: echo "WEBNODER_CHROMIUM=$(node -e 'console.log(require("playwright-core").chromium.executablePath())')" >> "$GITHUB_ENV"
       # Framework tests run serially to avoid competing large compiler heaps.
       - run: npm run e2e:acceptance
+      # Firefox allows one import map per document, none after the first module
+      # load. Re-run the module-heavy suites with that rule emulated so the
+      # single-map preview loader is gated on every push, not only in Firefox.
+      - name: Acceptance with the single-import-map rule emulated
+        env:
+          WEBNODER_EMULATE_SINGLE_IMPORT_MAP: '1'
+        run: npm run e2e:acceptance -- --only sql-example,react-api,nuxt-dev
 
   cross-browser:
     name: Runtime acceptance (${{ matrix.browser }})

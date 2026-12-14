@@ -10,7 +10,7 @@
 Round 3 asked for an "enterprise grade" check: install the latest releases of the packages real backends, data layers, document pipelines, SSR apps, cloud integrations and toolchains depend on, make them do real work, and fix whatever breaks.
 
 - **45/45 heavy-dependency checks pass** in six groups with 166 direct dependencies, all latest versions from the public registry. Every check script also passes on real Node 22 (the same files are the oracle).
-- **553/553 tests**, **137/137 Node.js parity checks**, **43/43 frameworks**, **50/50 real-browser acceptance checks**, **19/19 embed checks**, Chromium evidence 6/6, worker threads 7/7, HMR, smoke.
+- **580/580 tests**, **137/137 Node.js parity checks**, **43/43 frameworks**, **50/50 real-browser acceptance checks**, **19/19 embed checks**, Chromium evidence 6/6, worker threads 7/7, HMR, smoke.
 - **Template sweep:** every npm script of all 12 starter templates, 0 failures. The two Next templates now report their production builds honestly as 4 harness `LIMIT`s each: the Node test harness cannot run Next's worker pool, and its old checks had been passing builds that never finished (also in the committed version). Real Next builds are proven in Chromium by the acceptance suite.
 - **Round 4** added POSIX shell control flow (`if`/`for`/`while`/`case`, functions, subshells) and fixed a `vm` gap that the brand-new jsdom 31.3 exposed. See *Round 4* below; every gate was rerun on the resulting artifact.
 - **Defects found and fixed in round 3:** see *Round 3* below. Each has a regression test, a parity fixture compared with real Node, or a sweep/e2e that fails without it.
@@ -21,11 +21,11 @@ Round 3 asked for an "enterprise grade" check: install the latest releases of th
 
 | Surface | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **553/553** (round 3: 546; +6 shell control flow, +1 `vm`) |
+| Unit + integration | `npm test` | **580/580** (round 3: 546; +7 shell/`vm`; +22 private registries + SSO; +4 watchdog and acceptance runner; +1 single-import-map prefetch) |
 | Node.js parity | `npm run differential` | **137/137** identical to Node 22.22.3 (round 2: 129) |
 | Heavy real-dependency stress | `npm run heavy-deps -- --group=<g>` ×6 | **45/45** (table below) |
 | Framework matrix | `npm run matrix:check` | **43/43**, no regression vs `o/compat/framework-matrix.json` |
-| Real-browser acceptance (12 suites) | `npm run e2e:acceptance` | **50 PASS, 0 FAIL**, including `next build` + rebuild for both Next templates and `nuxt dev` |
+| Real-browser acceptance (13 suites) | `npm run e2e:acceptance` | **50 PASS, 0 FAIL**, including `next build` + rebuild for both Next templates and `nuxt dev` |
 | Browser matrix evidence | `npm run e2e:browser-matrix -- --browser chromium --report BROWSER_TEST_RESULTS.json` | **6/6 groups** (Chromium 158.0.8127.0) for SDK `645ebb46` |
 | Embed suite | `npm run embed:e2e` | **19/19** |
 | Browser HMR e2e | `npm run e2e:browser` | **PASS** |

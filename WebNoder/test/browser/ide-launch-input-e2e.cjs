@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { launchBrowser } = require('./helpers/launch.cjs');
+const { launchBrowser, waitForIdeReady, visible } = require('./helpers/launch.cjs');
 (async () => {
   const shell = fs.readFileSync(path.resolve(__dirname, '../../o/site/index.html'));
   const server = http.createServer((req, res) => {
@@ -23,7 +23,7 @@ const { launchBrowser } = require('./helpers/launch.cjs');
     page.on('pageerror', e => console.error('[IDE page]', e.message));
     await page.addInitScript(() => { try { localStorage.setItem('webnoder-welcome-v1', '1'); localStorage.removeItem('webnoder-live-reload'); } catch {} });
     await page.goto('http://127.0.0.1:' + server.address().port);
-    await page.waitForFunction(() => window.WebNoder?.status().ready);
+    await waitForIdeReady(page, 30000);
     await page.evaluate(async () => {
       await WebNoder.newProject('express-native');
       WebNoder.write('package.json', JSON.stringify({ name: 'custom-express', private: true, scripts: { predev: 'node predev.js', dev: 'node server.js' }, dependencies: { express: '5.1.0' } }));
@@ -59,7 +59,7 @@ app.listen(3100);setInterval(()=>fs.writeFileSync('/project/heartbeat.txt',Strin
     await page.waitForFunction(() => WebNoder.status().ports.includes(3100), null, { timeout: 90000 }).catch(async error => { throw new Error(error.message + '\n' + await page.evaluate(() => WebNoder.terminalText())); });
     assert.ok((await page.evaluate(() => WebNoder.terminalText())).includes('npm run dev'), 'UI Run executes the selected script');
     const frame = page.frameLocator('#preview');
-    await frame.locator('#draft').waitFor();
+    await visible(frame.locator('#draft'), { frame: '#preview', page });
     assert.equal(await page.locator('#liveReload').getAttribute('aria-pressed'), 'true', 'test uses live reload ON');
     await frame.locator('#draft').click();
     await page.keyboard.type('Typed inside the embedded iframe', { delay: 40 });

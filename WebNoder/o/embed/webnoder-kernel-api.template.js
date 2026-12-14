@@ -1005,8 +1005,11 @@
           if (!resolvedUrl || resolvedUrl.origin !== 'http://localhost:' + port) { script.remove(); continue; }
           const localPath = resolvedUrl.pathname + resolvedUrl.search;
           if ((script.getAttribute('type') || '').toLowerCase().trim() === 'module') {
-            script.removeAttribute('src'); script.removeAttribute('crossorigin'); script.removeAttribute('defer'); script.removeAttribute('async');
-            script.textContent = 'await globalThis.__webnoderDynamicImport(' + JSON.stringify(localPath).replace(/</g, '\\u003c') + ').catch(function(e){console.error(e);});';
+            /* A classic script that queues the entry: an inline module script
+             * would end the document's import-map window in engines that allow
+             * only one map (Firefox) before the bridge could add it. */
+            script.removeAttribute('src'); script.removeAttribute('crossorigin'); script.removeAttribute('defer'); script.removeAttribute('async'); script.removeAttribute('type');
+            script.textContent = '(globalThis.__webnoderQueueModule||function(e){(globalThis.__webnoderPendingModules=globalThis.__webnoderPendingModules||[]).push(e)})(' + JSON.stringify({ src: localPath }).replace(/</g, '\\u003c') + ');';
           } else {
             const res = await this.http('http://localhost:' + port + localPath);
             if (res.status < 400) {
@@ -1019,8 +1022,8 @@
         }
         for (const script of Array.from(doc.querySelectorAll('script'))) {
           if (script.hasAttribute('src') || (script.getAttribute('type') || '').toLowerCase().trim() !== 'module') continue;
-          const code = JSON.stringify(script.textContent || '').replace(/</g, '\\u003c');
-          script.textContent = 'await globalThis.__webnoderRunInlineModule(' + code + ', ' + JSON.stringify(baseHref).replace(/</g, '\\u003c') + ').catch(function(e){console.error(e);});';
+          script.removeAttribute('type');
+          script.textContent = '(globalThis.__webnoderQueueModule||function(e){(globalThis.__webnoderPendingModules=globalThis.__webnoderPendingModules||[]).push(e)})(' + JSON.stringify({ code: script.textContent || '', base: baseHref }).replace(/</g, '\\u003c') + ');';
         }
         for (const link of Array.from(doc.querySelectorAll('link'))) {
           if ((link.rel || '').toLowerCase() === 'stylesheet') {

@@ -1026,34 +1026,100 @@
   // Stable import-map aliases let the browser instantiate strongly-connected
   // graphs itself. Replacing an ancestor by `export {}` loses exports and live
   // bindings (Nuxt/h3 are cyclic); recursive blob/data URLs cannot encode cycles.
-  let useNativeModuleGraph = false;
-  const nativeGraphReady = (async () => {
-    if (typeof config.importDataUrl === 'function' || typeof HTMLScriptElement === 'undefined' ||
-        typeof HTMLScriptElement.supports !== 'function' || !HTMLScriptElement.supports('importmap')) return;
-    // Older import-map implementations accept only one map. HMR adds graphs
-    // after startup, so detect merging instead of breaking those browsers.
-    const prefix = 'webnoder-map-probe-' + Math.random().toString(36).slice(2);
-    for (const suffix of ['a', 'b']) {
-      const map = document.createElement('script'); map.type = 'importmap';
-      map.textContent = JSON.stringify({ imports: { [prefix + suffix]: 'data:text/javascript,export default true' } });
-      document.head.appendChild(map);
-    }
-    try { const probe = await import(prefix + 'b'); useNativeModuleGraph = probe.default === true; } catch {}
-  })();
+  //
+  // Engines differ in how many import maps they accept (measured with
+  // tools/engine-probe.cjs): Chromium merges any number, at any time; Firefox
+  // accepts exactly one, and only before the document's first module load
+  // (an inline <script type=module> counts). So the document's module entries
+  // arrive as classic __webnoderQueueModule() calls, every entry's static graph
+  // is resolved first, ONE map is inserted, and only then does anything load.
+  // Graphs added later (dynamic import, HMR) get their own map where the engine
+  // allows it; elsewhere they reference existing modules directly and are
+  // emitted leaves-first, so only a cycle made purely of late modules is stubbed.
+  let useNativeModuleGraph = typeof config.importDataUrl !== 'function' && typeof HTMLScriptElement !== 'undefined' &&
+    typeof HTMLScriptElement.supports === 'function' && HTMLScriptElement.supports('importmap');
+  const nativeGraphReady = Promise.resolve();
   const nativeGraphNodes = new Map();
   const nativeGraphPrefix = 'webnoder-module-' + Math.random().toString(36).slice(2) + '-';
   let nativeGraphSequence = 0, nativeGraphTail = Promise.resolve();
+  let initialMapPromise = null, initialMapInserted = false, lateMapsSupported = null;
+  const pendingMapImports = Object.create(null), pendingMapNodes = [];
+  function insertImportMap(imports) {
+    const map = document.createElement('script'); map.type = 'importmap';
+    map.textContent = JSON.stringify({ imports }); document.head.appendChild(map);
+  }
+  async function importMapResolves(imports) {
+    const alias = nativeGraphPrefix + 'probe-' + (++nativeGraphSequence);
+    imports[alias] = URL.createObjectURL(new Blob(['export default true'], { type: 'text/javascript' }));
+    insertImportMap(imports);
+    try { return (await import(alias)).default === true; } catch { return false; }
+  }
+  /* Inserts the one initial map. Idempotent; every module load awaits it. */
+  function flushInitialImportMap() {
+    if (!initialMapPromise) {
+      initialMapPromise = nativeGraphTail.then(async () => {
+        if (!useNativeModuleGraph) return;
+        const ok = await importMapResolves(pendingMapImports);
+        initialMapInserted = true;
+        if (ok) { for (const node of pendingMapNodes) node.mapped = true; return; }
+        // Something loaded a module before the map (or maps are unusable):
+        // fall back to the rewriting loader for everything.
+        console.warn('[preview] the browser rejected the module import map; cyclic modules fall back to stubs');
+        useNativeModuleGraph = false;
+        for (const node of nativeGraphNodes.values()) if (node.executable) URL.revokeObjectURL(node.executable);
+        nativeGraphNodes.clear();
+      });
+      nativeGraphTail = initialMapPromise.catch(() => {});
+    }
+    return initialMapPromise;
+  }
+  /* The string-literal argument of a dynamic import() op, or null. */
+  function literalDynamicSpec(code, op) {
+    let i = op.end;
+    const skip = () => {
+      for (;;) {
+        while (i < code.length && /\s/.test(code[i])) i++;
+        if (code.startsWith('//', i)) { const n = code.indexOf('\n', i); i = n < 0 ? code.length : n + 1; continue; }
+        if (code.startsWith('/*', i)) { const n = code.indexOf('*/', i + 2); i = n < 0 ? code.length : n + 2; continue; }
+        return;
+      }
+    };
+    skip(); if (code[i] !== '(') return null; i++; skip();
+    const quote = code[i];
+    if (quote !== '"' && quote !== "'" && quote !== '`') return null;
+    let j = i + 1;
+    for (; j < code.length && code[j] !== quote; j++) {
+      if (code[j] === '\\') j++;
+      else if (code[j] === '\n' && quote !== '`') return null;
+      else if (quote === '`' && code[j] === '$' && code[j + 1] === '{') return null;
+    }
+    if (j >= code.length) return null;
+    const raw = code.slice(i, j + 1);
+    i = j + 1; skip();
+    if (code[i] !== ')' && code[i] !== ',') return null;
+    return decodeStringLiteral(quote === '`' ? '"' + raw.slice(1, -1).replace(/"/g, '\\"') + '"' : raw);
+  }
   function loadNativeModuleGraph(root) {
     const build = nativeGraphTail.then(async () => {
+      if (initialMapInserted && lateMapsSupported === null) lateMapsSupported = await importMapResolves(Object.create(null));
+      const useAliases = !initialMapInserted || lateMapsSupported === true;
       const pending = [], created = [];
-      const nodeFor = url => {
+      // Before the initial map exists, string-literal dynamic import targets are
+      // prepared too (not executed), so app graphs entered through import()
+      // (Nuxt's entry does this) are covered by the one map single-map engines
+      // allow. Such optional nodes may fail without failing the page.
+      const prefetch = !initialMapInserted;
+      const nodeFor = (url, optional = false) => {
         const key = moduleKey(url);
         let node = nativeGraphNodes.get(key);
         if (!node) {
-          if (nativeGraphNodes.size >= 2048) throw new Error('Preview module graph exceeds 2048 modules.');
-          node = { key, url, alias: nativeGraphPrefix + (++nativeGraphSequence), executable: null };
+          if (nativeGraphNodes.size >= 2048) {
+            if (optional) return null;
+            throw new Error('Preview module graph exceeds 2048 modules.');
+          }
+          node = { key, url, alias: nativeGraphPrefix + (++nativeGraphSequence), executable: null, mapped: false, optional };
           nativeGraphNodes.set(key, node); pending.push(node); created.push(node);
-        }
+        } else if (!optional) node.optional = false;
         return node;
       };
       try {
@@ -1061,38 +1127,94 @@
         while (pending.length) {
           const batch = pending.splice(0, 8);
           const outcomes = await Promise.allSettled(batch.map(async node => {
-            node.code = await fetchModule(node.url);
-            totalModuleBytes += node.code.length;
-            if (node.code.length > MODULE_BYTES_LIMIT || totalModuleBytes > TOTAL_MODULE_BYTES_LIMIT) throw new Error('Preview module graph exceeds source byte budget: ' + node.key);
-            node.ops = scanModuleImports(node.code);
-            node.imports = node.ops.filter(op => op.kind === 'static').map(op => {
-              if (/^(data:|blob:)/i.test(op.spec)) return op.spec;
-              const url = new URL(op.spec, node.url);
-              if (url.origin !== virtualOrigin) throw new TypeError('External module imports are disabled in the preview: ' + op.spec);
-              return nodeFor(url).alias;
-            });
+            try {
+              const code = await fetchModule(node.url);
+              if (code.length > MODULE_BYTES_LIMIT || totalModuleBytes + code.length > TOTAL_MODULE_BYTES_LIMIT) throw new Error('Preview module graph exceeds source byte budget: ' + node.key);
+              totalModuleBytes += code.length;
+              node.code = code;
+              node.ops = scanModuleImports(code);
+              node.targets = node.ops.filter(op => op.kind === 'static').map(op => {
+                if (/^(data:|blob:)/i.test(op.spec)) return op.spec;
+                const url = new URL(op.spec, node.url);
+                if (url.origin !== virtualOrigin) throw new TypeError('External module imports are disabled in the preview: ' + op.spec);
+                return nodeFor(url, node.optional);
+              });
+              if (prefetch) for (const op of node.ops) {
+                if (op.kind !== 'dynamic') continue;
+                const spec = literalDynamicSpec(code, op);
+                if (!spec || /^(data:|blob:)/i.test(spec)) continue;
+                let url; try { url = new URL(spec, node.url); } catch { continue; }
+                if (url.origin === virtualOrigin) nodeFor(url, true);
+              }
+            } catch (failure) {
+              node.failed = failure;
+              if (!node.optional) throw failure;
+            }
           }));
           const failed = outcomes.find(item => item.status === 'rejected');
           if (failed) throw failed.reason;
         }
-        const imports = Object.create(null);
-        for (const node of created) {
+        // A module statically importing a failed one fails too; a required
+        // failure fails the load, optional ones are dropped (and retried, with
+        // their real error, if the app ever imports them).
+        for (let changed = true; changed;) {
+          changed = false;
+          for (const node of created) {
+            if (node.failed) continue;
+            const broken = (node.targets || []).find(target => typeof target !== 'string' && target.failed);
+            if (broken) { node.failed = broken.failed; changed = true; }
+          }
+        }
+        const requiredFailure = created.find(node => node.failed && !node.optional);
+        if (requiredFailure) throw requiredFailure.failed;
+        for (const node of created.filter(node => node.failed)) { nativeGraphNodes.delete(node.key); created.splice(created.indexOf(node), 1); }
+        const fresh = new Set(created);
+        const emit = (node, specFor) => {
           let last = 0, index = 0; const pieces = [];
           for (const op of node.ops) {
             pieces.push(node.code.slice(last, op.start));
-            if (op.kind === 'static') pieces.push(JSON.stringify(node.imports[index++]));
+            if (op.kind === 'static') pieces.push(JSON.stringify(specFor(node.targets[index++])));
             else if (op.kind === 'meta') pieces.push('globalThis.__webnoderImportMeta(' + JSON.stringify(node.url.href) + ')');
             else pieces.push('((spec, options) => globalThis.__webnoderDynamicImport(spec, ' + JSON.stringify(node.url.href) + ', options))');
             last = op.end;
           }
           pieces.push(node.code.slice(last));
           node.executable = URL.createObjectURL(new Blob([pieces.join('')], { type: 'text/javascript' }));
-          imports[node.alias] = node.executable;
-          delete node.code; delete node.ops; delete node.imports;
-        }
-        if (created.length) {
-          const map = document.createElement('script'); map.type = 'importmap';
-          map.textContent = JSON.stringify({ imports }); document.head.appendChild(map);
+          delete node.code; delete node.ops; delete node.targets;
+        };
+        if (useAliases) {
+          const imports = Object.create(null);
+          for (const node of created) { emit(node, target => typeof target === 'string' ? target : target.alias); imports[node.alias] = node.executable; }
+          if (created.length) {
+            if (!initialMapInserted) { Object.assign(pendingMapImports, imports); pendingMapNodes.push(...created); }
+            else { insertImportMap(imports); for (const node of created) node.mapped = true; }
+          }
+        } else {
+          // Single-map engine after the first load: existing modules keep their
+          // identity through their alias or executable; new modules are emitted
+          // leaves-first. A back-edge between two new modules cannot be encoded.
+          const done = new Set(), active = new Set();
+          const specFor = target => {
+            if (typeof target === 'string') return target;
+            if (!fresh.has(target)) return target.mapped ? target.alias : target.executable;
+            if (done.has(target)) return target.executable;
+            // Content-addressed blob/data URLs cannot reference each other in a
+            // loop, and this engine forbids the import map that would. Fail with
+            // an actionable message rather than a stub that loses the exports
+            // (a stub fails at link time with a cryptic missing-export error).
+            const message = 'WebNoder preview: circular import of ' + target.key + ' among modules first loaded after page start is not supported in this browser (it allows a single import map). Import the module from the app entry, or with a literal import("...") path, then reload the preview.';
+            const error = new Error(message);
+            error.code = 'ERR_WEBNODER_LATE_MODULE_CYCLE';
+            throw error;
+          };
+          const visit = node => {
+            if (!fresh.has(node) || done.has(node) || active.has(node)) return;
+            active.add(node);
+            for (const target of node.targets) if (typeof target !== 'string' && fresh.has(target)) visit(target);
+            active.delete(node);
+            emit(node, specFor); done.add(node);
+          };
+          for (const node of [entry, ...created]) visit(node);   // existing entries are skipped
         }
         return entry.executable;
       } catch (failure) {
@@ -1103,7 +1225,7 @@
     nativeGraphTail = build.catch(() => {});
     return build;
   }
-  const loadModuleUrl = typeof config.importDataUrl === 'function' ? config.importDataUrl : url => import(executableModuleUrl(url));
+  const loadModuleUrl = typeof config.importDataUrl === 'function' ? config.importDataUrl : async url => { await flushInitialImportMap(); return import(executableModuleUrl(url)); };
   // Serialize document module entries so injected preambles run before app
   // entries. The same token-aware rewriter handles inline and external modules.
   let documentModules = Promise.resolve();
@@ -1127,12 +1249,65 @@
     }
     return importMetaCache.get(url);
   };
+  /* Document module entries, queued by classic scripts in document order.
+   * Run after parsing, like module scripts: resolve every graph, insert the
+   * single initial import map, then evaluate entries in order. */
+  const entryQueue = [];
+  let entryRunScheduled = false;
+  function reportEntryError(entry, error) {
+    console.error(error);
+    if (entry.report !== 'page') return;
+    const note = document.createElement('pre');
+    note.style.cssText = 'margin:0;padding:24px;color:#ffb4b4;background:#2a1414;font:13px/1.7 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere';
+    note.textContent = 'Failed to load module ' + String(entry.src || 'inline module') + '\n\n' + (error && (error.stack || error.message) || error);
+    (document.body || document.documentElement).appendChild(note);
+  }
+  async function prepareEntry(entry) {
+    if (typeof entry.code === 'string') {
+      const rewritten = await rewriteModule(entry.code, String(entry.base || base.href), 0, new Set());
+      return 'data:text/javascript;base64,' + toBase64(rewritten);
+    }
+    const url = new URL(String(entry.src), base);
+    if (/^https?:$/i.test(url.protocol) && url.origin !== virtualOrigin) throw new TypeError('External module imports are disabled in the preview: ' + entry.src);
+    return loadModule(url, 0, new Set([moduleKey(url)]));
+  }
+  async function runEntryQueue() {
+    const batch = entryQueue.splice(0);
+    const prepareAll = () => Promise.all(batch.map(entry => prepareEntry(entry).then(url => ({ entry, url }), error => ({ entry, error }))));
+    let prepared = await prepareAll();
+    const nativeBefore = useNativeModuleGraph;
+    await flushInitialImportMap();
+    if (nativeBefore && !useNativeModuleGraph) prepared = await prepareAll();
+    for (const item of prepared) {
+      try {
+        if (item.error) throw item.error;
+        await documentModules;
+        const result = loadModuleUrl(item.url);
+        documentModules = result.catch(() => {});
+        await result;
+      } catch (error) { reportEntryError(item.entry, error); }
+    }
+    entryRunScheduled = false;
+    if (entryQueue.length) scheduleEntryRun();
+  }
+  function scheduleEntryRun() {
+    if (entryRunScheduled) return;
+    entryRunScheduled = true;
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { runEntryQueue(); }, { once: true });
+    else setTimeout(() => { runEntryQueue(); }, 0);
+  }
+  window.__webnoderQueueModule = entry => {
+    if (!entry || typeof entry !== 'object' || (typeof entry.src !== 'string' && typeof entry.code !== 'string')) throw new TypeError('A module entry needs src or code.');
+    entryQueue.push(entry);
+    scheduleEntryRun();
+  };
+  for (const entry of (Array.isArray(window.__webnoderPendingModules) ? window.__webnoderPendingModules.splice(0) : [])) window.__webnoderQueueModule(entry);
   window.__webnoderDynamicImport = async (spec, importer = base.href) => {
     const text = String(spec);
     // Blob URLs are modules this bridge already rewrote (loadModuleUrl converts
     // large data: URLs to blob: URLs). They must be imported natively — fetching
     // them through the virtual server would return the preview document instead.
-    if (/^blob:/i.test(text)) return import(text);
+    if (/^blob:/i.test(text)) { await flushInitialImportMap(); return import(text); }
     if (/^data:/i.test(text)) return loadModuleUrl(text);
     const url = new URL(text, importer);
     if (/^https?:$/i.test(url.protocol) && url.origin !== virtualOrigin) throw new TypeError('External module imports are disabled in the preview: ' + text);

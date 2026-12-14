@@ -1,6 +1,6 @@
 /* The loading screen belongs to the port iframe, never the IDE/SDK host. */
 const assert = require('node:assert/strict');
-const { launchBrowser } = require('./helpers/launch.cjs');
+const { launchBrowser, visible } = require('./helpers/launch.cjs');
 (async () => {
   const { createExampleServer } = await import('../../tools/serve-examples.mjs');
   const { createServer } = await import('../../tools/serve-static.mjs');
@@ -54,7 +54,7 @@ const { launchBrowser } = require('./helpers/launch.cjs');
     assert.equal(await page.evaluate(() => mountDone), false);
     await page.evaluate(() => releaseBuild());
     await assert.doesNotReject(async () => { for (let i = 0; i < 100 && !scriptRequested; i++) await page.waitForTimeout(30); assert.equal(scriptRequested, true); });
-    await boot.getByText('Powered by Beyoneer.xyz').waitFor();
+    await visible(boot.getByText('Powered by Beyoneer.xyz'), { frame: '#preview', page });
     assert.equal(await page.evaluate(() => mountDone), false, 'actual app resources are still loading');
     await page.locator('#host-action').click();
     releaseScript();

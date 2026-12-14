@@ -45,3 +45,20 @@ test('dynamic imports carry their importing module URL instead of resolving at t
   const methods = `const obj = { import(value) { return value; } }; obj.import('literal');`;
   assert.equal(await scope.rewrite(methods, importer, 0, new Set()), methods);
 });
+
+test('literal dynamic import() targets are found for the single-import-map prefetch', () => {
+  const helper = source.slice(source.indexOf('  function literalDynamicSpec'), source.indexOf('  function loadNativeModuleGraph'));
+  assert.ok(helper.length > 100, 'literalDynamicSpec is present');
+  vm.runInContext(helper + '\nglobalThis.literal = literalDynamicSpec;', scope);
+  const code = [
+    'import("./a.js");',
+    "import( /* c */ './b.js' , { with: {} });",
+    'import(`./c.js`);',
+    'import(`./${name}.js`);',          // template with substitution: not literal
+    'import("./d" + ext);',             // expression: not literal
+    'import(\n  // pick\n  "./e.js"\n);',
+    'import(name);',
+  ].join('\n');
+  const specs = [...scope.scan(code)].filter(op => op.kind === 'dynamic').map(op => scope.literal(code, op));
+  assert.deepEqual(specs, ['./a.js', './b.js', './c.js', null, null, './e.js', null]);
+});

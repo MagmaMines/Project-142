@@ -1,7 +1,7 @@
 /* Real connected example acceptance: React -> Vite -> Express -> SQLite WASM,
  * independent background JS, terminal commands, HMR and process restart. */
 const assert = require('node:assert/strict');
-const { launchBrowser } = require('./helpers/launch.cjs');
+const { launchBrowser, browserName } = require('./helpers/launch.cjs');
 (async () => {
  const { createExampleServer } = await import('../../tools/serve-examples.mjs');
  const server = createExampleServer();
@@ -48,9 +48,14 @@ const { launchBrowser } = require('./helpers/launch.cjs');
     await kernel.writeFile('src/cycle-a.js', 'import {read} from "./cycle-b.js"; export let value=1; export function bump(){ value++; } export {read};');
     await kernel.writeFile('src/cycle-b.js', 'import {value} from "./cycle-a.js"; export function read(){ return value; }');
   });
-  const cycle = await frame.locator('body').evaluate(async()=>{const a=await window.__webnoderDynamicImport('/src/cycle-a.js');const before=a.read();a.bump();return [before,a.read()];});
-  assert.deepEqual(cycle,[1,2]);
-  console.log('PASS example: cyclic preview module exports and live bindings');
+  // A cycle among modules first imported after page start needs a late import
+  // map. Engines that allow only one map per document (Firefox; emulated with
+  // WEBNODER_EMULATE_SINGLE_IMPORT_MAP=1) report it as a documented gap instead.
+  const cycle = await frame.locator('body').evaluate(async()=>{try{const a=await window.__webnoderDynamicImport('/src/cycle-a.js');const before=a.read();a.bump();return [before,a.read()];}catch(error){return String(error&&error.message||error);}});
+  const singleMapEngine = browserName() === 'firefox' || process.env.WEBNODER_EMULATE_SINGLE_IMPORT_MAP === '1';
+  if (Array.isArray(cycle) || !singleMapEngine) assert.deepEqual(cycle,[1,2]);
+  else assert.match(cycle, /circular import of \/src\/cycle-(a|b)\.js among modules first loaded after page start is not supported in this browser/, 'cycle result: ' + cycle);
+  console.log(Array.isArray(cycle) ? 'PASS example: cyclic preview module exports and live bindings' : 'PASS example: late module cycle reported as the documented single-import-map gap');
   await page.locator('#restart').click();
   await page.waitForFunction(()=>!document.querySelector('#restart').disabled,null,{timeout:120000});
   await frame.locator('#notes').filter({hasText:note}).waitFor();

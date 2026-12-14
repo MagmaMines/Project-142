@@ -39,7 +39,7 @@ export function verifiedGroups(tests) {
   return [...new Set(suites.map(s => s.group))].filter(group => suites.filter(s => s.group === group).every(s => tests.some(t => t.id === s.id && t.status === 'passed')));
 }
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
-const ANNOTATION_LINES = 60;
+const ANNOTATION_LINES = 100;
 /* GitHub workflow command; %, CR and LF must be escaped in the message. */
 function githubAnnotation(level, title, message) {
   const escape = text => String(text).replace(/\x1b\[[0-9;]*m/g, '').replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');

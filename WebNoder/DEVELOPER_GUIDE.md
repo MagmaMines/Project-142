@@ -35,10 +35,22 @@ npm run serve:static            # 0.0.0.0:8080; visit /examples/
 runs have passed and how to reproduce them. Use `npm run e2e:browser-matrix`
 to run the matrix; a missing browser fails rather than silently passing.
 
-`npm run e2e:acceptance` runs browser suites **serially**: loading, ESM web-IDE starter, workspace
-recovery, IDE launch/forms, SDK/IDE React + Express, SQLite example, virtual
-sockets, and configured Nuxt. Set `WEBNODER_CHROMIUM` to an installed Chromium
-executable when necessary. On a development machine one option is:
+`npm run e2e:acceptance` runs the 13 browser suites **serially**: loading, ESM web-IDE
+starter, workspace recovery, IDE launch/forms, SDK/IDE React + Express, SQLite
+example, virtual sockets, configured Nuxt, processes, both Next.js build
+templates and host portability. `--list` prints the ids and `--only id,id`
+selects a subset. Set `WEBNODER_CHROMIUM` to an installed Chromium
+executable when necessary.
+
+Browser-test diagnostics (in `test/browser/helpers/launch.cjs`):
+
+- console errors, warnings and page errors are forwarded to stderr as `[diag]`
+  lines (`WEBNODER_BROWSER_DIAG=0` turns this off);
+- IDE boot timeouts print a status dump, and visibility timeouts print the
+  element's and the host iframe's ancestor chain with the computed styles that
+  hide it;
+- `WEBNODER_EMULATE_SINGLE_IMPORT_MAP=1` applies Firefox's import-map rule
+  (one map per document, none after the first module load) in Chromium. On a development machine one option is:
 
 ```sh
 npx playwright-core install --with-deps chromium

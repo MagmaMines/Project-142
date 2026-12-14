@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { launchBrowser } = require('./helpers/launch.cjs');
+const { launchBrowser, waitForIdeReady, visibilityReport } = require('./helpers/launch.cjs');
 
 (async () => {
   const ide = process.argv.includes('--ide');
@@ -31,7 +31,7 @@ const { launchBrowser } = require('./helpers/launch.cjs');
     await page.addInitScript(() => { try { localStorage.setItem('webnoder-live-reload', '0'); localStorage.setItem('webnoder-welcome-v1', '1'); } catch {} });
     await page.goto('http://127.0.0.1:' + server.address().port);
     if (ide) {
-      await page.waitForFunction(() => window.WebNoder?.status().ready, null, { timeout: 90000 });
+      await waitForIdeReady(page, 90000);
       await page.evaluate(async () => {
         await WebNoder.newProject('script');
         window.WebNoderKernel = { create() { return {
@@ -111,6 +111,7 @@ wss.on('connection', socket => socket.on('message', data => socket.send('echo:' 
     const frame = page.frameLocator('#preview');
     try { await frame.locator('#write').click({ timeout: 30000 }); }
     catch (error) {
+      console.error('[visibility] ' + await visibilityReport(frame.locator('#write'), '#preview', page));
       console.error('HTML:', await page.evaluate(() => kernel.http('http://localhost:5173/').then(r => r.body || r)));
       throw error;
     }
