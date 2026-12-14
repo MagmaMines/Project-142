@@ -70,6 +70,10 @@ jobs:
       - run: npm ci
       - name: Install the selected engine and Linux libraries
         run: npx playwright-core install --with-deps ${{ matrix.browser }}
+      - name: Engine capability probe (diagnostic only, never gates)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: node tools/engine-probe.cjs --browser ${{ matrix.browser }} --json .cache/probe-${{ matrix.browser }}.json
       - name: Run all runtime acceptance suites (no fallback or skipped-browser pass)
         run: npm run e2e:browser-matrix -- --browser ${{ matrix.browser }} --report .cache/browser-${{ matrix.browser }}.json
       - name: Save actual browser results

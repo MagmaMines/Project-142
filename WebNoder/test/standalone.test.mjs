@@ -45,7 +45,7 @@ test('every essential runtime asset is embedded, not fetched', () => {
   const html = fs.readFileSync(artifactPath, 'utf8');
   for (const id of REQUIRED_ANCHORS) assert.ok(html.includes('<script id="' + id + '"'), 'embedded anchor: ' + id);
   // The worker bootstraps from a Blob URL built from the embedded source.
-  assert.match(html, /URL\.createObjectURL\(new Blob\(\[event\.data\.source\]/);
+  assert.match(html, /URL\.createObjectURL\(new Blob\(\[(?:WORKER_ALIVE_PING, )?event\.data\.source\]/);
   assert.deepEqual(externalReferences(html), [], 'no mandatory external files');
   // No remote script/style/image is required to render the IDE.
   assert.doesNotMatch(html, /<script[^>]+src="https?:/);

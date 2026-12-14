@@ -42,6 +42,8 @@
     };
     const pendingCollect = new Map();
     const MAX_PROCESSES = 8, MAX_THREADS = 32, utf8 = new TextEncoder();
+    const WORKER_ALIVE_PING = "typeof postMessage==='function'&&postMessage({type:'worker-alive'});", WORKER_ALIVE_MS = 45000;
+    const WORKER_BLOCKED_MESSAGE = 'The browser did not start the WebNoder runtime worker within ' + (WORKER_ALIVE_MS / 1000) + ' s: the blob: Worker inside the sandboxed kernel frame sent no message and no error event, so the browser blocked it silently. This can happen on pages served with Cross-Origin-Embedder-Policy: require-corp in engines that do not pass that policy on to workers created by sandboxed frames. Serve the page without COOP/COEP, or use a Chromium-based browser.';
     // Shared cross-worker control slab when cross-origin isolation provides SharedArrayBuffer:
     // [0]=nextThreadId, [1]=fsEpoch, [2]=activeWorkers, [3]=envVersion
     const ctrlSab = typeof SharedArrayBuffer === 'function' ? new SharedArrayBuffer(4096) : null;
@@ -672,7 +674,7 @@ self.onmessage = async ev => {
     }
     function finish(process, code = 0, signal = null, failure) {
       if (!processes.has(process.pid)) return;
-      clearTimeout(process.bootTimeout); clearTimeout(process.killTimeout); process.worker.terminate();
+      clearTimeout(process.bootTimeout); clearTimeout(process.killTimeout); clearTimeout(process.aliveTimer); process.worker.terminate();
       releaseNetActor(process.actorKey);
       processes.delete(process.pid);
       actors.delete(process.actorKey);
@@ -768,6 +770,12 @@ self.onmessage = async ev => {
       worker.onerror = event => { event.preventDefault(); finish(process, 1, null, error('ERR_WORKER', event.message || 'Virtual worker crashed.')); };
       worker.onmessageerror = () => finish(process, 1, null, error('ERR_IPC', 'Could not decode worker message.'));
       process.bootTimeout = setTimeout(() => finish(process, 1, null, error('ETIMEDOUT', 'Virtual process startup timed out.')), 600000);
+      /* Some engines block a blob: Worker without an error event, which used to
+       * look like a 600 s boot hang. The runtime's first statement posts
+       * 'worker-alive'; if even that never arrives, report it instead of waiting. */
+      if (pid === 1) process.aliveTimer = setTimeout(() => {
+        if (!process.alive) finish(process, 1, null, error('ERR_WORKER_BLOCKED', WORKER_BLOCKED_MESSAGE));
+      }, WORKER_ALIVE_MS);
       if (assets) initializeProcess(process);
       publishTable(); return process;
     }
@@ -1066,6 +1074,8 @@ self.onmessage = async ev => {
     }
     function handleActorMessage(actor, message) {
       if (stopped || !actors.has(actor.actorKey) || !message || typeof message !== 'object') return;
+      if (!actor.alive) { actor.alive = true; clearTimeout(actor.aliveTimer); }
+      if (message.type === 'worker-alive') return;
       if (message.type === 'kernel-call') {
         Promise.resolve().then(() => syscall(actor, message)).then(result => {
           let transfer;
@@ -1169,7 +1179,7 @@ self.onmessage = async ev => {
     function shutdown() {
       if (stopped) return; stopped = true;
       for (const session of [...syncSessions]) completeSyncSession(session, null, 'SIGTERM', error('ECONNRESET', 'Virtual OS stopped.'));
-      for (const process of processes.values()) { clearTimeout(process.bootTimeout); clearTimeout(process.killTimeout); process.worker.terminate(); }
+      for (const process of processes.values()) { clearTimeout(process.bootTimeout); clearTimeout(process.killTimeout); clearTimeout(process.aliveTimer); process.worker.terminate(); }
       for (const entry of threads.values()) { clearTimeout(entry.bootTimeout); entry.worker.terminate(); }
       for (const route of httpRoutes.values()) clearTimeout(route.timer);
       for (const pending of hostFetchPending.values()) { clearTimeout(pending.timer); pending.reject(error('ECONNRESET', 'Virtual OS stopped.')); }
@@ -1177,7 +1187,8 @@ self.onmessage = async ev => {
       host.postMessage({ type: 'kernel-stopped' }); host.close();
     }
     try {
-      sourceURL = URL.createObjectURL(new Blob([event.data.source], { type: 'text/javascript' })); startWorker(1, 0);
+      /* No newline after the ping, so runtime line numbers stay unchanged. */
+      sourceURL = URL.createObjectURL(new Blob([WORKER_ALIVE_PING, event.data.source], { type: 'text/javascript' })); startWorker(1, 0);
       host.onmessage = async event => {
         const message = event.data; if (!message || typeof message !== 'object' || stopped) return;
         try {
