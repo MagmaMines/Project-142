@@ -1037,6 +1037,30 @@ self.onmessage = async ev => {
             sendHost({ type: 'host-fetch', id: fetchId, url: data.url, method: data.method || 'GET', headers: data.headers || {}, body: data.body || null });
           });
         }
+        case 'registry-fetch': {
+          /* Host-managed registries: the host page holds the credentials and
+           * performs the request. Only registries the host itself marked for
+           * relay are reachable, and only for reads. */
+          const relay = Array.isArray(networkConfig?.registries?.relay) ? networkConfig.registries.relay : [];
+          if (typeof data.url !== 'string' || data.url.length > 8192) throw error('EINVAL', 'Invalid registry URL.');
+          let target;
+          try { target = new URL(data.url); } catch { throw error('EINVAL', 'Invalid registry URL.'); }
+          if (target.username || target.password) throw error('EINVAL', 'Registry URLs must not embed credentials.');
+          if (!relay.some(base => { try { return data.url.startsWith(base) || new URL(base).origin === target.origin; } catch { return false; } })) throw error('ENOTCAPABLE', 'Registry is not managed by the host: ' + target.origin);
+          const method = String(data.method || 'GET').toUpperCase();
+          if (method !== 'GET' && method !== 'HEAD') throw error('EINVAL', 'Registry relay only reads packages.');
+          const headers = {};
+          for (const [key, value] of Object.entries(data.headers || {})) {
+            const name = String(key).toLowerCase();
+            if (['accept', 'accept-encoding', 'range', 'if-none-match', 'if-modified-since', 'npm-command', 'npm-scope'].includes(name)) headers[name] = String(value);
+          }
+          const fetchId = 'registry-fetch-' + ++sequence;
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => { hostFetchPending.delete(fetchId); reject(error('ETIMEDOUT', 'Registry request through the host timed out.')); }, 600000);
+            hostFetchPending.set(fetchId, { resolve, reject, timer });
+            sendHost({ type: 'registry-fetch', id: fetchId, url: target.href, method, headers });
+          });
+        }
         default: throw error('ENOSYS', 'Unknown runtime syscall: ' + message.op);
       }
     }
@@ -1230,7 +1254,7 @@ self.onmessage = async ev => {
               return;
             }
           }
-          if (message.type === 'host-fetch-reply') {
+          if (message.type === 'host-fetch-reply' || message.type === 'registry-fetch-reply') {
             const pending = hostFetchPending.get(message.id);
             if (!pending) return;
             clearTimeout(pending.timer); hostFetchPending.delete(message.id);

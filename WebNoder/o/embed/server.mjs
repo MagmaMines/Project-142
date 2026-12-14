@@ -60,3 +60,6 @@ export function createWebAssetResponse(request, options = {}) {
   }
   return new Response(method === 'HEAD' ? null : body, { status: 200, headers });
 }
+
+export { createRegistryProxy } from './registry-proxy.mjs';
+export { createOidcAuth, createJwtHeaderAuth, createJwtVerifier, createMemorySessionStore, cloudflareAccess, googleIap } from './sso.mjs';

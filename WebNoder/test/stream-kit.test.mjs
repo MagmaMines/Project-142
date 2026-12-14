@@ -186,7 +186,7 @@ test('downloadToConsumer retries a truncated response', async () => {
 });
 
 test('downloadToConsumer refuses foreign origins and oversized bodies', async () => {
-  await assert.rejects(() => kit.downloadToConsumer('https://example.invalid/x', { origin: 'https://registry.npmjs.org' }), /Only HTTPS registry\.npmjs\.org/);
+  await assert.rejects(() => kit.downloadToConsumer('https://example.invalid/x', { origin: 'https://registry.npmjs.org' }), /Only HTTPS downloads from the configured registry \(https:\/\/registry\.npmjs\.org\)/);
   const big = Buffer.alloc(4096);
   const { server, origin } = await startServer((request, response) => {
     response.writeHead(200, { 'content-length': big.length });

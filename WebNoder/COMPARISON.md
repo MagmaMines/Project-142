@@ -35,8 +35,8 @@
 | **Self-hosting / offline** | Yes: one static HTML file; runs from disk; offline shell | Only on the Enterprise tier (on-prem/VPC) [D] | Yes: npm package; static hosting supported [D] |
 | **Required headers** | None (works everywhere); COOP/COEP unlocks threads, sync `child_process` and the native profile | COOP/COEP + SharedArrayBuffer required [D] | Optional; without them, sync `child_process` and threaded WASI are unavailable [D] |
 | **Chrome / Edge** | **Verified**: 6/6 browser groups, 50 acceptance checks [M] | Full support [D] | "Evergreen browsers", no published matrix [D] |
-| **Firefox** | Untested | Beta; preview frames limited [D] | Not stated [D] |
-| **Safari** | Untested | Beta since 16.4; preview frames limited [D] | Not stated [D] |
+| **Firefox** | **Not supported yet**: 4/10 suites in CI (Firefox 159); main install failure fixed, rerun pending [M] | Beta; preview frames limited [D] | Not stated [D] |
+| **Safari** | **Not supported yet**: 5/10 suites in CI (WebKit 27.2); kernel boot on isolated pages open [M] | Beta since 16.4; preview frames limited [D] | Not stated [D] |
 | **Embedding in another site** | Supported; embed suite 19/19 on a third-party page [M] | Chromium only [D] | Supported [D] |
 | **npm** | Built-in streamed installer; 45/45 heavy real-dependency checks (latest versions) [M] | Real npm, pnpm and yarn [D] | Built-in installer with browser cache [D] |
 | **Frameworks** | 43/43 in the framework matrix; Vite, Next.js (dev + `next build --webpack` in Chromium), Nuxt 4.4, Express, React [M] | Vite, Next.js, Astro, SvelteKit, … (used by those projects' tutorials) [D] | Express, Hono, Elysia, esbuild; Vite "may run, heavier" [3P] |
@@ -45,7 +45,9 @@
 | **`vm`, `http2`, `dgram`, `cluster`** | `vm` real-semantics evaluator; `dgram` virtual UDP bus; `http2`/`tls` honest stubs; `cluster` minimal [M] | Real Node modules within browser limits [D] | Stubs [3P] |
 | **Native addons (`.node`)** | No | No: disabled via `--no-addons` [D] | No [D] |
 | **Memory ceiling** | Next.js production build peaks ~3.5 GB in the tab [M] | Tab memory limit; "Out of memory: wasm memory" documented [D]; ~1–2 GB practical [3P] | Not published |
-| **Security model** | Isolated worker; not a security certification | Marketed as secure; Enterprise adds SSO, private registries [D] | "Not a hardened sandbox" [D] |
+| **Private npm registries** | Built in, no extra licence: `.npmrc`/scopes/tokens, host-managed registries with `lock`, server registry proxy (tokens never reach the browser); 22 tests [M] | Enterprise tier only [D] | Not documented |
+| **SSO** | Built in: OIDC (Entra ID, Okta, Google, Auth0, Keycloak) with PKCE and group rules; SAML via edge proxy JWT (Cloudflare Access, Google IAP) [M] | SAML SSO on the Enterprise tier [D] | No |
+| **Security model** | Isolated worker; not a security certification | Marketed as secure [D] | "Not a hardened sandbox" [D] |
 | **Support** | Your team | Paid licence includes StackBlitz team access [D] | One maintainer; sponsorship has no SLA [D] |
 
 ## 3. Known gaps (shared vs unique)
@@ -54,7 +56,8 @@
 |---|---|---|---|
 | Native addons / native binaries (Turbopack, TS 7 native) | Gap | Gap [D] | Gap [D] |
 | Browser tab memory for big builds | Gap | Gap [D] | Gap (not measured by vendor) |
-| Firefox / Safari | **Untested** | Beta [D] | Not stated |
+| Firefox / Safari | **Gap**: 4/10 and 5/10 in CI, fixes in progress | Beta [D] | Not stated |
+| SAML parsed directly (no edge proxy / OIDC) | Gap (by design) | Supported, Enterprise [D] | Gap |
 | Sync rsa-pss/DSA keygen, encrypted PEM, Zstd | Gap (explicit error codes) | Unknown (no public information) | Gap [M] |
 | Bash-only shell syntax (`(( ))`, arrays, brace expansion) | Gap (explicit error / literal) | Unknown | Partly [M] |
 | Commercial licence cost | None | **Paid** [D] | **Restricted** (Commons Clause) [D] |

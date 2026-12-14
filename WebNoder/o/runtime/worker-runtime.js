@@ -230,6 +230,17 @@ function setNetworkConfig(config) {
     networkPolicy.corsProxy = proxy && (/^https?:\/\//i.test(proxy) || proxy.startsWith('/')) ? proxy : null;
   }
   if (config.useHostProxy !== undefined) networkPolicy.useHostProxy = Boolean(config.useHostProxy);
+  /* Host-managed registries: URLs and routing only. Credentials never cross
+   * into the worker; the host page attaches them when it relays a request. */
+  if (config.registries !== undefined) {
+    const r = config.registries;
+    networkPolicy.registries = r && typeof r === 'object' ? {
+      default: typeof r.default === 'string' ? r.default : null,
+      scopes: r.scopes && typeof r.scopes === 'object' ? Object.fromEntries(Object.entries(r.scopes).filter(([k, v]) => typeof k === 'string' && typeof v === 'string').map(([k, v]) => [k.toLowerCase(), v])) : {},
+      relay: Array.isArray(r.relay) ? r.relay.filter(v => typeof v === 'string') : [],
+      lock: Boolean(r.lock)
+    } : null;
+  }
 }
 function configuredFetchPolicy() {
   const domains = [...networkPolicy.allowedFetchDomains];
@@ -17526,6 +17537,251 @@ self.onunhandledrejection = (ev)=>{ errOut(PRESENT.error('UnhandledPromiseReject
  * trees & LRU caches eliminate redundant work, and native bindings resolve or
  * swap cleanly to ecosystem JS/WASM equivalents. No lifecycle scripts, no native tools. */
 const REG = 'https://registry.npmjs.org';
+/* ---------- Registries: default, per-scope, credentials ----------
+ * npm's own model. Sources, lowest precedence first:
+ *   built-in public registry (REG)
+ *   < host `registries` (SDK/IDE; credentials stay in the host page and are
+ *     attached there, so code in the workspace can never read them)
+ *   < ~/.npmrc (or npm_config_userconfig) < project .npmrc
+ *   < npm_config_* environment < a command's --registry flag.
+ * A host that sets `lock` pins the registries it configured: workspace files,
+ * environment and flags can no longer redirect installs anywhere else, which
+ * closes dependency-confusion and token-exfiltration paths.
+ * Tokens from .npmrc are sent only to URLs under the registry they were
+ * configured for (npm's "nerf dart" prefix match), never to tarball mirrors. */
+const REGISTRY_SCOPE = /^@[a-z0-9][a-z0-9._~-]*$/;
+let registryOverride = null;           // one command's --registry
+function registryEnv() {
+  const env = typeof processObj === 'object' && processObj && processObj.env ? processObj.env : (typeof envStore === 'object' && envStore ? envStore : {});
+  return env || {};
+}
+function isLoopbackHost(hostname) { return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(String(hostname || '').toLowerCase()); }
+/* A registry base URL: https (http only for loopback, like a local Verdaccio),
+ * no credentials, no query or fragment, always ending in "/". */
+function normalizeRegistryBase(value, label = 'registry') {
+  let u;
+  try { u = new URL(String(value || '').trim()); } catch { throw new Error('Invalid ' + label + ' URL: ' + String(value)); }
+  if (u.username || u.password) throw new Error('The ' + label + ' URL must not embed credentials; use an auth token instead.');
+  if (!(u.protocol === 'https:' || (u.protocol === 'http:' && (isLoopbackHost(u.hostname) || u.origin === new URL(REG).origin)))) throw new Error('The ' + label + ' URL must use https:// (got ' + u.protocol + '//' + u.host + ').');
+  u.search = ''; u.hash = '';
+  if (!u.pathname.endsWith('/')) u.pathname += '/';
+  return u.href;
+}
+/* npm's credential key: "//host[:port]/path/" without the protocol. */
+function nerfDart(url) {
+  const u = new URL(url);
+  let path = u.pathname;
+  if (!path.endsWith('/')) path = path.slice(0, path.lastIndexOf('/') + 1);
+  return '//' + u.host + path;
+}
+function expandNpmrcValue(value, env, warnings) {
+  return String(value).replace(/\$\{([^}?]+)(\?)?\}/g, (match, name, optional) => {
+    if (Object.prototype.hasOwnProperty.call(env, name) && env[name] !== undefined) return String(env[name]);
+    if (!optional) warnings.push('.npmrc references ${' + name + '}, which is not set');
+    return '';
+  });
+}
+/* The subset of .npmrc that decides where packages come from and how to
+ * authenticate: registry, @scope:registry, //host/path/:_authToken, :_auth,
+ * :username + :_password. Other keys are kept but have no effect here. */
+function parseNpmrc(text, env = registryEnv(), source = '.npmrc') {
+  const result = { registry: null, scopes: Object.create(null), auth: Object.create(null), other: Object.create(null), warnings: [] };
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith(';') || line.startsWith('[')) continue;
+    const eq = line.indexOf('=');
+    if (eq < 1) continue;
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+    value = expandNpmrcValue(value, env, result.warnings);
+    try {
+      if (key === 'registry') result.registry = normalizeRegistryBase(value);
+      else if (/^@[^:]+:registry$/.test(key)) {
+        const scope = key.slice(0, key.indexOf(':')).toLowerCase();
+        if (!REGISTRY_SCOPE.test(scope)) throw new Error('invalid scope ' + scope);
+        result.scopes[scope] = normalizeRegistryBase(value, scope + ' registry');
+      } else if (key.startsWith('//')) {
+        const cut = key.lastIndexOf(':');
+        if (cut < 2) continue;
+        let dart = key.slice(0, cut), field = key.slice(cut + 1);
+        if (!dart.endsWith('/')) dart += '/';
+        const entry = result.auth[dart] || (result.auth[dart] = {});
+        if (field === '_authToken') entry.token = value;
+        else if (field === '_auth') entry.basic = value;
+        else if (field === 'username') entry.username = value;
+        else if (field === '_password') entry.password = value;
+      } else result.other[key] = value;
+    } catch (error) {
+      result.warnings.push(source + ': ignored "' + key + '" (' + String(error && error.message || error) + ')');
+    }
+  }
+  return result;
+}
+function hostRegistryPolicy() {
+  const raw = typeof networkPolicy === 'object' && networkPolicy ? networkPolicy.registries : null;
+  return raw && typeof raw === 'object' ? raw : null;
+}
+function userNpmrcPath(env) {
+  if (env.npm_config_userconfig || env.NPM_CONFIG_USERCONFIG) return normalize(String(env.npm_config_userconfig || env.NPM_CONFIG_USERCONFIG));
+  return normalize(String(env.HOME || '/') + '/.npmrc');
+}
+function readTextIfFile(path) {
+  /* FS[...] is the runtime's own VFS table (existsSync is not a runtime global). */
+  const entry = FS[path];
+  if (!entry || entry.d) return null;
+  try { return String(readFileSync(path, 'utf8')); } catch { return null; }
+}
+/* The effective registry configuration for the next request. */
+function registryConfig() {
+  const env = registryEnv();
+  const host = hostRegistryPolicy();
+  const config = { default: REG + '/', scopes: Object.create(null), auth: Object.create(null), relay: [], lock: false, blocked: new Set(), sources: { default: 'built-in' }, warnings: [] };
+  if (host) {
+    try { if (host.default) { config.default = normalizeRegistryBase(host.default); config.sources.default = 'host'; } } catch (error) { config.warnings.push('host registry ignored: ' + error.message); }
+    for (const [scope, url] of Object.entries(host.scopes || {})) {
+      try { if (REGISTRY_SCOPE.test(scope)) { config.scopes[scope] = normalizeRegistryBase(url); config.sources[scope] = 'host'; } } catch (error) { config.warnings.push('host ' + scope + ' registry ignored: ' + error.message); }
+    }
+    for (const url of Array.isArray(host.relay) ? host.relay : []) { try { config.relay.push(normalizeRegistryBase(url)); } catch { /* skip */ } }
+    config.lock = Boolean(host.lock);
+  }
+  if (!config.lock) {
+    const layers = [];
+    const userPath = userNpmrcPath(env);
+    const userText = readTextIfFile(userPath);
+    if (userText !== null) layers.push([userPath, userText]);
+    const projectText = readTextIfFile('/project/.npmrc');
+    if (projectText !== null && userPath !== '/project/.npmrc') layers.push(['/project/.npmrc', projectText]);
+    const envLines = [];
+    for (const [key, value] of Object.entries(env)) {
+      const m = /^npm_config_(.+)$/i.exec(key);
+      if (!m || value === undefined) continue;
+      const name = m[1].startsWith('//') || m[1].startsWith('@') ? m[1] : m[1].toLowerCase();
+      if (name === 'registry' || /^@[^:]+:registry$/i.test(name) || name.startsWith('//')) envLines.push(name + '=' + String(value).replace(/[\r\n]/g, ''));
+    }
+    if (envLines.length) layers.push(['environment', envLines.join('\n')]);
+    for (const [source, text] of layers) {
+      const parsed = parseNpmrc(text, env, source);
+      config.warnings.push(...parsed.warnings);
+      if (parsed.registry) { config.default = parsed.registry; config.sources.default = source; }
+      for (const [scope, url] of Object.entries(parsed.scopes)) { config.scopes[scope] = url; config.sources[scope] = source; }
+      for (const [dart, entry] of Object.entries(parsed.auth)) config.auth[dart] = { ...(config.auth[dart] || {}), ...entry, source };
+    }
+    if (registryOverride) { config.default = registryOverride; config.sources.default = '--registry'; }
+    /* Registries chosen by workspace files or the environment get no more
+     * network reach than workspace code has: their domain must already be in
+     * the host's allowedFetchDomains. They stay configured (so installs fail
+     * loudly instead of silently falling back to the public registry, which
+     * would invite dependency confusion), but requests are refused. */
+    for (const [key, base] of [['default', config.default], ...Object.entries(config.scopes)]) {
+      if (config.sources[key] === 'host' || config.sources[key] === 'built-in' || workspaceRegistryReachable(base)) continue;
+      config.blocked.add(base);
+    }
+  }
+  return config;
+}
+function workspaceRegistryReachable(base) {
+  const u = new URL(base);
+  if (u.origin === new URL(REG).origin) return true;
+  if (typeof configuredFetchPolicy !== 'function' || typeof isDomainAllowed !== 'function') return true;
+  const policy = configuredFetchPolicy();
+  return u.protocol === 'https:' && isDomainAllowed(u.hostname, policy.domains);
+}
+function packageScope(name) { return String(name).startsWith('@') ? String(name).split('/')[0].toLowerCase() : null; }
+function registryForPackage(name, config = registryConfig()) {
+  const scope = packageScope(name);
+  return (scope && config.scopes[scope]) || config.default;
+}
+/* Every registry a download may come from: the configured ones, plus the
+ * public registry unless a locked host chose another default. */
+function allowedRegistryBases(config = registryConfig()) {
+  const bases = new Set([config.default, ...Object.values(config.scopes)]);
+  if (!config.lock) bases.add(REG + '/');
+  return [...bases];
+}
+function registryBaseFor(url, config = registryConfig()) {
+  const href = String(url);
+  let best = null;
+  for (const base of allowedRegistryBases(config)) if (href.startsWith(base) && (!best || base.length > best.length)) best = base;
+  if (best) return best;
+  /* Registries serve tarballs from their own origin, sometimes outside the
+   * registry path (Artifactory, GitHub Packages): accept the origin, but no
+   * credentials are attached unless the nerf dart also matches. */
+  let origin;
+  try { origin = new URL(href).origin; } catch { return null; }
+  for (const base of allowedRegistryBases(config)) if (new URL(base).origin === origin) return base;
+  return null;
+}
+function registryAuthHeader(url, config = registryConfig()) {
+  const dart = nerfDart(url);
+  let best = null;
+  for (const key of Object.keys(config.auth)) if (dart.startsWith(key) && (!best || key.length > best.length)) best = key;
+  if (!best) return null;
+  const entry = config.auth[best];
+  if (entry.token) return 'Bearer ' + entry.token;
+  if (entry.basic) return 'Basic ' + entry.basic;
+  if (entry.username && entry.password) {
+    /* npm stores _password base64-encoded. */
+    const password = Buffer.from(String(entry.password), 'base64').toString('utf8');
+    return 'Basic ' + Buffer.from(entry.username + ':' + password, 'utf8').toString('base64');
+  }
+  return null;
+}
+function isRelayedRegistry(url, config = registryConfig()) {
+  const href = String(url);
+  const base = registryBaseFor(href, config);
+  return Boolean(base && config.relay.some(relay => base === relay || href.startsWith(relay)));
+}
+function registryLabel(url) {
+  try { const u = new URL(url); return u.host + (u.pathname.length > 1 ? u.pathname.replace(/\/$/, '') : ''); } catch { return String(url); }
+}
+/* One request to a registry. Host-managed registries go through the kernel
+ * to the host page, which adds the credentials; others are fetched directly
+ * with .npmrc credentials. The public registry keeps its strict no-redirect,
+ * no-credential path. */
+async function registryFetch(url, init = {}) {
+  const config = registryConfig();
+  const base = registryBaseFor(url, config);
+  if (!base) throw Object.assign(new Error('Refusing to download from ' + registryLabel(url) + ': it is not a configured registry.'), { code: 'ENOTCAPABLE' });
+  if (config.blocked.has(base)) throw Object.assign(new Error('Registry ' + registryLabel(base) + ' is set by .npmrc or npm_config_* but its domain is not in the allowed fetch domains. Ask the host to allow ' + new URL(base).hostname + ' (allowedFetchDomains) or to configure the registry itself.'), { code: 'ENOTCAPABLE' });
+  const headers = { ...(init.headers || {}) };
+  if (isRelayedRegistry(url, config)) {
+    if (typeof kernelCall !== 'function' || typeof kernelInfo !== 'object' || !kernelInfo) throw Object.assign(new Error('Registry ' + registryLabel(base) + ' is managed by the host page, which is not connected.'), { code: 'ENOTCAPABLE' });
+    const relayed = await kernelCall('registry-fetch', { url: String(url), method: init.method || 'GET', headers });
+    return new Response([204, 205, 304].includes(relayed.status) || init.method === 'HEAD' ? null : relayed.body, { status: relayed.status, statusText: relayed.statusMessage || relayed.statusText || '', headers: relayed.headers || {} });
+  }
+  const publicRegistry = base === REG + '/';
+  /* The public registry keeps going through the runtime's guarded fetch
+   * (request tracking, credentials omitted, redirects refused), exactly as
+   * before. Configured private registries already passed the checks above,
+   * so they use the raw browser fetch, which the generic domain guard would
+   * otherwise refuse for host-configured registries. */
+  const direct = publicRegistry || typeof nativeFetch !== 'function' || !nativeFetch ? fetch : nativeFetch;
+  const auth = publicRegistry ? null : registryAuthHeader(url, config);
+  if (auth) headers.authorization = auth;
+  try {
+    /* A credentialed request never follows redirects: the token could be
+     * replayed to another origin. Registries that redirect tarballs to a CDN
+     * should be routed through the host relay or the server registry proxy. */
+    return await direct(String(url), { ...init, headers, credentials: 'omit', redirect: publicRegistry || auth ? (init.redirect || 'error') : 'follow' });
+  } catch (error) {
+    if (error && error.name === 'AbortError') throw error;
+    if (publicRegistry) throw error;
+    throw Object.assign(new Error('Could not reach the registry ' + registryLabel(base) + ' from the browser (' + String(error && error.message || error) + '). A private registry must allow this page\'s origin through CORS, or be routed through the host: the SDK `registries` option or the server registry proxy.'), { code: 'ENETUNREACH', cause: error });
+  }
+}
+function registryHttpError(status, url) {
+  const config = registryConfig();
+  const base = registryBaseFor(url, config) || url;
+  const where = registryLabel(base);
+  let message = 'Registry returned HTTP ' + status + ' for ' + new URL(url).pathname;
+  if (status === 401 || status === 403) {
+    message += isRelayedRegistry(url, config)
+      ? ' — the host page\'s credentials for ' + where + ' were rejected or have expired (sign in again).'
+      : ' — ' + where + ' needs credentials: set them with "npm config set //' + nerfDart(base).slice(2) + ':_authToken <token>", or sign in through your organisation\'s SSO.';
+  }
+  return Object.assign(new Error(message), { status });
+}
 const INSTALL_BUDGET = Object.freeze({
   tarballBytes: 64 * 1024 * 1024,        // compressed bytes for one package
   packageBytes: 256 * 1024 * 1024,       // unpacked bytes for one package
@@ -17574,7 +17830,7 @@ function validPackageName(name) {
 }
 function registryUrl(value){
   const u = new URL(value);
-  if (u.origin !== REG || u.username || u.password) throw new Error('Only HTTPS registry.npmjs.org downloads are permitted.');
+  if (u.username || u.password || !registryBaseFor(u.href)) throw Object.assign(new Error('Refusing to download from ' + registryLabel(u.href) + ': only configured registries are permitted (registry.npmjs.org, or a registry set in .npmrc or by the host).'), { code: 'ENOTCAPABLE' });
   return u;
 }
 function budgetMessage(kind, detail){
@@ -17582,11 +17838,23 @@ function budgetMessage(kind, detail){
     'The graph is installed in packets, but the whole tree must still fit in the worker: ' + kind + '. ' +
     'Remove unused dependencies, install a smaller subset, or free cache storage.';
 }
+/* Firefox throws NS_ERROR_FAILURE / SecurityError on merely reading
+ * `self.caches` in an opaque-origin (sandboxed iframe, blob:null) worker, and
+ * Safari can reject caches.open() there. The packument cache is an
+ * optimisation, so probe once and treat any failure as "no cache". */
+let cacheApiState = null;
 function hasCacheApi() {
-  return typeof caches !== 'undefined' && caches && typeof caches.open === 'function' && typeof Request === 'function' && typeof Response === 'function' && REG.startsWith('https://');
+  if (cacheApiState === null) {
+    try {
+      const store = typeof caches !== 'undefined' ? caches : null;
+      cacheApiState = Boolean(store && typeof store.open === 'function' && typeof Request === 'function' && typeof Response === 'function');
+    } catch { cacheApiState = false; }
+  }
+  return cacheApiState && REG.startsWith('https://');
 }
+function cacheablePackument(url) { return registryBaseFor(url) === REG + '/'; }
 async function readPackumentFromCache(url) {
-  if (!hasCacheApi()) return null;
+  if (!hasCacheApi() || !cacheablePackument(url)) return null;
   try {
     const cache = await caches.open(NPM_PACKUMENT_CACHE);
     const match = await cache.match(new Request(url));
@@ -17599,7 +17867,7 @@ async function readPackumentFromCache(url) {
   }
 }
 async function writePackumentToCache(url, text) {
-  if (!hasCacheApi() || typeof text !== 'string' || text.length > 8 * 1024 * 1024) return;
+  if (!hasCacheApi() || !cacheablePackument(url) || typeof text !== 'string' || text.length > 8 * 1024 * 1024) return;
   try {
     const cache = await caches.open(NPM_PACKUMENT_CACHE);
     const res = new Response(text, {
@@ -17616,9 +17884,9 @@ async function registryBytes(url, max = INSTALL_BUDGET.tarballBytes, extraHeader
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 45000);
     try {
-      const r = await fetch(u.href, { credentials: 'omit', signal: controller.signal, redirect: 'error', ...(extraHeaders ? { headers: extraHeaders } : {}) });
+      const r = await registryFetch(u.href, { signal: controller.signal, ...(extraHeaders ? { headers: extraHeaders } : {}) });
       if (!r.ok) {
-        const httpErr = new Error('Registry returned HTTP ' + r.status + ' for ' + u.pathname);
+        const httpErr = registryHttpError(r.status, u.href);
         if (attempt < maxAttempts && (r.status === 408 || r.status === 429 || r.status >= 500)) {
           lastError = httpErr;
           await new Promise(resolve => setTimeout(resolve, Math.min(2000, 150 * attempt)));
@@ -17637,7 +17905,7 @@ async function registryBytes(url, max = INSTALL_BUDGET.tarballBytes, extraHeader
       return Buffer.concat(chunks, total);
     } catch (error) {
       lastError = error;
-      if (attempt >= maxAttempts || /exceeds the|HTTP 4\d\d|Only HTTPS/.test(String(error && error.message || ''))) throw error;
+      if (attempt >= maxAttempts || /exceeds the|HTTP 4\d\d|Only HTTPS|Refusing to|is managed by the host/.test(String(error && error.message || ''))) throw error;
       await new Promise(resolve => setTimeout(resolve, Math.min(2000, 150 * attempt)));
     } finally { clearTimeout(timer); }
   }
@@ -17645,8 +17913,11 @@ async function registryBytes(url, max = INSTALL_BUDGET.tarballBytes, extraHeader
 }
 async function fetchMeta(name) {
   if (!validPackageName(name)) throw new Error('Invalid package name: ' + name);
-  if (!metaCache.has(name)) {
-    const url = REG + '/' + encodeURIComponent(name);
+  const base = registryForPackage(name);
+  /* npm's escaped name ("@scope%2fname") for other registries; the public
+   * registry keeps the encoding the packument cache was built with. */
+  const url = base === REG + '/' ? REG + '/' + encodeURIComponent(name) : base + name.replace('/', '%2f');
+  if (!metaCache.has(url)) {
     const job = (async () => {
       const cached = await readPackumentFromCache(url);
       if (cached && cached.versions) return cached;
@@ -17656,10 +17927,10 @@ async function fetchMeta(name) {
       void writePackumentToCache(url, text);
       return parsed;
     })();
-    metaCache.set(name, job);
-    job.catch(() => metaCache.delete(name));
+    metaCache.set(url, job);
+    job.catch(() => metaCache.delete(url));
   }
-  return metaCache.get(name);
+  return metaCache.get(url);
 }
 async function tryFetchMeta(name) {
   try { return await fetchMeta(name); }
@@ -17982,9 +18253,9 @@ async function extractPackage(base, dist, options = {}) {
     const result = await kit.streamPackage({
       tarball: dist.tarball,
       integrity,
-      origin: REG,
+      origin: new URL(registryUrl(dist.tarball).href).origin,
       pako: pakoApi(),
-      fetch: (url, init) => fetch(url, init),
+      fetch: (url, init) => registryFetch(url, init),
       maxTarballBytes: INSTALL_BUDGET.tarballBytes,
       maxExpandedBytes: INSTALL_BUDGET.packageBytes,
       maxEntryBytes: INSTALL_BUDGET.entryBytes,
@@ -18380,7 +18651,7 @@ async function executeParallelPackageInstalls(jobs, { verifyVersion = true } = {
   for (const job of needDownload) {
     const unpacked = Number(job.dist.unpackedSize);
     const tarballUrl = String(job.dist.tarball || '');
-    if (canUseSabPool && tarballUrl.startsWith(REG + '/') && (!Number.isFinite(unpacked) || unpacked <= INSTALL_BUDGET.sabMaxUnpackedBytes)) {
+    if (canUseSabPool && tarballUrl.startsWith(REG + '/') && registryBaseFor(tarballUrl) === REG + '/' && (!Number.isFinite(unpacked) || unpacked <= INSTALL_BUDGET.sabMaxUnpackedBytes)) {
       batchEligible.push(job);
     } else {
       streamEligible.push(job);
@@ -21879,6 +22150,9 @@ function npmHelpText() {
         { text: 'npm run <script> [args…], to run a package.json script with node_modules/.bin on PATH' },
         { text: 'npm start | dev | build | test, shorthands for the matching script' },
         { text: 'npm uninstall <name>, npm ls, npm view <name>, npm init, and npm exec <cmd…>' },
+        { text: 'npm config get|set|delete|list [--location=project], to manage .npmrc registries and tokens (secrets are never printed)' },
+        { text: 'npm login --registry=<url> [--scope=@org] --auth-token=<token>, npm logout, npm whoami, and npm ping' },
+        { text: '--registry=<url> on install, ci, view, whoami, and ping, to use another registry for one command' },
       ],
     },
     {
@@ -21986,6 +22260,182 @@ function collectDependencyList() {
   }
   return { declared: manifest, rows };
 }
+/* ---------- npm registry commands ---------- */
+const NPM_REGISTRY_COMMANDS = new Set(['install', 'i', 'add', 'update', 'ci', 'view', 'info', 'whoami', 'ping']);
+const NPMRC_SECRET_KEY = /(?:^|:)(?:_authToken|_auth|_password|password|token|certfile|keyfile)$/i;
+function takeFlag(args, name, end = args.length) {
+  for (let i = 0; i < Math.min(end, args.length); i++) {
+    const arg = String(args[i]);
+    if (arg === '--') break;
+    if (arg.startsWith('--' + name + '=')) { args.splice(i, 1); return arg.slice(name.length + 3); }
+    if (arg === '--' + name && i + 1 < args.length) { const value = String(args[i + 1]); args.splice(i, 2); return value; }
+  }
+  return null;
+}
+async function runNpmWithRegistryFlag(args, optionEnd) {
+  args = args.slice();
+  const flag = takeFlag(args, 'registry', optionEnd);
+  const previous = registryOverride;
+  if (flag !== null) {
+    const host = hostRegistryPolicy();
+    if (host && host.lock) throw Object.assign(new Error('--registry is disabled: this workspace\'s registries are managed by the host.'), { code: 'ENOTCAPABLE' });
+    registryOverride = normalizeRegistryBase(flag, '--registry');
+  }
+  try {
+    const sub = args[0];
+    if (['install', 'i', 'add', 'update'].includes(sub)) { await npmInstall(args.slice(1)); return 0; }
+    if (sub === 'ci') { await npmCi(args.slice(1)); return 0; }
+    if (sub === 'whoami') return await npmWhoamiCommand(args.slice(1));
+    if (sub === 'ping') return await npmPingCommand(args.slice(1));
+    return await runNpmView(sub, args);
+  } finally { registryOverride = previous; }
+}
+async function runNpmView(sub, args) {
+  if (!args[1]) throw new Error('Usage: npm ' + sub + ' <package>');
+  let meta;
+  try { meta = await fetchMeta(args[1]); }
+  catch (error) {
+    if (error && (error.status === 401 || error.status === 403)) throw error;
+    if (/HTTP 4\d\d/.test(String(error && error.message || ''))) throw new Error('npm ' + sub + ' ' + args[1] + ': no such package on the registry (' + String(error.message).split('\n')[0] + ')');
+    throw error;
+  }
+  out(fmt({ name: meta.name, latest: meta['dist-tags']?.latest, description: meta.description }) + '\n');
+  return 0;
+}
+function npmrcTargetPath(args) {
+  const location = takeFlag(args, 'location');
+  const flagIndex = args.indexOf('--project');
+  if (flagIndex >= 0) args.splice(flagIndex, 1);
+  const project = flagIndex >= 0 || location === 'project';
+  if (location && !['user', 'project', 'global'].includes(location)) throw new Error('--location must be "user" or "project".');
+  return project ? '/project/.npmrc' : userNpmrcPath(registryEnv());
+}
+function readNpmrcLines(path) { const text = readTextIfFile(path); return text === null ? [] : text.split(/\r?\n/); }
+function writeNpmrcLines(path, lines) {
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  if (!lines.length) { if (FS[path] && typeof rmrf === 'function') rmrf(path); else if (FS[path]) writeFileSync(path, ''); return; }
+  if (typeof mkdirp === 'function') mkdirp(dirname(path));
+  writeFileSync(path, lines.join('\n') + '\n');
+}
+function npmrcKeyOf(line) { const t = line.trim(); if (!t || t.startsWith('#') || t.startsWith(';')) return null; const eq = t.indexOf('='); return eq > 0 ? t.slice(0, eq).trim() : null; }
+function setNpmrcValue(path, key, value) {
+  if (/[\r\n]/.test(key + value)) throw new Error('npm config values cannot contain newlines.');
+  const lines = readNpmrcLines(path).filter(line => npmrcKeyOf(line) !== key);
+  while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
+  if (value !== null) lines.push(key + '=' + value);
+  writeNpmrcLines(path, lines);
+}
+function redactNpmrcValue(key, value) { return NPMRC_SECRET_KEY.test(key) ? '(protected)' : value; }
+function validateNpmrcKey(key) {
+  if (!key || /\s/.test(key) || key.includes('=')) throw new Error('Invalid npm config key: ' + key);
+  if (key.startsWith('//') && !/^\/\/[^/\s]+\/.*:[A-Za-z_]+$/.test(key)) throw new Error('Credential keys look like //registry.example.com/path/:_authToken');
+}
+async function npmConfigCommand(args) {
+  args = args.slice();
+  const action = args.shift();
+  const path = npmrcTargetPath(args);
+  if (action === 'set') {
+    let [key, value] = args;
+    if (key && value === undefined && key.includes('=')) { value = key.slice(key.indexOf('=') + 1); key = key.slice(0, key.indexOf('=')); }
+    if (!key || value === undefined) throw new Error('Usage: npm config set <key> <value> [--location=project]');
+    validateNpmrcKey(key);
+    if (key === 'registry' || /^@[^:]+:registry$/.test(key)) normalizeRegistryBase(value, key);
+    setNpmrcValue(path, key, value);
+    return 0;
+  }
+  if (['delete', 'rm', 'del'].includes(action)) {
+    if (!args.length) throw new Error('Usage: npm config delete <key> [--location=project]');
+    for (const key of args) setNpmrcValue(path, key, null);
+    return 0;
+  }
+  if (action === 'get') {
+    const key = args[0];
+    const config = registryConfig();
+    if (!key) return npmConfigCommand(['list']);
+    if (key === 'registry') { out(config.default + '\n'); return 0; }
+    if (/^@[^:]+:registry$/.test(key)) { out((config.scopes[key.slice(0, key.indexOf(':')).toLowerCase()] || 'undefined') + '\n'); return 0; }
+    for (const p of [userNpmrcPath(registryEnv()), '/project/.npmrc'].reverse()) {
+      const line = readNpmrcLines(p).find(l => npmrcKeyOf(l) === key);
+      if (line) { out(redactNpmrcValue(key, line.slice(line.indexOf('=') + 1).trim()) + '\n'); return 0; }
+    }
+    out('undefined\n');
+    return 0;
+  }
+  if (['list', 'ls', undefined].includes(action)) {
+    const config = registryConfig();
+    const rows = ['; effective registries'];
+    rows.push('registry = ' + config.default + '  ; from ' + config.sources.default);
+    for (const [scope, url] of Object.entries(config.scopes)) rows.push(scope + ':registry = ' + url + '  ; from ' + config.sources[scope]);
+    for (const [dart, entry] of Object.entries(config.auth)) rows.push(dart + ':' + (entry.token ? '_authToken' : entry.basic ? '_auth' : '_password') + ' = (protected)  ; from ' + entry.source);
+    if (config.lock) rows.push('; registries are locked by the host: .npmrc, npm_config_* and --registry are ignored');
+    for (const base of config.blocked) rows.push('; blocked: ' + base + ' is not in the allowed fetch domains');
+    for (const warning of config.warnings) rows.push('; warning: ' + warning);
+    for (const p of [userNpmrcPath(registryEnv()), '/project/.npmrc']) {
+      const lines = readNpmrcLines(p).filter(l => npmrcKeyOf(l));
+      if (!lines.length) continue;
+      rows.push('', '; ' + p);
+      for (const line of lines) { const key = npmrcKeyOf(line); rows.push(key + ' = ' + redactNpmrcValue(key, line.slice(line.indexOf('=') + 1).trim())); }
+    }
+    out(rows.join('\n') + '\n');
+    return 0;
+  }
+  throw new Error('Usage: npm config get|set|delete|list');
+}
+async function npmLoginCommand(args) {
+  args = args.slice();
+  const host = hostRegistryPolicy();
+  const registry = takeFlag(args, 'registry');
+  const scope = takeFlag(args, 'scope');
+  const token = takeFlag(args, 'auth-token');
+  const config = registryConfig();
+  if (host && host.lock) throw Object.assign(new Error('This workspace\'s registries are managed by the host; sign in through the host application (SSO) instead of npm login.'), { code: 'ENOTCAPABLE' });
+  const base = registry ? normalizeRegistryBase(registry) : (scope && config.scopes[scope.toLowerCase()]) || config.default;
+  if (isRelayedRegistry(base, config)) throw Object.assign(new Error(registryLabel(base) + ' is managed by the host page, which supplies its credentials; sign in through the host application instead.'), { code: 'ENOTCAPABLE' });
+  if (scope && !REGISTRY_SCOPE.test(scope.toLowerCase())) throw new Error('Invalid scope: ' + scope);
+  if (!token) throw new Error('Interactive npm login (web or password prompts) is not available in the browser. Create an access token in ' + registryLabel(base) + ' (or your SSO portal) and run:\n  npm login --registry=' + base + (scope ? ' --scope=' + scope : '') + ' --auth-token=<token>\nor keep the token out of shell history with:\n  npm config set //' + nerfDart(base).slice(2) + ':_authToken \'${NPM_TOKEN}\'');
+  const path = userNpmrcPath(registryEnv());
+  setNpmrcValue(path, nerfDart(base) + ':_authToken', token);
+  if (scope) setNpmrcValue(path, scope.toLowerCase() + ':registry', base);
+  else if (registry) setNpmrcValue(path, 'registry', base);
+  out('Logged in on ' + base + (scope ? ' for ' + scope.toLowerCase() : '') + ' (token saved to ' + path + ').\n');
+  return 0;
+}
+async function npmLogoutCommand(args) {
+  args = args.slice();
+  const registry = takeFlag(args, 'registry');
+  const scope = takeFlag(args, 'scope');
+  const config = registryConfig();
+  const base = registry ? normalizeRegistryBase(registry) : (scope && config.scopes[scope.toLowerCase()]) || config.default;
+  const dart = nerfDart(base);
+  let removed = 0;
+  for (const path of [userNpmrcPath(registryEnv()), '/project/.npmrc']) {
+    const lines = readNpmrcLines(path);
+    const kept = lines.filter(line => { const key = npmrcKeyOf(line); const hit = key && key.startsWith(dart) && /:(?:_authToken|_auth|_password|username)$/.test(key); if (hit) removed++; return !hit; });
+    if (kept.length !== lines.length) writeNpmrcLines(path, kept);
+  }
+  if (!removed) throw new Error('Not logged in on ' + base + '.');
+  out('Logged out of ' + base + '.\n');
+  return 0;
+}
+async function npmWhoamiCommand() {
+  const base = registryConfig().default;
+  const response = await registryFetch(base + '-/whoami', { headers: { accept: 'application/json' } });
+  if (response.status === 401 || response.status === 403) throw Object.assign(new Error('Not logged in on ' + base + ' (HTTP ' + response.status + ').'), { code: 'ENEEDAUTH' });
+  if (!response.ok) throw registryHttpError(response.status, base + '-/whoami');
+  let body = {};
+  try { body = JSON.parse(td.decode(new Uint8Array(await response.arrayBuffer()))); } catch { /* fall through */ }
+  if (!body || !body.username) throw new Error(base + ' did not report a user name.');
+  out(String(body.username) + '\n');
+  return 0;
+}
+async function npmPingCommand() {
+  const base = registryConfig().default;
+  const started = Date.now();
+  const response = await registryFetch(base + '-/ping?write=false', { headers: { accept: 'application/json' } });
+  if (!response.ok) throw registryHttpError(response.status, base + '-/ping');
+  out('PONG ' + (Date.now() - started) + 'ms from ' + base + '\n');
+  return 0;
+}
 async function runNpm(args) {
   const separator = args.indexOf('--');
   const optionEnd = separator < 0 ? args.length : separator;
@@ -21995,8 +22445,10 @@ async function runNpm(args) {
   if (!sub || ['help', '--help', '-h'].includes(sub)) { out(npmHelpText()); return 0; }
   if (['-v', '--version'].includes(sub)) { out(npmVersionText()); return 0; }
   if (sub === '--webnoder') { out(npmIdentityText()); return 0; }
-  if (['install', 'i', 'add', 'update'].includes(sub)) { await npmInstall(args.slice(1)); return 0; }
-  if (sub === 'ci') { await npmCi(args.slice(1)); return 0; }
+  if (NPM_REGISTRY_COMMANDS.has(sub)) return runNpmWithRegistryFlag(args, optionEnd);
+  if (['config', 'c'].includes(sub)) return npmConfigCommand(args.slice(1));
+  if (['login', 'adduser', 'add-user'].includes(sub)) return npmLoginCommand(args.slice(1));
+  if (sub === 'logout') return npmLogoutCommand(args.slice(1));
   if (['ls', 'list'].includes(sub)) {
     const list = collectDependencyList();
     if (!FS['/project/node_modules']) {
@@ -22008,14 +22460,6 @@ async function runNpm(args) {
     return 0;
   }
   if (sub === 'init') { if (FS['/project/package.json']) throw new Error('package.json already exists.'); writeFileSync('/project/package.json', JSON.stringify({ name: 'webnoder-app', version: '1.0.0', scripts: { start: 'node index.js' }, dependencies: {} }, null, 2)); return 0; }
-  if (['view', 'info'].includes(sub)) {
-    if (!args[1]) throw new Error('Usage: npm ' + sub + ' <package>');
-    let meta;
-    try { meta = await fetchMeta(args[1]); }
-    catch (error) { if (/HTTP 4\d\d/.test(String(error && error.message || ''))) throw new Error('npm ' + sub + ' ' + args[1] + ': no such package on the registry (' + String(error.message).split('\n')[0] + ')'); throw error; }
-    out(fmt({ name: meta.name, latest: meta['dist-tags']?.latest, description: meta.description }) + '\n');
-    return 0;
-  }
   if (['uninstall', 'remove', 'rm'].includes(sub)) {
     await installTransaction(async()=>{
       const pkg=readProjectPackage();

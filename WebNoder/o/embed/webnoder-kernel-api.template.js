@@ -77,8 +77,74 @@
     };
   }
 
+  const REGISTRY_SCOPE_NAME = /^@[a-z0-9][a-z0-9._~-]*$/;
+  function registryBaseUrl(value, label, baseHref) {
+    let u;
+    try { u = new URL(String(value || '').trim(), baseHref || undefined); } catch { throw codedError('EINVAL', 'Invalid ' + label + ' URL: ' + String(value)); }
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+    if (u.username || u.password) throw codedError('EINVAL', 'The ' + label + ' URL must not embed credentials; supply them through registries.credentials.');
+    if (!(u.protocol === 'https:' || (u.protocol === 'http:' && loopback))) throw codedError('EINVAL', 'The ' + label + ' URL must use https:// (http:// is accepted only for localhost).');
+    u.search = ''; u.hash = '';
+    if (!u.pathname.endsWith('/')) u.pathname += '/';
+    return u.href;
+  }
+  /* Private registries. Splits the host option into what the runtime may see
+   * (URLs and routing) and what stays in this page (credentials). */
+  function normaliseRegistries(registries, baseHref) {
+    if (!registries || typeof registries !== 'object') return null;
+    const scopes = {};
+    for (const [rawScope, url] of Object.entries(registries.scopes || {})) {
+      const scope = String(rawScope).toLowerCase();
+      if (!REGISTRY_SCOPE_NAME.test(scope)) throw codedError('EINVAL', 'Invalid registry scope: ' + rawScope + ' (expected "@org").');
+      scopes[scope] = registryBaseUrl(url, scope + ' registry', baseHref);
+    }
+    const defaultRegistry = registries.default ? registryBaseUrl(registries.default, 'default registry', baseHref) : null;
+    const bases = [...new Set([defaultRegistry, ...Object.values(scopes)].filter(Boolean))];
+    const credentials = registries.credentials;
+    if (credentials !== undefined && credentials !== null && typeof credentials !== 'function' && typeof credentials !== 'object') throw codedError('EINVAL', 'registries.credentials must be a function or an object keyed by registry URL.');
+    const staticCredentials = {};
+    if (credentials && typeof credentials === 'object') {
+      for (const [url, value] of Object.entries(credentials)) staticCredentials[registryBaseUrl(url, 'credentials', baseHref)] = value;
+    }
+    const hostOrigin = (() => { try { return new URL(baseHref).origin; } catch { return null; } })();
+    /* Relay through this page: always when credentials are involved or the
+     * registry is this page's own origin (a server-side registry proxy with an
+     * SSO session cookie); `relay: false` opts out for public CORS mirrors. */
+    const relay = bases.filter(base => registries.relay === true
+      || (registries.relay !== false && (typeof credentials === 'function' || staticCredentials[base] || new URL(base).origin === hostOrigin)));
+    return {
+      runtime: { default: defaultRegistry, scopes, relay, lock: Boolean(registries.lock) },
+      bases,
+      credentials: typeof credentials === 'function' ? credentials : null,
+      staticCredentials,
+      hostOrigin,
+    };
+  }
+  function registryAuthorization(value) {
+    if (!value || typeof value !== 'object') return {};
+    const headers = {};
+    if (typeof value.token === 'string' && value.token) headers.authorization = 'Bearer ' + value.token;
+    else if (typeof value.basic === 'string' && value.basic) headers.authorization = 'Basic ' + value.basic;
+    else if (typeof value.username === 'string' && typeof value.password === 'string') headers.authorization = 'Basic ' + btoa(unescape(encodeURIComponent(value.username + ':' + value.password)));
+    if (value.headers && typeof value.headers === 'object') {
+      for (const [key, header] of Object.entries(value.headers)) {
+        const name = String(key).toLowerCase();
+        if (/^(?:authorization|x-[a-z0-9-]+|npm-[a-z0-9-]+)$/.test(name) && /^[\t\x20-\x7e]*$/.test(String(header))) headers[name] = String(header);
+      }
+    }
+    return headers;
+  }
+
   function buildSandboxPolicy(network) {
     const connect = ['https://registry.npmjs.org'];
+    /* Registries the kernel reaches directly (not relayed through this page). */
+    const reg = network && network.registries;
+    if (reg) {
+      for (const base of [reg.default, ...Object.values(reg.scopes || {})]) {
+        if (!base || (reg.relay || []).includes(base)) continue;
+        try { connect.push(new URL(base).origin); } catch { /* validated earlier */ }
+      }
+    }
     if (network && Array.isArray(network.allowedFetchDomains)) {
       for (const domain of network.allowedFetchDomains) {
         if (domain.startsWith('*.')) connect.push('https://' + domain);
@@ -316,7 +382,9 @@
       this._pendingHttp = new Map();
       this._hostRequests = new Map();
       this._cookieJar = new VirtualCookieJar();
-      this._network = normaliseNetworkConfig(options.network);
+      this._registryCredentialCache = new Map();
+      this._registries = normaliseRegistries(options.registries, typeof location === 'object' && location ? location.href : undefined);
+      this._network = this._composeNetwork(normaliseNetworkConfig(options.network));
       this._previewOrigin = typeof options.previewOrigin === 'string' && options.previewOrigin.trim() ? options.previewOrigin.trim() : null;
       this._previewSessionId = typeof options.previewSessionId === 'string' && options.previewSessionId.trim()
         ? options.previewSessionId.trim().toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 24) || 'session'
@@ -780,9 +848,92 @@
 
     /** Updates runtime network policy (`allowedFetchDomains`, `corsProxy`, `useHostProxy`). */
     setNetworkConfig(network) {
-      this._network = normaliseNetworkConfig(network);
+      this._network = this._composeNetwork(normaliseNetworkConfig(network));
       if (this._channel) this._channel.postMessage({ type: 'set-network', network: this._network });
       return this._network;
+    }
+
+    /**
+     * Replaces the private registry configuration (for example after an SSO
+     * sign-in or a tenant switch). Cached credentials are dropped. Passing
+     * `null` restores the public npm registry. The kernel CSP is fixed at
+     * boot, so a registry the kernel must reach directly (not relayed) has to
+     * be configured before `start()`.
+     */
+    setRegistries(registries) {
+      this._registries = normaliseRegistries(registries, typeof location === 'object' && location ? location.href : undefined);
+      this._registryCredentialCache.clear();
+      const base = this._network ? { allowedFetchDomains: this._network.allowedFetchDomains, corsProxy: this._network.corsProxy, useHostProxy: this._network.useHostProxy } : null;
+      this._network = this._composeNetwork(base);
+      /* An explicit null clears host registries in the kernel and every worker. */
+      if (this._channel) this._channel.postMessage({ type: 'set-network', network: { ...(this._network || {}), registries: this._registries ? this._registries.runtime : null } });
+      return this._registries ? { ...this._registries.runtime } : null;
+    }
+
+    /** Drops cached registry credentials so the next request asks `registries.credentials` again (call on sign-out). */
+    clearRegistryCredentials() { this._registryCredentialCache.clear(); }
+
+    _composeNetwork(network) {
+      if (!this._registries) return network;
+      return { ...(network || { allowedFetchDomains: [], corsProxy: null, useHostProxy: false }), registries: this._registries.runtime };
+    }
+
+    async _registryHeaders(base, url, refresh) {
+      const reg = this._registries;
+      if (!reg) return {};
+      if (reg.staticCredentials[base]) return registryAuthorization(reg.staticCredentials[base]);
+      if (!reg.credentials) return {};
+      const cached = this._registryCredentialCache.get(base);
+      if (!refresh && cached && cached.expires > Date.now()) return cached.headers;
+      if (!refresh && cached && cached.pending) return cached.pending;
+      const pending = Promise.resolve(reg.credentials({ registry: base, url, refresh: Boolean(refresh) })).then(value => {
+        const headers = registryAuthorization(value);
+        const expiresAt = value && Number(value.expiresAt);
+        /* Short default lifetime: the provider (an SSO/OIDC client) owns real
+         * token caching and refresh; this only collapses install bursts. */
+        const expires = Number.isFinite(expiresAt) && expiresAt > 0 ? Math.min(expiresAt - 30000, Date.now() + 3600000) : Date.now() + 60000;
+        this._registryCredentialCache.set(base, { headers, expires });
+        return headers;
+      }, failure => { this._registryCredentialCache.delete(base); throw failure; });
+      this._registryCredentialCache.set(base, { pending, expires: 0 });
+      return pending;
+    }
+
+    async _relayRegistryRequest(message) {
+      const reg = this._registries;
+      if (!reg) throw codedError('ENOTCAPABLE', 'No host-managed registries are configured.');
+      const target = new URL(String(message.url || ''));
+      if (target.username || target.password) throw codedError('ENOTCAPABLE', 'Blocked registry URL.');
+      const href = target.href;
+      let base = null;
+      for (const candidate of reg.runtime.relay) if (href.startsWith(candidate) && (!base || candidate.length > base.length)) base = candidate;
+      /* Tarballs may live elsewhere on the registry's origin (Artifactory,
+       * Nexus); they are fetched, but credentials only go under the base. */
+      const sameOriginBase = base || reg.runtime.relay.find(candidate => new URL(candidate).origin === target.origin) || null;
+      if (!sameOriginBase) throw codedError('ENOTCAPABLE', 'Registry request outside the configured registries: ' + target.origin);
+      const method = String(message.method || 'GET').toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD') throw codedError('EINVAL', 'Registry relay only reads packages.');
+      const sameOriginAsPage = reg.hostOrigin && target.origin === reg.hostOrigin;
+      const send = async refresh => {
+        const auth = base ? await this._registryHeaders(base, href, refresh) : {};
+        const headers = { ...(message.headers || {}), ...auth };
+        const init = { method, headers, credentials: sameOriginAsPage ? 'same-origin' : 'omit', redirect: 'follow', cache: 'no-store' };
+        /* Redirects: the Fetch standard (browsers and undici) removes the
+         * Authorization header when a redirect crosses origins, so a signed
+         * CDN tarball URL is fetched without the registry token. */
+        return typeof this._options.hostFetch === 'function' ? this._options.hostFetch(href, init) : global.fetch(href, init);
+      };
+      let response = await send(false);
+      if ((response.status === 401 || response.status === 403) && base && reg.credentials) {
+        try { await response.arrayBuffer(); } catch { /* drain */ }
+        response = await send(true);
+      }
+      const headers = {};
+      response.headers.forEach((value, key) => { if (!['set-cookie', 'set-cookie2', 'www-authenticate'].includes(key.toLowerCase())) headers[key] = value; });
+      const length = Number(response.headers.get('content-length')) || 0;
+      if (length > 512 * 1024 * 1024) throw codedError('EFBIG', 'Registry response exceeds 512 MiB.');
+      const bytes = method === 'HEAD' ? new Uint8Array(0) : new Uint8Array(await response.arrayBuffer());
+      return { status: response.status, statusText: response.statusText, headers, body: bytes };
     }
 
     /** Convenience: parsed JSON from the virtual server. */
@@ -1232,6 +1383,18 @@
           handleHostFetch().catch(error => {
             if (this._channel !== requestChannel) return;
             requestChannel?.postMessage({ type: 'host-fetch-reply', id: message.id, error: toErrorMessage(error), code: error.code || 'ENETUNREACH' });
+          });
+          break;
+        }
+        case 'registry-fetch': {
+          const requestChannel = this._channel;
+          this._relayRegistryRequest(message).then(result => {
+            if (this._channel !== requestChannel) return;
+            requestChannel?.postMessage({ type: 'registry-fetch-reply', id: message.id, ...result }, [result.body.buffer]);
+          }, failure => {
+            if (this._channel !== requestChannel) return;
+            /* Provider failures can carry IdP detail; keep the message short and never echo headers. */
+            requestChannel?.postMessage({ type: 'registry-fetch-reply', id: message.id, error: toErrorMessage(failure).slice(0, 500), code: failure && failure.code || 'ENETUNREACH' });
           });
           break;
         }

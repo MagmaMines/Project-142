@@ -4,11 +4,58 @@ export interface WebNoderNetworkConfig {
   useHostProxy?: boolean;
 }
 
+/** Credentials for a private registry. Prefer a server-side registry proxy (`webnoder/registry-proxy`) so tokens never reach the browser. */
+export interface WebNoderRegistryCredentials {
+  /** Sent as `Authorization: Bearer <token>`. */
+  token?: string;
+  /** Pre-encoded base64 `user:password`, sent as `Authorization: Basic <basic>`. */
+  basic?: string;
+  username?: string;
+  password?: string;
+  /** Extra `authorization`, `x-*` or `npm-*` headers. */
+  headers?: Record<string, string>;
+  /** Epoch milliseconds; the SDK reuses these credentials until shortly before. */
+  expiresAt?: number;
+}
+
+export interface WebNoderRegistryCredentialRequest {
+  /** Registry base URL the request belongs to (always ends in "/"). */
+  registry: string;
+  url: string;
+  /** True after the registry answered 401/403: return fresh credentials (e.g. refresh an SSO token). */
+  refresh: boolean;
+}
+
+/**
+ * Private npm registries. URLs may be relative to this page
+ * (`/__webnoder__/registry/`) to use the server registry proxy with the
+ * signed-in SSO session.
+ */
+export interface WebNoderRegistriesConfig {
+  /** Replaces https://registry.npmjs.org for unscoped packages. */
+  default?: string;
+  /** Per-scope registries, e.g. `{ '@acme': 'https://npm.acme.dev/' }`. */
+  scopes?: Record<string, string>;
+  /** Called by this page (never the workspace) for each relayed registry request. Or a static map keyed by registry URL. */
+  credentials?: ((request: WebNoderRegistryCredentialRequest) => WebNoderRegistryCredentials | null | Promise<WebNoderRegistryCredentials | null>)
+    | Record<string, WebNoderRegistryCredentials>;
+  /**
+   * Fetch through this page instead of from the kernel. Default: registries
+   * with credentials or on this page's origin are relayed; `false` makes the
+   * kernel fetch public CORS mirrors directly; `true` relays all.
+   */
+  relay?: boolean;
+  /** Ignore .npmrc, npm_config_* and --registry inside the workspace (no redirecting installs, no dependency confusion). */
+  lock?: boolean;
+}
+
 export interface WebNoderKernelOptions {
   files?: Record<string, string | { content?: string; c?: string; directory?: boolean; d?: boolean } | null>;
   container?: HTMLElement | string;
   limits?: { bytes?: number; perFile?: number; entries?: number };
   network?: WebNoderNetworkConfig;
+  /** Private npm registries and their credentials (see WebNoderRegistriesConfig). */
+  registries?: WebNoderRegistriesConfig;
   previewOrigin?: string;
   previewSessionId?: string;
   /** Stable, project-specific namespace for preview localStorage persistence. */
@@ -228,6 +275,10 @@ export class WebNoderKernel {
   clearPreviewCookies(port?: number): void;
   resolvePreviewUrl(port: number, path?: string): string;
   setNetworkConfig(network: WebNoderNetworkConfig): WebNoderNetworkConfig | null;
+  /** Replaces the registry configuration (e.g. after SSO sign-in); `null` restores the public registry. Returns the routing the kernel sees (no credentials). */
+  setRegistries(registries: WebNoderRegistriesConfig | null): { default: string | null; scopes: Record<string, string>; relay: string[]; lock: boolean } | null;
+  /** Forgets cached registry credentials (call on sign-out). */
+  clearRegistryCredentials(): void;
   createInspector(): PreviewInspector;
   mountPreview(iframe: HTMLIFrameElement, options?: { port?: number; path?: string; inspector?: PreviewInspector | false }): Promise<MountedPreviewHandle>;
   startProfile(options?: { maxSpans?: number }): Promise<{ enabled: boolean; startedAt: number }>;

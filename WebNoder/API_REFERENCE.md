@@ -174,6 +174,8 @@ mounted.destroy();
 | `MountedPreviewHandle.destroy()` | Dispose preview listeners/sockets/inspector attachment; does not kill the server or erase files |
 | `resolvePreviewUrl(port, path?)` | Generate a URL for an existing configured routing setup; by itself not a substitute for mountPreview |
 | `setNetworkConfig(network)` | Updates runtime external-network policy; does not make virtual ports real host ports |
+| `setRegistries(registries)` | Replaces the private npm registry configuration (for example after SSO sign-in or a tenant switch); `null` restores the public registry. Returns the routing the kernel sees: `{ default, scopes, relay, lock }`, never credentials |
+| `clearRegistryCredentials()` | Forgets cached registry credentials so the next request asks `registries.credentials` again (call on sign-out) |
 
 `WebNoderHttpOptions` extends RequestInit with `timeoutMs`; default host deadline
 is 30 seconds, including boot and bounded body preparation. Zero disables the
@@ -293,6 +295,67 @@ Cross-origin isolation applies to the **whole page**: with `require-corp`,
 every cross-origin image, script or iframe on an isolated page must send CORP
 or CORS headers, or the browser blocks it. Use `exclude` for routes that do not
 host the IDE. Use `coep: 'credentialless'` only where the browser supports it.
+
+## Private npm registries and SSO
+
+Full guide: [Private registries and SSO](PRIVATE_REGISTRIES_AND_SSO.md).
+
+**`registries` option** (constructor or `setRegistries()`): `default` replaces
+registry.npmjs.org for unscoped packages, `scopes` maps `@org` to a registry,
+`credentials` is a function `({ registry, url, refresh }) => { token | basic |
+username+password | headers, expiresAt }` or a map keyed by registry URL,
+`relay` chooses whether this page or the kernel performs the request, and
+`lock` makes the workspace's `.npmrc`, `npm_config_*` and `--registry` ignored.
+Credentials stay in the host page: the kernel only receives URLs and routing.
+Registries with credentials or on the page's own origin are relayed through
+the page by default. A relayed request is a GET or HEAD under a configured
+registry; on 401/403 the provider is asked once more with `refresh: true`.
+
+```js
+// Recommended: the server registry proxy plus the SSO session cookie.
+const kernel = WebNoderKernel.create({ registries: { default: '/__webnoder__/registry/', lock: true } });
+
+// Or a token from a browser SSO client (MSAL, Auth0 SPA, Okta Auth JS).
+const kernel2 = WebNoderKernel.create({
+  registries: {
+    scopes: { '@acme': 'https://npm.pkg.example.com/' },
+    credentials: async ({ refresh }) => ({ token: await sso.getAccessToken({ forceRefresh: refresh }) }),
+  },
+});
+```
+
+Inside the workspace, npm reads `~/.npmrc`, `/project/.npmrc` and
+`npm_config_*` (registry, `@scope:registry`, `//host/path/:_authToken`,
+`:_auth`, `:username` + `:_password`, `${ENV}` expansion), and supports
+`npm config get|set|delete|list`, `npm login --auth-token`, `npm logout`,
+`npm whoami`, `npm ping` and `--registry`. A registry chosen by workspace files
+must be in the host's `allowedFetchDomains`.
+
+| Entry point | Export | Returns / behavior |
+| --- | --- | --- |
+| `webnoder/registry-proxy` (also `webnoder/server`) | `createRegistryProxy(options)` | `{ handle(request), middleware, basePath }`. Read-only npm registry proxy at `/__webnoder__/registry`: `upstream`, `scopes`, server-side `credentials`, `authenticate` (required unless `allowAnonymous`), per-package `authorize`. Rewrites tarball URLs, streams tarballs and byte ranges, never forwards browser cookies, never replays tokens across origins, refuses writes (405) and forged tarball targets (404) |
+| `webnoder/sso` (also `webnoder/server`) | `createOidcAuth(options)` | `{ handle, middleware, authenticate, getAccessToken, loginPath, discover }`. OpenID Connect Authorization Code + PKCE at `/__webnoder__/auth/login`, `/callback`, `/session`, `/logout`; server-side sessions (`store`), `allowedEmailDomains`, `allowedGroups`, `authorize`, `protect`, `keepTokens` with refresh |
+| `webnoder/sso` (also `webnoder/server`) | `createJwtHeaderAuth(options)` | Verifies the signed assertion an SSO edge proxy forwards (`header`/`cookie`, `issuer`, `audience`, `jwksUri`). This is the SAML integration path |
+| `webnoder/sso` (also `webnoder/server`) | `cloudflareAccess({ teamDomain, audience })`, `googleIap({ audience })` | Presets of `createJwtHeaderAuth` for Cloudflare Access and Google IAP |
+| `webnoder/sso` (also `webnoder/server`) | `createJwtVerifier(options)` | JWS verification against a JWKS (RS/PS/ES 256-512, EdDSA; never `none` or HMAC) with issuer, audience, expiry, not-before and nonce checks |
+| `webnoder/sso` (also `webnoder/server`) | `createMemorySessionStore()` | The default single-instance session store; pass a shared `{ get, set, delete }` store when running several instances |
+| `webnoder/sso` | `decodeJwt`, `base64UrlEncode`, `base64UrlDecode`, `randomToken` | Low-level helpers |
+
+```js
+import express from 'express';
+import { createWebNoderMiddleware, createOidcAuth, createRegistryProxy } from 'webnoder/server';
+
+const oidc = createOidcAuth({ issuer: 'https://acme.okta.com', clientId: process.env.OIDC_CLIENT_ID, clientSecret: process.env.OIDC_CLIENT_SECRET, protect: true, allowedGroups: ['engineering'] });
+const registry = createRegistryProxy({
+  upstream: { url: 'https://acme.jfrog.io/artifactory/api/npm/npm/', token: process.env.ARTIFACTORY_TOKEN },
+  scopes: { '@acme': { url: 'https://npm.pkg.github.com/', token: process.env.GITHUB_PACKAGES_TOKEN } },
+  authenticate: oidc.authenticate,
+});
+const app = express();
+app.use(oidc.middleware);        // sign-in routes, then a session gate for everything below
+app.use(registry.middleware);    // /__webnoder__/registry/*
+app.use(createWebNoderMiddleware());
+```
 
 ## Error handling checklist
 

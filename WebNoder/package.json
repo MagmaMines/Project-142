@@ -10,7 +10,7 @@
   },
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
-    "typecheck": "tsc --noEmit --strict --target ES2020 --module NodeNext --moduleResolution NodeNext --lib ES2020,DOM test/types/sdk-usage.ts",
+    "typecheck": "tsc --noEmit --strict --target ES2020 --module NodeNext --moduleResolution NodeNext --lib ES2020,DOM test/types/sdk-usage.ts test/types/enterprise-usage.ts",
     "doctor": "node tools/doctor.mjs",
     "build:runtime": "node tools/build-runtime.mjs",
     "browsers:readme": "node tools/browser-support.mjs",
@@ -79,6 +79,14 @@
     "./server": {
       "types": "./o/embed/server.d.ts",
       "default": "./o/embed/server.mjs"
+    },
+    "./sso": {
+      "types": "./o/embed/sso.d.ts",
+      "default": "./o/embed/sso.mjs"
+    },
+    "./registry-proxy": {
+      "types": "./o/embed/registry-proxy.d.ts",
+      "default": "./o/embed/registry-proxy.mjs"
     },
     "./package.json": "./package.json"
   },

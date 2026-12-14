@@ -482,7 +482,7 @@
 
   function registryTarget(url, origin) {
     const target = new URL(url);
-    if (target.origin !== origin || target.username || target.password) throw new Error('Only HTTPS registry.npmjs.org downloads are permitted');
+    if (target.origin !== origin || target.username || target.password) throw new Error('Only HTTPS downloads from the configured registry (' + origin + ') are permitted');
     return target;
   }
 

@@ -209,7 +209,8 @@ UI can catch and explain it:
 - **No raw TCP/UDP.** `net.Socket`, `dgram`, `tls` are not implemented as real
   sockets; they throw `ERR_VIRTUAL_OS`-family errors. Inside programs, network
   access is limited by the kernel's own policy to `https://registry.npmjs.org`
-  (npm installs); other hosts are blocked by that CSP, not by reachability.
+  (npm installs) plus any private registries you configure; other hosts are
+  blocked by that CSP, not by reachability.
 - **No native addons.** `require('*.node')` and `process.dlopen` throw
   `ENOSYS`. There is no native Node.js inside the page.
 - **No real ports.** Nothing outside the page can connect to your "server",
@@ -269,7 +270,29 @@ default, override with the `limits` option). Exceeding them fails with `ENOSPC`
   the IDE's WASIX profile; the embed boots and runs without them (that is how
   the E2E below is tested).
 - `file://` works for the kernel itself, but npm installs need
-  `https://registry.npmjs.org` reachable from the visitor's browser.
+  `https://registry.npmjs.org` reachable from the visitor's browser, or a
+  private registry configured with the `registries` option.
+
+## Private registries and SSO
+
+```js
+const kernel = WebNoderKernel.create({
+  registries: {
+    default: '/__webnoder__/registry/',            // your server's createRegistryProxy (recommended)
+    scopes: { '@acme': 'https://npm.acme.dev/' },
+    credentials: async ({ registry, refresh }) => ({ token: await getRegistryToken(registry, { refresh }) }),
+    lock: true,                                     // workspace .npmrc / --registry cannot redirect installs
+  },
+});
+```
+
+Registry requests that need credentials, or that target your own origin,
+are relayed through your page. The kernel never sees the token, and the
+token never lands in the workspace or lockfile. On the server,
+`createRegistryProxy` and `createOidcAuth` from `webnoder/server` keep registry
+tokens server-side behind an SSO session. SAML is supported through Cloudflare
+Access or Google IAP. The full guide, with IdP and registry recipes, is in
+[PRIVATE_REGISTRIES_AND_SSO.md](PRIVATE_REGISTRIES_AND_SSO.md).
 
 ## Browser support
 
@@ -278,7 +301,8 @@ scan (`npm run check` fails on any language feature newer than the floor, the
 embed client included). What is **executed** on every change is headless
 Chromium: `npm run embed:e2e` (19 checks) plus the full real-browser
 acceptance matrix recorded in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md), and
-the runtime's own differential suite against real Node.
+the runtime's own differential suite against real Node. Firefox and Safari
+(WebKit) do not pass the matrix yet (4/10 and 5/10 in the first CI run).
 
 ## What is actually tested
 

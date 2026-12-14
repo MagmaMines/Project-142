@@ -30,7 +30,7 @@ test('new integration docs link to real repository documentation', () => {
 });
 
 test('every host adapter export and integration option is documented', async () => {
-  for (const entry of ['vite', 'next', 'server']) {
+  for (const entry of ['vite', 'next', 'server', 'sso', 'registry-proxy']) {
     const mod = await import(path.join(root, 'o/embed', entry + '.mjs'));
     const declared = fs.readFileSync(path.join(root, 'o/embed', entry + '.d.ts'), 'utf8');
     for (const name of Object.keys(mod)) {

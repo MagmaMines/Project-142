@@ -15,6 +15,32 @@ the README drifts from a recorded run.
 - **Chromium** (recorded headless Linux run): the full acceptance matrix passes
   — every suite in every group. Consult the JSON for the exact version and
   timings of the latest run.
+- **Firefox and WebKit (Safari's engine): not supported yet.** The first real
+  runs came from GitHub Actions (`Runtime acceptance` matrix, run 49203175129,
+  commit `1736482`, headless Linux, Playwright engines):
+
+  | Suite | Firefox 159.0 | WebKit 27.2 |
+  | --- | --- | --- |
+  | host-portability | pass | pass |
+  | http-socket | pass | pass |
+  | starter | pass | fail (preview heading never appeared) |
+  | recovery | pass | fail (kernel frame did not boot in 600 s) |
+  | nuxt | fail (install: `caches` access threw) | pass |
+  | react-api | fail (install: `caches` access threw) | pass |
+  | ide-input | fail (timeout) | pass |
+  | react-api-ide | fail (timeout) | fail ("Runtime restarted") |
+  | sql-example | fail (timeout) | fail (timeout) |
+  | loading | fail (boot footer reported hidden) | fail (kernel frame did not boot in 600 s) |
+  | **Total** | **4/10** | **5/10** |
+
+  Diagnosed and fixed since that run: Firefox throws `NS_ERROR_FAILURE` when
+  an opaque-origin worker merely reads `self.caches`, so every `npm install`
+  failed before it reached the registry. The packument cache probe now treats
+  any failure as "no cache". Still open: WebKit's kernel frame does not boot on
+  the cross-origin-isolated example pages (the leading hypothesis, not yet
+  proven), Firefox's loading screen layout, and the timeouts, which may share
+  the install cause. Neither browser is claimed until a rerun passes all ten
+  suites.
 
 ## What the stars mean
 

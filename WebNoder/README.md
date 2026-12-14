@@ -120,8 +120,10 @@ rather than crashing: service worker, SharedArrayBuffer, OPFS,
 CompressionStream, IndexedDB/localStorage, WebCrypto.
 
 Release verification executes in **real headless Chromium** on every change:
-the full acceptance matrix plus the embed suite. Recorded evidence and
-reproduction steps: [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md).
+the full acceptance matrix plus the embed suite. Firefox and Safari (WebKit)
+are **not supported yet**: the first CI runs passed 4/10 and 5/10 suites; the
+results and the fixes in progress are in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md),
+along with the recorded evidence and reproduction steps.
 
 ## Embedding the runtime in your own web IDE
 
@@ -186,6 +188,26 @@ Verified end-to-end against the live registry: `next@16.4.3` installs 10,152
 files / 186 MiB in about 28 s inside the worker. `node_modules` never enters the
 editor's source workspace; it is compressed into a dependency checkpoint and
 restored after a reload.
+
+## Private npm registries and single sign-on
+
+Installs can come from private registries (Artifactory, Nexus, GitHub
+Packages, GitLab, Azure Artifacts, CodeArtifact, Verdaccio), and users can sign
+in through your identity provider:
+
+- **Workspace `.npmrc`**: `@scope:registry`, `//host/:_authToken`, `${NPM_TOKEN}`,
+  plus `npm config`, `npm login --auth-token`, `npm logout`, `npm whoami` and
+  `npm ping`. Tokens are shown as `(protected)`.
+- **Host-managed registries**: `create({ registries: { default, scopes,
+  credentials, lock } })`. Credentials stay in your page; the workspace gets
+  only URLs, and `lock` stops workspace files from redirecting installs.
+- **Server registry proxy + SSO** (`webnoder/server`): `createRegistryProxy` adds
+  the registry token on your server, so it never reaches the browser.
+  `createOidcAuth` signs users in with Entra ID, Okta, Google, Auth0 or
+  Keycloak (PKCE, group rules). SAML works through Cloudflare Access or Google
+  IAP via `cloudflareAccess()` / `googleIap()`.
+
+Guide: [PRIVATE_REGISTRIES_AND_SSO.md](PRIVATE_REGISTRIES_AND_SSO.md).
 
 ## Preview: native modules where it is safe, a rewriting loader everywhere else
 

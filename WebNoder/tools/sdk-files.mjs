@@ -4,11 +4,13 @@ export const sdkFiles = [
   'o/embed/webnoder-kernel.js', 'o/embed/kernel.mjs', 'o/embed/webnoder-kernel.d.ts',
   'o/embed/shared.mjs', 'o/embed/vite.mjs', 'o/embed/vite.d.ts',
   'o/embed/next.mjs', 'o/embed/next.d.ts', 'o/embed/server.mjs', 'o/embed/server.d.ts',
+  'o/embed/http-adapter.mjs', 'o/embed/http-adapter.d.ts', 'o/embed/sso.mjs', 'o/embed/sso.d.ts',
+  'o/embed/registry-proxy.mjs', 'o/embed/registry-proxy.d.ts',
   'o/site/coi-sw.js',
 ];
 export const integrationDocs = [
   'LICENSE', 'TERMS_OF_SERVICE.md',
   'BROWSER_SUPPORT.md', 'API_REFERENCE.md', 'WEB_IDE_INTEGRATION.md', 'EMBEDDING.md',
-  'WORKSPACE_RECOVERY.md', 'DEPLOYMENT.md', 'ENTERPRISE_READINESS.md',
+  'WORKSPACE_RECOVERY.md', 'DEPLOYMENT.md', 'ENTERPRISE_READINESS.md', 'PRIVATE_REGISTRIES_AND_SSO.md',
 ];
 export const browserEvidenceFiles = ['BROWSER_TEST_RESULTS.json'];
