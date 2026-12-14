@@ -150,8 +150,18 @@ const VISIBILITY_REPORT = el => {
 async function visibilityReport(locator, frameSelector, page) {
   const out = [];
   try { out.push('element:\n  ' + await locator.first().evaluate(VISIBILITY_REPORT, null, { timeout: 2000 })); } catch (error) { out.push('element: ' + String(error.message).split('\n')[0]); }
+  try {
+    out.push('document: ' + await locator.first().evaluate(async () => {
+      const raf = await Promise.race([new Promise(resolve => requestAnimationFrame(() => resolve('raf fired'))), new Promise(resolve => setTimeout(() => resolve('RAF DID NOT FIRE IN 1s'), 1000))]);
+      const root = document.documentElement, style = getComputedStyle(root);
+      return [raf, 'url=' + String(document.URL).slice(0, 80), 'zoom=' + style.zoom, 'transform=' + style.transform, 'writingMode=' + style.writingMode,
+        'sheets=' + document.styleSheets.length, 'htmlStyle=' + JSON.stringify(root.getAttribute('style') || ''), 'bodyStyle=' + JSON.stringify(document.body ? document.body.getAttribute('style') || '' : null),
+        'scroll=' + scrollX + ',' + scrollY, 'dpr=' + devicePixelRatio].join(' ');
+    }, null, { timeout: 4000 }));
+  } catch (error) { out.push('document: ' + String(error.message).split('\n')[0]); }
   if (page && frameSelector) {
     try { out.push('frame ' + frameSelector + ':\n  ' + await page.locator(frameSelector).first().evaluate(VISIBILITY_REPORT, null, { timeout: 2000 })); } catch (error) { out.push('frame: ' + String(error.message).split('\n')[0]); }
+    try { out.push('frames: ' + page.frames().map(f => (f.isDetached() ? 'DETACHED ' : '') + (f.name() || '-') + ' ' + String(f.url()).slice(0, 50)).join(' | ')); } catch {}
   }
   return out.join('\n');
 }
@@ -169,4 +179,28 @@ async function visible(locator, { timeout, frame, page } = {}) {
   return locator;
 }
 
-module.exports = { browserName, launchBrowser, waitForIdeReady, visible, visibilityReport };
+/* Attached, laid out (non-empty box) and not hidden by CSS (checkVisibility).
+ * Used where Playwright's Firefox visibility check disagrees with the page:
+ * elements of a document that is still parsing (readyState "loading", no
+ * <body> yet) are reported hidden although they have a box and
+ * checkVisibility() is true (CI evidence, Firefox 159). */
+async function laidOut(locator, { timeout = 30000, frame, page } = {}) {
+  const deadline = Date.now() + timeout;
+  let last = 'not attached';
+  while (Date.now() < deadline) {
+    try {
+      const state = await locator.first().evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && (typeof el.checkVisibility !== 'function' || el.checkVisibility({ checkVisibilityCSS: true })) ? 'ok' : 'box ' + r.width + 'x' + r.height;
+      }, null, { timeout: 1000 });
+      if (state === 'ok') return locator;
+      last = state;
+    } catch (error) { last = String(error.message).split('\n')[0]; }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  const error = new Error('Element was not laid out within ' + timeout + ' ms (' + last + ')\n[visibility] ' + await visibilityReport(locator, frame, page));
+  error.name = 'TimeoutError';
+  throw error;
+}
+
+module.exports = { browserName, launchBrowser, waitForIdeReady, visible, visibilityReport, laidOut };

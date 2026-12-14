@@ -1,6 +1,6 @@
 /* The loading screen belongs to the port iframe, never the IDE/SDK host. */
 const assert = require('node:assert/strict');
-const { launchBrowser, visible } = require('./helpers/launch.cjs');
+const { launchBrowser, browserName, visible, laidOut } = require('./helpers/launch.cjs');
 (async () => {
   const { createExampleServer } = await import('../../tools/serve-examples.mjs');
   const { createServer } = await import('../../tools/serve-static.mjs');
@@ -54,7 +54,11 @@ const { launchBrowser, visible } = require('./helpers/launch.cjs');
     assert.equal(await page.evaluate(() => mountDone), false);
     await page.evaluate(() => releaseBuild());
     await assert.doesNotReject(async () => { for (let i = 0; i < 100 && !scriptRequested; i++) await page.waitForTimeout(30); assert.equal(scriptRequested, true); });
-    await visible(boot.getByText('Powered by Beyoneer.xyz'), { frame: '#preview', page });
+    // The app document is still parsing here (a head script blocks it). Firefox's
+    // Playwright visibility check calls such elements hidden although they are
+    // laid out, so Firefox asserts box + checkVisibility() directly.
+    if (browserName() === 'firefox') await laidOut(boot.getByText('Powered by Beyoneer.xyz'), { frame: '#preview', page });
+    else await visible(boot.getByText('Powered by Beyoneer.xyz'), { frame: '#preview', page });
     assert.equal(await page.evaluate(() => mountDone), false, 'actual app resources are still loading');
     await page.locator('#host-action').click();
     releaseScript();

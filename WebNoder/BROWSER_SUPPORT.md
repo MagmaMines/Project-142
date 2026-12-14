@@ -19,18 +19,18 @@ the README drifts from a recorded run.
   from GitHub Actions (`Runtime acceptance` matrix, headless Linux, Playwright
   engines). Latest runs, oldest first:
 
-  | Suite | Firefox 159.0 (`1736482` → `151e221` → `ff720ed` → `9742c31`) | WebKit 27.2 (`1736482` → `151e221` → `ff720ed`) |
+  | Suite | Firefox 159.0 (`1736482` → `151e221` → `ff720ed` → `9742c31` → `e42a137`) | WebKit 27.2 (`1736482` → `151e221` → `ff720ed`) |
   | --- | --- | --- |
-  | host-portability | pass · pass · pass · pass | pass · pass · pass |
-  | http-socket | pass · pass · pass · pass | pass · pass · pass |
-  | starter | pass · pass · pass · pass | fail · fail · fail (preview heading never appeared) |
-  | recovery | pass · pass · pass · pass | fail · pass · fail (kernel frame silent for 600 s) |
-  | react-api | fail · pass · pass · pass | pass · pass · pass |
-  | nuxt | fail · fail · fail · **pass** | pass · pass · pass |
-  | sql-example | fail · fail · fail · **pass** | fail · pass · fail (timeout) |
-  | ide-input | fail · fail · fail · fail (boot waited on `persist()`, fixed after) | pass · pass · pass |
-  | react-api-ide | fail · fail · fail · fail (same) | fail · pass · fail ("Runtime restarted") |
-  | loading | fail · fail · fail · fail (boot footer reported hidden) | fail · fail · fail (kernel frame silent for 600 s) |
+  | host-portability | pass · pass · pass · pass · pass | pass · pass · pass |
+  | http-socket | pass · pass · pass · pass · pass | pass · pass · pass |
+  | starter | pass · pass · pass · pass · pass | fail · fail · fail (preview heading never appeared) |
+  | recovery | pass · pass · pass · pass · pass | fail · pass · fail (kernel frame silent for 600 s) |
+  | react-api | fail · pass · pass · pass · pass | pass · pass · pass |
+  | nuxt | fail · fail · fail · **pass** · **pass** | pass · pass · pass |
+  | sql-example | fail · fail · fail · **pass** · **pass** | fail · pass · fail (timeout) |
+  | ide-input | fail · fail · fail · fail · **pass** | pass · pass · pass |
+  | react-api-ide | fail · fail · fail · fail · fail ("Runtime restarted", fixed after) | fail · pass · fail ("Runtime restarted") |
+  | loading | fail · fail · fail · fail · fail (footer reported hidden, see below) | fail · fail · fail (kernel frame silent for 600 s) |
 
   Diagnosed and fixed since those runs:
 
@@ -56,7 +56,18 @@ the README drifts from a recorded run.
     so the IDE never left "Opening your workspace…". Boot now requests
     persistence without waiting for the answer; the storage panel's explicit
     request still waits. Reproduced and verified in Chromium with
-    `WEBNODER_EMULATE_PERSIST_PROMPT=1`, which CI now also gates.
+    `WEBNODER_EMULATE_PERSIST_PROMPT=1`, which CI now also gates. Confirmed
+    in real Firefox: ide-input passes from `e42a137` on (8/10).
+  - **Superseded boots:** a command waiting for the runtime failed with
+    "Runtime restarted." when a project import restarted the runtime mid-boot.
+    Slower engines boot long enough for this to happen (react-api-ide on
+    Firefox and WebKit). The command now waits for the newer boot
+    (`ensureRuntimeReady`, unit-tested for both orderings).
+  - **Firefox loading check:** while a head script blocks parsing, the
+    loader in the app document is laid out (150×18 box,
+    `checkVisibility()` true; CI report), but Playwright's Firefox visibility
+    check calls it hidden. On Firefox the test now asserts the box and
+    `checkVisibility()` directly; other engines keep the strict check.
 
   Known gap on single-map engines: a **circular import among modules first
   loaded after page start** (not reachable from the entry or a literal
