@@ -90,6 +90,35 @@ async function pageProbes() {
   }));
   out.sandboxedFrame = await frameRun('sandboxed', 'allow-scripts', 'cross-origin-isolated');
   out.sandboxedFrameNoAllow = await frameRun('sandboxed-no-allow', 'allow-scripts', null);
+  /* Frames shaped like the SDK kernel frame, one difference at a time, to find
+   * what stops it on cross-origin-isolated pages in some engines (WebKit: the
+   * kernel script never runs there, while a minimal sandboxed frame works). */
+  const KERNEL_CSP = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src https://registry.npmjs.org; img-src data: blob:; style-src 'unsafe-inline'; base-uri 'none'; object-src 'none'; form-action 'none'";
+  const kernelFrameRun = (kind, { csp = false, bigBytes = 0, hidden = false } = {}) => new Promise(resolve => {
+    const frame = document.createElement('iframe');
+    const started = performance.now();
+    const result = { loadEvent: false };
+    const finish = value => { clearTimeout(timer); removeEventListener('message', onMessage); frame.remove(); resolve(Object.assign(result, { script: value, ms: Math.round(performance.now() - started) })); };
+    const onMessage = event => { if (event.source === frame.contentWindow && event.data && event.data.probe === kind) finish(event.data.value); };
+    addEventListener('message', onMessage);
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.setAttribute('allow', 'cross-origin-isolated');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    if (hidden) frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden';
+    const body = "parent.postMessage({probe:" + JSON.stringify(kind) + ",value:{ran:true,coi:self.crossOriginIsolated===true}},'*');";
+    const padding = bigBytes ? '/*' + 'x'.repeat(bigBytes) + '*/' : '';
+    frame.srcdoc = '<!doctype html><meta charset="utf-8">' + (csp ? '<meta http-equiv="Content-Security-Policy" content="' + KERNEL_CSP + '">' : '') + '<script>' + body + padding + '<\/script>';
+    frame.addEventListener('load', () => { result.loadEvent = true; }, { once: true });
+    const timer = setTimeout(() => finish('timeout (script did not run)'), WAIT + 4000);
+    document.body.appendChild(frame);
+  });
+  out.kernelFrame = {
+    csp: await kernelFrameRun('k-csp', { csp: true }),
+    big: await kernelFrameRun('k-big', { bigBytes: 7 * 1024 * 1024 }),
+    hidden: await kernelFrameRun('k-hidden', { hidden: true }),
+    cspBig: await kernelFrameRun('k-csp-big', { csp: true, bigBytes: 7 * 1024 * 1024 }),
+    all: await kernelFrameRun('k-all', { csp: true, bigBytes: 7 * 1024 * 1024, hidden: true }),
+  };
   out.plainFrame = await frameRun('plain', null, null);
   /* Does an element mounted from a <head> script get a layout box while the
    * parser is blocked on a later head script? (The preview loader does this.) */
