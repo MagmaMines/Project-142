@@ -38,6 +38,8 @@ groups, not a subjective quality rating.
 | Engine | Tested version | Verified groups | Result |
 | --- | --- | --- | --- |
 | <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★ | 10/10 acceptance suites passed |
+| <img src="docs/browser-logos/firefox.png" width="40" height="40" alt="Firefox logo"> | **Firefox** 159.0 | ★★★★★★ | 10/10 acceptance suites passed |
+| <img src="docs/browser-logos/webkit.png" width="40" height="40" alt="WebKit logo"> | **WebKit** 27.2 | ★★★★★★ | 10/10 acceptance suites passed |
 
 The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL
 persistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;
@@ -122,12 +124,13 @@ CompressionStream, IndexedDB/localStorage, WebCrypto.
 Release verification executes in **real headless Chromium** on every change:
 the full acceptance matrix plus the embed suite, and CI additionally gates
 Chromium with sandboxed iframes forced into their own process (the Chromium
-159 default). **Firefox 159** passes all ten acceptance suites in CI (four
-consecutive runs); it joins the table above once a run for the current SDK
-bundle is recorded. **Safari (WebKit) is not supported yet**: 9/10 suites
-pass in CI, and the fix for the last one (a COEP mode WebKit does not
-implement) is pending CI confirmation. Even then, Safari runs the kernel without shared memory, so
-synchronous child processes (`execSync`/`spawnSync`) are unavailable there.
+159 default). **Firefox 159** and **WebKit 27.2** (Safari's engine) pass all
+ten acceptance suites in CI for the current bundle; their results in the table
+above are the CI reports, merged only because they match this exact SDK
+bundle and suite list. Firefox has passed five consecutive CI runs; WebKit
+has one full pass so far, so treat Safari as newly supported. Safari runs the
+kernel without shared memory, so synchronous child processes
+(`execSync`/`spawnSync`) are unavailable there.
 Results, causes and reproduction steps are in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md).
 
 ## Embedding the runtime in your own web IDE
