@@ -119,6 +119,70 @@ async function pageProbes() {
     cspBig: await kernelFrameRun('k-csp-big', { csp: true, bigBytes: 7 * 1024 * 1024 }),
     all: await kernelFrameRun('k-all', { csp: true, bigBytes: 7 * 1024 * 1024, hidden: true }),
   };
+  /* Can workers share memory WITHOUT the frame carrying it? WebKit's kernel
+   * frame on a COOP+COEP page is not isolated and drops SAB messages, but its
+   * blob workers are isolated. Variants, all inside a kernel-shaped frame:
+   *  direct: worker A sends a SAB to worker B over a MessageChannel the frame
+   *          created and transferred; B writes + notifies; A blocks in
+   *          Atomics.wait.
+   *  nested: worker A creates its own sub-worker and shares a SAB with it.
+   *  toFrame: a worker posts a SAB to the frame (expected: dropped). */
+  out.workerShare = await new Promise(resolve => {
+    const frame = document.createElement('iframe');
+    const results = {}; const keys = ['frameCoi', 'direct', 'nested', 'toFrame'];
+    const finish = () => { clearTimeout(timer); removeEventListener('message', onMessage); frame.remove(); resolve(results); };
+    const onMessage = event => {
+      if (event.source !== frame.contentWindow || !event.data || event.data.probe !== 'share') return;
+      results[event.data.key] = event.data.value;
+      if (keys.every(k => k in results)) finish();
+    };
+    addEventListener('message', onMessage);
+    const A = `
+      const report = (key, value) => postMessage({ key, value });
+      const blockOn = (i32, label) => { const t0 = Date.now(); let r; try { r = Atomics.wait(i32, 0, 0, 3000); } catch (e) { r = 'wait threw: ' + e.name; } return { wait: r, value: i32[1], ms: Date.now() - t0 }; };
+      onmessage = e => {
+        if (e.data && e.data.port) {
+          const port = e.data.port;
+          let sab; try { sab = new SharedArrayBuffer(8); } catch (err) { return report('direct', 'SAB threw: ' + err.name); }
+          const i32 = new Int32Array(sab);
+          try { port.postMessage({ sab }); } catch (err) { return report('direct', 'post threw: ' + err.name + ': ' + err.message); }
+          report('direct', blockOn(i32));
+        }
+        if (e.data && e.data.nested) {
+          const child = 'onmessage=e=>{const a=new Int32Array(e.data.sab);Atomics.store(a,1,7);Atomics.store(a,0,1);Atomics.notify(a,0)};onmessageerror=()=>postMessage("child messageerror")';
+          let w; try { w = new Worker(URL.createObjectURL(new Blob([child], { type: 'text/javascript' }))); } catch (err) { return report('nested', 'nested Worker threw: ' + err.name + ': ' + err.message); }
+          w.onmessage = m => report('nestedNote', m.data);
+          const sab = new SharedArrayBuffer(8), i32 = new Int32Array(sab);
+          try { w.postMessage({ sab }); } catch (err) { return report('nested', 'post threw: ' + err.name); }
+          setTimeout(() => report('nested', blockOn(i32)), 300);
+        }
+        if (e.data && e.data.toFrame) { try { postMessage({ key: 'toFrameSab', sab: new SharedArrayBuffer(8) }); } catch (err) { report('toFrame', 'post threw: ' + err.name); } }
+      };`;
+    const B = `onmessage = e => { const port = e.data.port; port.onmessage = m => { const a = new Int32Array(m.data.sab); Atomics.store(a, 1, 42); Atomics.store(a, 0, 1); Atomics.notify(a, 0); postMessage('B wrote'); }; port.onmessageerror = () => postMessage('B port messageerror'); port.start(); };`;
+    const frameCode = `
+      const send = (key, value) => parent.postMessage({ probe: 'share', key, value }, '*');
+      send('frameCoi', { coi: self.crossOriginIsolated === true, sab: typeof SharedArrayBuffer === 'function' });
+      const mk = src => new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      try {
+        const a = mk(${JSON.stringify(A)}), b = mk(${JSON.stringify(B)}), a2 = mk(${JSON.stringify(A)}), a3 = mk(${JSON.stringify(A)});
+        const ch = new MessageChannel();
+        b.onmessage = e => send('directB', e.data);
+        a.onmessage = e => send(e.data.key, e.data.value);
+        a2.onmessage = e => send(e.data.key, e.data.value);
+        a3.onmessage = e => { if (e.data && e.data.key === 'toFrameSab') send('toFrame', 'received: ' + Object.prototype.toString.call(e.data.sab)); else send(e.data.key, e.data.value); };
+        a3.onmessageerror = () => send('toFrame', 'messageerror (dropped)');
+        b.postMessage({ port: ch.port2 }, [ch.port2]);
+        a.postMessage({ port: ch.port1 }, [ch.port1]);
+        a2.postMessage({ nested: true });
+        a3.postMessage({ toFrame: true });
+      } catch (e) { send('direct', 'frame threw: ' + e.name + ': ' + e.message); }`;
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.setAttribute('allow', 'cross-origin-isolated');
+    frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden';
+    frame.srcdoc = '<!doctype html><meta charset="utf-8"><script>' + frameCode + '<\/script>';
+    const timer = setTimeout(() => { for (const k of keys) if (!(k in results)) results[k] = 'timeout'; finish(); }, 9000);
+    document.body.appendChild(frame);
+  });
   out.plainFrame = await frameRun('plain', null, null);
   /* Does an element mounted from a <head> script get a layout box while the
    * parser is blocked on a later head script? (The preview loader does this.) */
@@ -213,4 +277,5 @@ function annotate(level, title, body) {
   const title = report.browser + ' ' + (report.version || '?') + ' engine probe';
   annotate('notice', title + ' (plain page)', JSON.stringify(report.pages.plain || report.error || {}, null, 1).slice(0, 3800));
   annotate('notice', title + ' (COOP+COEP page)', JSON.stringify(report.pages.coi || report.error || {}, null, 1).slice(0, 3800));
+  annotate('notice', title + ' workerShare', JSON.stringify({ plain: report.pages.plain && report.pages.plain.workerShare, coi: report.pages.coi && report.pages.coi.workerShare }).slice(0, 3800));
 })();
