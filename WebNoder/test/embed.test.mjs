@@ -134,6 +134,7 @@ test('writeFileBytes, setFiles, removeFile and destroy maintain kernel/mirror in
     atob: globalThis.atob,
   };
   context.window = context;
+  context.addEventListener ??= () => {}; context.removeEventListener ??= () => {};   // kernel hello handshake
   context.globalThis = context;
   const api = vm.runInNewContext(source + '\n;WebNoderKernel;', context);
   const kernel = api.create({ loading: false, autostart: false, files: { '/project/old.txt': 'old', '/project/dir/child.txt': 'c' } });
@@ -195,6 +196,7 @@ test('WebNoderKernel supports VirtualCookieJar, wildcard previewOrigin resolutio
     btoa: globalThis.btoa, atob: globalThis.atob,
   };
   context.window = context;
+  context.addEventListener ??= () => {}; context.removeEventListener ??= () => {};   // kernel hello handshake
   context.globalThis = context;
   const api = vm.runInNewContext(source + '\n;WebNoderKernel;', context);
 
@@ -300,6 +302,7 @@ test('readFileBytes, kill(all), http URL normalisation and start() rejection are
     btoa: globalThis.btoa, atob: globalThis.atob,
   };
   context.window = context;
+  context.addEventListener ??= () => {}; context.removeEventListener ??= () => {};   // kernel hello handshake
   context.globalThis = context;
   const api = vm.runInNewContext(source + '\n;WebNoderKernel;', context);
 
@@ -364,6 +367,7 @@ test('waitForServer ignores static fallback responses until a process actually l
   const vm = await import('node:vm');
   const context = { document: {}, setTimeout, clearTimeout, Uint8Array, TextEncoder, TextDecoder, URL, console };
   context.window = context;
+  context.addEventListener ??= () => {}; context.removeEventListener ??= () => {};   // kernel hello handshake
   const api = vm.runInNewContext(fs.readFileSync(outputPath, 'utf8') + '\n;WebNoderKernel;', context);
   const kernel = api.create({ loading: false, autostart: false });
   let calls = 0;
@@ -376,4 +380,53 @@ test('waitForServer ignores static fallback responses until a process actually l
   assert.equal(calls, 1);
   await assert.rejects(kernel.waitForServer(5999, { timeoutMs: 15, intervalMs: 5 }), /Nothing answered/);
   kernel.destroy();
+});
+
+test('kernel init answers the kernel hello, not the frame load event (WebKit fires load early)', async () => {
+  const vm = await import('node:vm');
+  const source = fs.readFileSync(outputPath, 'utf8');
+  const windowListeners = new Map(), inits = [];
+  let frame = null;
+  const kernelWindow = { postMessage(message, origin, transfer) { if (message && message.type === 'webnoder-runtime') inits.push({ message, transfer }); } };
+  const fireLoad = () => { for (const fn of frame.loadListeners) fn(); };
+  const context = {
+    document: {
+      createElement(tag) {
+        frame = {
+          tagName: tag.toUpperCase(), attrs: {}, style: {}, loadListeners: [],
+          setAttribute(k, v) { this.attrs[k] = String(v); },
+          addEventListener(type, fn) { if (type === 'load') this.loadListeners.push(fn); },
+          remove() {}, contentWindow: kernelWindow,
+        };
+        return frame;
+      },
+      // WebKit-style: 'load' fires synchronously during insertion (initial about:blank).
+      body: { appendChild() { fireLoad(); } },
+      querySelector() { return null; },
+    },
+    setTimeout() { return 1; }, clearTimeout() {},
+    MessageChannel: class { constructor() { this.port1 = { start() {}, close() {}, postMessage() {} }; this.port2 = {}; } },
+    Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, Promise, Error, TypeError, Object, Set, Map, URL,
+    btoa: globalThis.btoa, atob: globalThis.atob,
+  };
+  context.window = context;
+  context.addEventListener = (type, fn) => { if (!windowListeners.has(type)) windowListeners.set(type, new Set()); windowListeners.get(type).add(fn); };
+  context.removeEventListener = (type, fn) => windowListeners.get(type)?.delete(fn);
+  context.globalThis = context;
+  const api = vm.runInNewContext(source + '\n;WebNoderKernel;', context);
+  const dispatch = (data, sourceWindow) => { for (const fn of [...(windowListeners.get('message') || [])]) fn({ data, source: sourceWindow }); };
+
+  const kernel = api.create({ loading: false, autostart: false });
+  kernel.start();
+  assert.equal(inits.length, 0, 'an early (synchronous) load event does not consume the init');
+  fireLoad();
+  assert.equal(inits.length, 0, 'later load events do not send the init either');
+  dispatch({ type: 'webnoder-kernel-hello' }, { postMessage() {} });
+  assert.equal(inits.length, 0, 'a hello from another window is ignored');
+  dispatch({ type: 'webnoder-kernel-hello' }, kernelWindow);
+  assert.equal(inits.length, 1, 'the hello from the kernel frame is answered with the init');
+  assert.equal(inits[0].transfer.length, 1, 'with the channel port');
+  dispatch({ type: 'webnoder-kernel-hello' }, kernelWindow);
+  assert.equal(inits.length, 1, 'exactly one init per kernel');
+  assert.equal(windowListeners.get('message').size, 0, 'the hello listener is removed once answered');
 });

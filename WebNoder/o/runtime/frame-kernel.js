@@ -6,6 +6,10 @@
 (() => {
   'use strict';
   let initialized = false;
+  // Announce this document to the host, which answers with the init message
+  // and its channel port. Posted on a later task, so the listener below is
+  // already registered when the answer arrives.
+  setTimeout(() => { try { parent.postMessage({ type: 'webnoder-kernel-hello' }, '*'); } catch {} }, 0);
   window.addEventListener('message', event => {
     if (initialized || event.source !== parent || event.data?.type !== 'webnoder-runtime' || !event.ports[0] || typeof event.data.source !== 'string') return;
     initialized = true;

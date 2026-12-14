@@ -458,8 +458,18 @@
         this._bootTimer = setTimeout(() => {
           this._fail(new Error('The kernel frame did not report back within ' + Math.round(this._bootTimeoutMs / 1000) + ' s. Sandboxed iframes or blob workers may be blocked on this page, or a strict host Content-Security-Policy blocks the kernel bootstrap: srcdoc frames inherit the host page CSP.'));
         }, this._bootTimeoutMs);
-        frame.addEventListener('load', () => {
-          if (this._destroyed || this._frame !== frame || !frame.contentWindow) return;
+        /* Handshake: the kernel script announces itself with a hello as soon as
+         * it runs, and the init (with the channel port) answers that message
+         * from this frame's window. Keying the init to the frame's 'load' event
+         * lost it whenever an engine fired 'load' synchronously during
+         * insertion, or for the initial about:blank before the srcdoc document
+         * (WebKit): the kernel then waited silently until the boot timeout. */
+        let initSent = false;
+        const sendInit = () => {
+          if (initSent || this._destroyed || this._frame !== frame || !frame.contentWindow) return;
+          initSent = true;
+          window.removeEventListener('message', this._helloListener);
+          this._helloListener = null;
           const pair = new MessageChannel();
           this._channel = pair.port1;
           this._channel.onmessage = event => this._receive(event.data);
@@ -469,9 +479,13 @@
             '*',
             [pair.port2],
           );
-        }, { once: true });
-        container.appendChild(frame);
+        };
+        this._helloListener = event => {
+          if (event.source === frame.contentWindow && event.data && event.data.type === 'webnoder-kernel-hello') sendInit();
+        };
+        window.addEventListener('message', this._helloListener);
         this._frame = frame;
+        container.appendChild(frame);
       } catch (error) {
         this._fail(error instanceof Error ? error : new Error(String(error)));
       }
@@ -492,6 +506,7 @@
     _teardown(state, reason) {
       clearTimeout(this._bootTimer);
       this._bootTimer = null;
+      if (this._helloListener) { try { window.removeEventListener('message', this._helloListener); } catch {} this._helloListener = null; }
       this._setState(state);
       try { this._channel?.postMessage({ type: 'terminate' }); } catch {}
       try { this._channel?.close(); } catch {}
@@ -570,6 +585,7 @@
       if (this._destroyed) return;
       clearTimeout(this._bootTimer);
       this._bootTimer = null;
+      if (this._helloListener) { try { window.removeEventListener('message', this._helloListener); } catch {} this._helloListener = null; }
       this._setState('failed');
       const wrapped = error instanceof Error ? error : new Error(String(error));
       this._rejectHostRequests(wrapped);

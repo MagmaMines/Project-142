@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { launchBrowser, waitForIdeReady, visibilityReport } = require('./helpers/launch.cjs');
+const { launchBrowser, waitForIdeReady, visibilityReport, visible } = require('./helpers/launch.cjs');
 
 (async () => {
   const ide = process.argv.includes('--ide');
@@ -221,7 +221,7 @@ const app = express(); app.get('/', (req, res) => res.send('ZIP_EXPRESS_NODE_OK'
       try { await page.waitForFunction(() => WebNoder.status().ports.includes(5002), null, { timeout: 30000 }); }
       catch (error) { console.error('ZIP run terminal:', await page.evaluate(() => WebNoder.terminalText())); throw error; }
       await page.evaluate(async () => { document.querySelector('#port').value = '5002'; document.querySelector('#previewPath').value = '/'; await WebNoder.preview(); });
-      await page.frameLocator('#preview').locator('body').filter({ hasText: 'ZIP_EXPRESS_NODE_OK' }).waitFor({ timeout: 30000 });
+      await visible(page.frameLocator('#preview').locator('body').filter({ hasText: 'ZIP_EXPRESS_NODE_OK' }), { timeout: 30000, frame: '#preview', page });
       const childResult = await page.frameLocator('#preview').locator('body').evaluate(async () => {
         const deadline = Date.now() + 15000;
         while (Date.now() < deadline) {

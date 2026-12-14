@@ -15,22 +15,26 @@ the README drifts from a recorded run.
 - **Chromium** (recorded headless Linux run): the full acceptance matrix passes
   — every suite in every group. Consult the JSON for the exact version and
   timings of the latest run.
-- **Firefox and WebKit (Safari's engine): not supported yet.** Real runs come
-  from GitHub Actions (`Runtime acceptance` matrix, headless Linux, Playwright
-  engines). Latest runs, oldest first:
+- **Firefox 159: all ten suites pass in CI** (run 49225667631, commit
+  `6abf41d`). That is a single green run; it is not listed as supported
+  until consecutive runs stay green and the result is recorded as evidence.
+- **WebKit (Safari's engine): not supported yet.**
 
-  | Suite | Firefox 159.0 (`1736482` → `151e221` → `ff720ed` → `9742c31` → `e42a137`) | WebKit 27.2 (`1736482` → `151e221` → `ff720ed`) |
+  Both engines run in GitHub Actions (`Runtime acceptance` matrix, headless
+  Linux, Playwright engines). Latest runs, oldest first:
+
+  | Suite | Firefox 159.0 (`1736482` → `151e221` → `ff720ed` → `9742c31` → `e42a137` → `6abf41d`) | WebKit 27.2 (`1736482` → `151e221` → `ff720ed`) |
   | --- | --- | --- |
-  | host-portability | pass · pass · pass · pass · pass | pass · pass · pass |
-  | http-socket | pass · pass · pass · pass · pass | pass · pass · pass |
-  | starter | pass · pass · pass · pass · pass | fail · fail · fail (preview heading never appeared) |
-  | recovery | pass · pass · pass · pass · pass | fail · pass · fail (kernel frame silent for 600 s) |
-  | react-api | fail · pass · pass · pass · pass | pass · pass · pass |
-  | nuxt | fail · fail · fail · **pass** · **pass** | pass · pass · pass |
-  | sql-example | fail · fail · fail · **pass** · **pass** | fail · pass · fail (timeout) |
-  | ide-input | fail · fail · fail · fail · **pass** | pass · pass · pass |
-  | react-api-ide | fail · fail · fail · fail · fail ("Runtime restarted", fixed after) | fail · pass · fail ("Runtime restarted") |
-  | loading | fail · fail · fail · fail · fail (footer reported hidden, see below) | fail · fail · fail (kernel frame silent for 600 s) |
+  | host-portability | pass · pass · pass · pass · pass · **pass** | pass · pass · pass |
+  | http-socket | pass · pass · pass · pass · pass · **pass** | pass · pass · pass |
+  | starter | pass · pass · pass · pass · pass · **pass** | fail · fail · fail (preview heading never appeared) |
+  | recovery | pass · pass · pass · pass · pass · **pass** | fail · pass · fail (kernel frame silent for 600 s) |
+  | react-api | fail · pass · pass · pass · pass · **pass** | pass · pass · pass |
+  | nuxt | fail · fail · fail · **pass** · **pass** · **pass** | pass · pass · pass |
+  | sql-example | fail · fail · fail · **pass** · **pass** · **pass** | fail · pass · fail (timeout) |
+  | ide-input | fail · fail · fail · fail · **pass** · **pass** | pass · pass · pass |
+  | react-api-ide | fail · fail · fail · fail · fail ("Runtime restarted", fixed after) · **pass** | fail · pass · fail ("Runtime restarted") |
+  | loading | fail · fail · fail · fail · fail (footer reported hidden, see below) · **pass** | fail · fail · fail (kernel frame silent for 600 s) |
 
   Diagnosed and fixed since those runs:
 
@@ -76,10 +80,19 @@ the README drifts from a recorded run.
   silent stub. Reloading the preview after importing the module from the entry
   resolves it.
 
-  Still open: WebKit's kernel frame does not boot on some example pages, which
-  are cross-origin isolated with `no-store`. The leading hypothesis is that blob
-  workers are blocked in opaque-origin srcdoc frames, but it is unproven; the
-  watchdog now reports it within 45 s. Also open: the loading-footer visibility
+  - **Kernel boot handshake (WebKit, fix pending CI confirmation):** the SDK
+    sent the kernel's init message on the frame's first `load` event, and
+    inserted the frame before recording it as current. An engine that fires
+    `load` synchronously on insertion, or for the initial `about:blank`
+    (WebKit does), used up that one-shot handler, and the kernel waited
+    silently. That is WebKit's intermittent "kernel frame did not report back
+    within 600 s" with no console output (loading, recovery). The kernel now
+    announces itself with a hello, and the host (SDK and IDE) answers that
+    message from that frame's window, exactly once. A unit test reproduces the
+    early `load` and fails on the previous bundle.
+
+  Still open on WebKit: the starter preview heading, which may share the
+  handshake cause. Also open: the loading-footer visibility
   on Firefox, and two IDE suites (ide-input, react-api-ide) whose preview
   elements Chromium 159 in CI reports as hidden. Chromium 158 passes them
   locally. The browser tests now forward
