@@ -15,31 +15,31 @@ the README drifts from a recorded run.
 - **Chromium** (recorded headless Linux run): the full acceptance matrix passes
   — every suite in every group. Consult the JSON for the exact version and
   timings of the latest run.
-- **Firefox 159: all ten suites pass in CI, in three consecutive runs**
+- **Firefox 159: all ten suites pass in CI, in four consecutive runs**
   (49225667631 at `6abf41d`, 49228005460 at `98b00e2`, 49232157352 at
-  `99e1063`). The README's supported table is generated from the recorded
+  `99e1063`, 49242517394 at `72a8224`). The README's supported table is generated from the recorded
   evidence file, which is bound to one SDK bundle (`sdkSha256`). A CI result
   joins it only for the same bundle and suite list:
   `node tools/merge-browser-evidence.mjs browser-firefox.json --source "…"`
   (the CI artifact) refuses anything else.
-- **WebKit (Safari's engine): not supported yet** — root cause found and
-  fixed, pending CI confirmation (below).
+- **WebKit (Safari's engine): not supported yet** — 9/10 in CI at `72a8224`
+  (from 6/10); the fix for the last suite is pending CI confirmation (below).
 
   Both engines run in GitHub Actions (`Runtime acceptance` matrix, headless
   Linux, Playwright engines). Latest runs, oldest first:
 
-  | Suite | Firefox 159.0 (`1736482` → `151e221` → `ff720ed` → `9742c31` → `e42a137` → `6abf41d` → `98b00e2` → `99e1063`) | WebKit 27.2 (`1736482` → `151e221` → `ff720ed` → `98b00e2` → `99e1063`) |
+  | Suite | Firefox 159.0 (`1736482` → `151e221` → `ff720ed` → `9742c31` → `e42a137` → `6abf41d` → `98b00e2` → `99e1063` → `72a8224`) | WebKit 27.2 (`1736482` → `151e221` → `ff720ed` → `98b00e2` → `99e1063` → `72a8224`) |
   | --- | --- | --- |
-  | host-portability | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass |
-  | http-socket | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass |
-  | starter | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** | fail · fail · fail · fail · fail (preview heading never appeared) |
-  | recovery | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** | fail · pass · fail · fail · fail (kernel frame silent for 600 s) |
-  | react-api | fail · pass · pass · pass · pass · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass |
-  | nuxt | fail · fail · fail · **pass** · **pass** · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass |
-  | sql-example | fail · fail · fail · **pass** · **pass** · **pass** · **pass** · **pass** | fail · pass · fail · fail · fail (timeout) |
-  | ide-input | fail · fail · fail · fail · **pass** · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass |
-  | react-api-ide | fail · fail · fail · fail · fail ("Runtime restarted", fixed after) · **pass** · **pass** · **pass** | fail · pass · fail ("Runtime restarted", fixed in `6abf41d`) · pass · pass |
-  | loading | fail · fail · fail · fail · fail (footer reported hidden, fixed) · **pass** · **pass** · **pass** | fail · fail · fail · fail · fail (kernel frame silent for 600 s) |
+  | host-portability | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass · **pass** |
+  | http-socket | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass · **pass** |
+  | starter | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** · **pass** | fail · fail · fail · fail · fail (preview heading never appeared) · **pass** |
+  | recovery | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** · **pass** | fail · pass · fail · fail · fail (kernel frame silent for 600 s) · **pass** |
+  | react-api | fail · pass · pass · pass · pass · **pass** · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass · **pass** |
+  | nuxt | fail · fail · fail · **pass** · **pass** · **pass** · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass · **pass** |
+  | sql-example | fail · fail · fail · **pass** · **pass** · **pass** · **pass** · **pass** · **pass** | fail · pass · fail · fail · fail (timeout) · **pass** |
+  | ide-input | fail · fail · fail · fail · **pass** · **pass** · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass · **pass** |
+  | react-api-ide | fail · fail · fail · fail · fail ("Runtime restarted", fixed after) · **pass** · **pass** · **pass** · **pass** | fail · pass · fail ("Runtime restarted", fixed in `6abf41d`) · pass · pass · **pass** |
+  | loading | fail · fail · fail · fail · fail (footer reported hidden, fixed) · **pass** · **pass** · **pass** · **pass** | fail · fail · fail · fail · fail (kernel frame silent for 600 s) · fail (COEP `credentialless` frame refused, fixed after) |
 
   Diagnosed and fixed since those runs:
 
@@ -120,6 +120,13 @@ the README drifts from a recorded run.
     here; it reproduces the exact CI signature with the old kernel (frame not
     isolated, SDK silent for 45 s on the COOP+COEP page only), and all four
     suites pass with the fix. CI gates that emulation on every push.
+    Confirmed in real WebKit at `72a8224`: recovery, starter and sql-example
+    pass (9/10). The remaining failure, loading, is a second COEP issue: the
+    IDE's service worker labels preview documents
+    `Cross-Origin-Embedder-Policy: credentialless`, which WebKit does not
+    implement, so it refused to show the preview inside the `require-corp`
+    page. The worker now sends `require-corp` to WebKit engines (Safari and
+    every iOS browser); Chromium and Firefox keep `credentialless`.
     Consequence on Safari: the kernel runs without shared memory even on
     isolated pages, so synchronous child processes (`execSync`,
     `spawnSync`) report "require cross-origin isolation", as they do on any

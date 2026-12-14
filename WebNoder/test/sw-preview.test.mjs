@@ -13,7 +13,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const source = fs.readFileSync(path.join(here, '..', 'o', 'site', 'coi-sw.js'), 'utf8');
 const ORIGIN = 'https://ide.example.app';
 
-function loadWorker({ windows, shellBody = 'shell', origin = ORIGIN, scope }) {
+function loadWorker({ windows, shellBody = 'shell', origin = ORIGIN, scope, userAgent }) {
   const listeners = {};
   const posted = [];
   const cache = { add: async () => {}, put: async () => {}, match: async () => undefined, keys: async () => [] };
@@ -30,6 +30,7 @@ function loadWorker({ windows, shellBody = 'shell', origin = ORIGIN, scope }) {
       })),
     },
     registration: { scope, unregister: async () => true },
+    ...(userAgent ? { navigator: { userAgent } } : {}),
   };
   const sandbox = {
     self, Response, Request, Headers, URL, MessageChannel, TextEncoder, TextDecoder, setTimeout, clearTimeout,
@@ -321,3 +322,16 @@ test('popup viewer windows (?webnoder-preview=1) are excluded from kernel select
 });
 
 
+
+test('WebKit gets COEP require-corp for preview documents (it does not implement credentialless)', async () => {
+  const safari = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15';
+  const iosChrome = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/159.0 Mobile/15E148 Safari/604.1';
+  const chrome = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
+  const firefox = 'Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0';
+  for (const [userAgent, expected] of [[safari, 'require-corp'], [iosChrome, 'require-corp'], [chrome, 'credentialless'], [firefox, 'credentialless']]) {
+    const worker = loadWorker({ windows: [kernelTab()], userAgent });
+    const response = await worker.fetchEvent(ORIGIN + '/__webnoder_preview__/3000/').answer();
+    assert.equal(response.headers.get('cross-origin-embedder-policy'), expected, userAgent);
+    assert.equal(response.headers.get('cross-origin-resource-policy'), 'cross-origin');
+  }
+});

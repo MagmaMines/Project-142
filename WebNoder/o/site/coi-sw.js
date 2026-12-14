@@ -216,9 +216,20 @@ const SCOPE_PATH = (() => {
 })();
 const SHELL_URLS = [SCOPE_PATH, SCOPE_PATH + 'index.html'];
 const PREVIEW_PREFIX = SCOPE_PATH + '__webnoder_preview__/';
+/* WebKit (Safari, and every browser on iOS) does not implement COEP
+ * `credentialless`: it treats it as `unsafe-none`, so a preview document
+ * carrying it is refused inside a `require-corp` page ("Refused to display …
+ * in a frame because of Cross-Origin-Embedder-Policy", CI, WebKit 27.2).
+ * Chromium and Firefox keep `credentialless` (third-party no-cors subresources
+ * load without CORP); WebKit gets `require-corp`, which it does implement.
+ * Everything this worker serves carries CORP, so its own responses load. */
+const WEBKIT_ENGINE = (() => {
+  const ua = String((self.navigator && self.navigator.userAgent) || '');
+  return /AppleWebKit\//.test(ua) && !/(?:Chrome|Chromium|Edg|OPR)\//.test(ua);
+})();
 const ISOLATION = {
   'Cross-Origin-Opener-Policy': 'same-origin',
-  'Cross-Origin-Embedder-Policy': 'credentialless',
+  'Cross-Origin-Embedder-Policy': WEBKIT_ENGINE ? 'require-corp' : 'credentialless',
   'Cross-Origin-Resource-Policy': 'cross-origin',
   'Origin-Agent-Cluster': '?1',
 };

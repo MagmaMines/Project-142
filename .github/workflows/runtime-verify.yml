@@ -100,6 +100,12 @@ jobs:
         run: node tools/engine-probe.cjs --browser ${{ matrix.browser }} --json .cache/probe-${{ matrix.browser }}.json
       - name: Run all runtime acceptance suites (no fallback or skipped-browser pass)
         run: npm run e2e:browser-matrix -- --browser ${{ matrix.browser }} --report .cache/browser-${{ matrix.browser }}.json
+      # The same report as a one-line annotation, readable through the checks
+      # API where artifact storage is not reachable. Merge it only with
+      # tools/merge-browser-evidence.mjs (same SDK bundle and suite list).
+      - name: Publish browser results as an annotation
+        if: always()
+        run: node -e "const fs=require('fs');const f='.cache/browser-${{ matrix.browser }}.json';if(!fs.existsSync(f))process.exit(0);const one=JSON.stringify(JSON.parse(fs.readFileSync(f,'utf8')));console.log('::notice title=browser evidence (${{ matrix.browser }})::'+one.replace(/%/g,'%25').replace(/\r/g,'%0D').replace(/\n/g,'%0A'))"
       - name: Save actual browser results
         if: always()
         uses: actions/upload-artifact@v4
