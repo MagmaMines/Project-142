@@ -15,14 +15,34 @@ the README drifts from a recorded run.
 - **Chromium** (recorded headless Linux run): the full acceptance matrix passes
   — every suite in every group. Consult the JSON for the exact version and
   timings of the latest run.
-- **Firefox 159: all ten suites pass in CI, in five consecutive runs**
+- **Firefox 159: all suites passed in six consecutive CI runs**
   (49225667631 at `6abf41d`, 49228005460 at `98b00e2`, 49232157352 at
-  `99e1063`, 49242517394 at `72a8224`, 49245096126 at `fe06a42`).
-- **WebKit 27.2 (Safari's engine): all ten suites pass in CI** at `fe06a42`
-  (run 49245096126), after the two cross-origin-isolation fixes below. One
-  full pass so far; treat it as newly supported. On Safari the kernel runs
-  without shared memory, so synchronous child processes (`execSync`,
-  `spawnSync`) report that they require cross-origin isolation.
+  `99e1063`, 49242517394 at `72a8224`, 49245096126 at `fe06a42`,
+  49247126518 at `d316e60`).
+  The one later failure (49302906235 at `12a9e47`, loading suite) was a test
+  race, not a runtime fault. The IDE's static markup already said "Ready" before
+  boot had defined `window.WebNoder`. The IDE now says "Starting…" until the
+  runtime is ready, and the test waits for the API. Firefox passed 11/11 again
+  at `1a48dec` (49307796783).
+- **WebKit 27.2 (Safari's engine): passes in four consecutive CI runs**
+  (49245096126 at `fe06a42`, 49247126518 at `d316e60`, 49302906235 at
+  `12a9e47`: 10/10 each; 49307796783 at `1a48dec`: 11/11 including
+  `sync-process`), after the two cross-origin-isolation fixes below.
+- **Synchronous child processes on Safari (new at `1a48dec`):** WebKit's kernel
+  frame cannot carry a SharedArrayBuffer (see below). But the workers it
+  creates share memory with each other: the engine probe's `workerShare.direct`
+  check in real WebKit has worker A move a SAB to worker B over a channel the
+  frame created, and `Atomics.wait` returns `"ok"` with B's value. `execSync`,
+  `spawnSync` and `execFileSync` now use that path:
+  1. the caller moves its SAB to a frame-created relay worker;
+  2. the kernel posts the result to the relay as plain bytes;
+  3. the relay writes the result into the SAB and wakes the caller.
+
+  The frame never touches shared memory. `runtime doctor --json` reports
+  `syncChildProcess: "relay"` on Safari, `"kernel-shared-memory"` on
+  Chromium/Firefox, and `"unavailable"` on any page without COOP/COEP. On
+  those pages sync calls fail fast with `ERR_NOT_SUPPORTED`. The
+  `sync-process` suite asserts the expected path per engine.
 
   Both CI results are in the recorded evidence file and the README table.
   That file is bound to one SDK bundle (`sdkSha256`) and suite list
@@ -135,9 +155,9 @@ the README drifts from a recorded run.
     every iOS browser); Chromium and Firefox keep `credentialless`. With it,
     WebKit passes all ten suites (`fe06a42`).
     Consequence on Safari: the kernel runs without shared memory even on
-    isolated pages, so synchronous child processes (`execSync`,
-    `spawnSync`) report "require cross-origin isolation", as they do on any
-    page without COOP/COEP.
+    isolated pages. Synchronous child processes therefore use the relay
+    worker described above (since `1a48dec`). Before that change they
+    reported "require cross-origin isolation".
   - **Chromium 159 IDE preview (fixed):** ide-input and react-api-ide failed
     intermittently in CI with the preview document at 0×0 (`<html>` included)
     or typed text missing. Chromium 159 puts sandboxed iframes in their own

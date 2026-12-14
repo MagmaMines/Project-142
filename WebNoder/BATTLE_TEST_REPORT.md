@@ -165,7 +165,7 @@ Leaked fs watchers wedged command settle; `npm start` wiped the environment; IDE
 - **Shell:** POSIX control flow works (round 4). Bash-only syntax is not implemented: `for ((…))`, `(( ))`, arrays, `select` and job control fail with an explicit error; brace expansion and `$'…'` stay literal as in POSIX `sh`.
 - **Background programs:** a program that leaves a server listening keeps running after its command returns, so it gets no `exit` event until it is stopped.
 - **Memory.** A full Next production build peaks at about 3.5 GB in the tab.
-- **Browsers.** Recorded evidence is Chromium (with sandboxed-iframe isolation also gated). Firefox 159 (five consecutive runs) and WebKit 27.2 (one run so far) pass 10/10 in CI, merged into the evidence for the same bundle; Safari has no sync `child_process`. Details: `BROWSER_SUPPORT.md`.
+- **Browsers.** Recorded evidence is Chromium (with sandboxed-iframe isolation also gated). Firefox 159 and WebKit 27.2 pass 11/11 in CI on the current bundle, merged into the evidence. WebKit has four consecutive green runs; Firefox has seven of eight, and its one failure was a since-fixed test race. Sync `child_process` works on Safari through a relay worker, proven by the `sync-process` suite in real WebKit. None of this covers branded Chrome/Edge or real macOS/iOS Safari. Details: `BROWSER_SUPPORT.md`.
 - **Test harness, not product:** the Node-based template sweep cannot finish `next build` (Next's page-data worker pool runs in the parent's realm without real IPC there). It reports those steps as `LIMIT`; `e2e:acceptance` covers them in a real browser.
 
 ## Environment

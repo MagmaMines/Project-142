@@ -38,6 +38,8 @@ groups, not a subjective quality rating.
 | Engine | Tested version | Verified groups | Result |
 | --- | --- | --- | --- |
 | <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★ | 11/11 acceptance suites passed |
+| <img src="docs/browser-logos/firefox.png" width="40" height="40" alt="Firefox logo"> | **Firefox** 159.0 | ★★★★★★ | 11/11 acceptance suites passed |
+| <img src="docs/browser-logos/webkit.png" width="40" height="40" alt="WebKit logo"> | **WebKit** 27.2 | ★★★★★★ | 11/11 acceptance suites passed |
 
 The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL
 persistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;
@@ -132,12 +134,15 @@ Release verification executes in **real headless Chromium** on every change:
 the full acceptance matrix plus the embed suite, and CI additionally gates
 Chromium with sandboxed iframes forced into their own process (the Chromium
 159 default). **Firefox 159** and **WebKit 27.2** (Safari's engine) pass all
-ten acceptance suites in CI for the current bundle; their results in the table
+eleven acceptance suites in CI for the current bundle; their results in the table
 above are the CI reports, merged only because they match this exact SDK
-bundle and suite list. Firefox has passed five consecutive CI runs; WebKit
-has one full pass so far, so treat Safari as newly supported. Safari runs the
-kernel without shared memory, so synchronous child processes
-(`execSync`/`spawnSync`) are unavailable there.
+bundle and suite list. WebKit has passed four consecutive CI runs (the latest
+11/11 on this bundle). Firefox has passed seven of eight; the one failure was a
+test race that is now fixed. Safari's kernel frame cannot carry shared memory,
+so on COOP+COEP pages synchronous child processes (`execSync`, `spawnSync`,
+`execFileSync`) go through a relay worker. The `sync-process` suite proves that
+path in real WebKit. These are headless Linux engines, not branded Chrome/Edge
+or Safari on macOS/iOS.
 Results, causes and reproduction steps are in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md).
 
 ## Embedding the runtime in your own web IDE
