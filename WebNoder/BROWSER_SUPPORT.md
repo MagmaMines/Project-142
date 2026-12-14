@@ -15,27 +15,31 @@ the README drifts from a recorded run.
 - **Chromium** (recorded headless Linux run): the full acceptance matrix passes
   — every suite in every group. Consult the JSON for the exact version and
   timings of the latest run.
-- **Firefox 159: all ten suites pass in CI, in two consecutive runs**
-  (49225667631 at `6abf41d`, 49228005460 at `98b00e2`). It is not listed in
-  the README's supported table yet: that table is generated from the recorded
-  evidence file, and CI results are not yet recorded there.
-- **WebKit (Safari's engine): not supported yet.**
+- **Firefox 159: all ten suites pass in CI, in three consecutive runs**
+  (49225667631 at `6abf41d`, 49228005460 at `98b00e2`, 49232157352 at
+  `99e1063`). The README's supported table is generated from the recorded
+  evidence file, which is bound to one SDK bundle (`sdkSha256`). A CI result
+  joins it only for the same bundle and suite list:
+  `node tools/merge-browser-evidence.mjs browser-firefox.json --source "…"`
+  (the CI artifact) refuses anything else.
+- **WebKit (Safari's engine): not supported yet** — root cause found and
+  fixed, pending CI confirmation (below).
 
   Both engines run in GitHub Actions (`Runtime acceptance` matrix, headless
   Linux, Playwright engines). Latest runs, oldest first:
 
-  | Suite | Firefox 159.0 (`1736482` → `151e221` → `ff720ed` → `9742c31` → `e42a137` → `6abf41d` → `98b00e2`) | WebKit 27.2 (`1736482` → `151e221` → `ff720ed` → `98b00e2`) |
+  | Suite | Firefox 159.0 (`1736482` → `151e221` → `ff720ed` → `9742c31` → `e42a137` → `6abf41d` → `98b00e2` → `99e1063`) | WebKit 27.2 (`1736482` → `151e221` → `ff720ed` → `98b00e2` → `99e1063`) |
   | --- | --- | --- |
-  | host-portability | pass · pass · pass · pass · pass · **pass** · **pass** | pass · pass · pass · pass |
-  | http-socket | pass · pass · pass · pass · pass · **pass** · **pass** | pass · pass · pass · pass |
-  | starter | pass · pass · pass · pass · pass · **pass** · **pass** | fail · fail · fail · fail (preview heading never appeared) |
-  | recovery | pass · pass · pass · pass · pass · **pass** · **pass** | fail · pass · fail · fail (kernel frame silent for 600 s) |
-  | react-api | fail · pass · pass · pass · pass · **pass** · **pass** | pass · pass · pass · pass |
-  | nuxt | fail · fail · fail · **pass** · **pass** · **pass** · **pass** | pass · pass · pass · pass |
-  | sql-example | fail · fail · fail · **pass** · **pass** · **pass** · **pass** | fail · pass · fail · fail (timeout) |
-  | ide-input | fail · fail · fail · fail · **pass** · **pass** · **pass** | pass · pass · pass · pass |
-  | react-api-ide | fail · fail · fail · fail · fail ("Runtime restarted", fixed after) · **pass** · **pass** | fail · pass · fail ("Runtime restarted", fixed in `6abf41d`) · pass |
-  | loading | fail · fail · fail · fail · fail (footer reported hidden, see below) · **pass** · **pass** | fail · fail · fail · fail (kernel frame silent for 600 s) |
+  | host-portability | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass |
+  | http-socket | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass |
+  | starter | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** | fail · fail · fail · fail · fail (preview heading never appeared) |
+  | recovery | pass · pass · pass · pass · pass · **pass** · **pass** · **pass** | fail · pass · fail · fail · fail (kernel frame silent for 600 s) |
+  | react-api | fail · pass · pass · pass · pass · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass |
+  | nuxt | fail · fail · fail · **pass** · **pass** · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass |
+  | sql-example | fail · fail · fail · **pass** · **pass** · **pass** · **pass** · **pass** | fail · pass · fail · fail · fail (timeout) |
+  | ide-input | fail · fail · fail · fail · **pass** · **pass** · **pass** · **pass** | pass · pass · pass · pass · pass |
+  | react-api-ide | fail · fail · fail · fail · fail ("Runtime restarted", fixed after) · **pass** · **pass** · **pass** | fail · pass · fail ("Runtime restarted", fixed in `6abf41d`) · pass · pass |
+  | loading | fail · fail · fail · fail · fail (footer reported hidden, fixed) · **pass** · **pass** · **pass** | fail · fail · fail · fail · fail (kernel frame silent for 600 s) |
 
   Diagnosed and fixed since those runs:
 
@@ -91,81 +95,52 @@ the README drifts from a recorded run.
     announces itself with a hello, and the host (SDK and IDE) answers that
     message from that frame's window, exactly once. A unit test reproduces the
     early `load` and fails on the previous bundle. This is the more robust
-    handshake, but CI (`98b00e2`) shows it was not WebKit's cause: the kernel
-    hello never arrives either, so the kernel script does not run at all.
+    handshake, but CI (`98b00e2`) showed it was not WebKit's cause.
 
-  Still open on WebKit: exactly the four suites served by
-  `tools/serve-examples.mjs` fail (loading, recovery, starter, sql-example).
-  That server sends `COOP: same-origin` and `COEP: require-corp`, so its pages
-  are cross-origin isolated. Every suite on the plain static server passes.
-  A minimal sandboxed srcdoc frame on such a page does run script and blob
-  workers in WebKit (engine probe), so something specific to the kernel frame
-  matters. The probe now runs kernel-shaped frames on that page, varying one
-  thing at a time (the kernel CSP, a 7 MiB inline script, the hidden 0×0
-  style), to isolate it. Until fixed, WebKit hosts should not send COEP. Also open: the loading-footer visibility
-  on Firefox, and two IDE suites (ide-input, react-api-ide) whose preview
-  elements Chromium 159 in CI reports as hidden. Chromium 158 passes them
-  locally. The browser tests now forward
-  console errors as `[diag]` lines and print an IDE state dump and an element
-  visibility report on these timeouts, so the next CI run identifies the
-  cause. Neither browser is claimed until a rerun passes all ten suites.
-
-## What the stars mean
-
-Stars represent six concrete acceptance groups, not subjective ratings:
-
-| Group | Required suites |
-| --- | --- |
-| SDK, files and commands | Public-ESM starter: acknowledged save/run, terminal stdin, backend restart, stop/start |
-| HTTP, preview and input | IDE keyboard/forms/popup input plus cross-worker HTTP/Unix socket routing and cleanup |
-| Persistence and SQL | IndexedDB checkpoints/CAS/corruption/reload recovery plus real sql.js database recovery |
-| Framework integration | Embedded React/Vite/Express, reference-IDE React/Vite/Express, configured Nuxt/Nitro/HMR |
-| Loading and lifecycle | Preview-only loading, real readiness, failure/dismissal and opt-out; host remains interactive |
-| Host portability | Two kernel instances in one page, custom containers, unique frame ids, strict-CSP fail-fast, clean teardown |
-
-A browser is listed in the README's supported table only after **all ten
-suites pass**, satisfying all six groups. A missing executable, failed
-launch, skipped suite or partial run cannot count as a pass. The matrix exits
-nonzero for both blocked and failed engines; those states stay distinct.
-
-These tests use the browser's actual worker/iframe/IndexedDB/WASM execution,
-not just Node VM simulations or user-agent detection. Their scope is still
-finite: recorded headless Linux results are not a certification for every
-browser version, device, extension, mobile platform or embedded webview, and
-branded distributions are not separately certified. Test your application's
-required features on your own targets.
-
-## Reproduce on a machine with browser-download access
-
-From `WebNoder/`, using the repository's locked dependencies:
-
-```sh
-npm ci
-npx playwright-core install --with-deps chromium
-npm run e2e:browser-matrix -- --browser chromium --report BROWSER_TEST_RESULTS.json
-npm run browsers:readme
-npm run browsers:readme -- --check
-```
-
-The matrix executes an engine's suites **serially** to avoid competing
-compiler heaps and never silently substitutes one engine for another. The CLI
-accepts `--browser chromium` (or another installed Playwright engine) plus
-`--report <path>`:
-
-```sh
-npm run e2e:browser-matrix -- --browser chromium --report .cache/chromium.json
-```
-
-Use the patched Playwright browser matching the installed Playwright version.
-Optional explicit executable overrides are `WEBNODER_CHROMIUM`,
-`WEBNODER_FIREFOX` and `WEBNODER_WEBKIT`; they select a binary path, never an
-engine. When Chromium is not installed by Playwright, the existing
-@sparticuz/chromium fallback remains available.
-
-The README updater expects one entry for **each** engine from an `--browser all`
-report. It checks the report's SDK digest, validates full-suite evidence, and
-refuses to give stars to an incomplete result. Single-engine CI reports are
-artifacts, not automatic edits of the README support claim.
+  - **WebKit on cross-origin-isolated pages (fix pending CI confirmation):**
+    exactly the four suites served by `tools/serve-examples.mjs` failed
+    (loading, recovery, starter, sql-example). That server sends
+    `COOP: same-origin` and `COEP: require-corp`; every suite on the plain
+    server passes. The engine probe narrowed it down step by step:
+    kernel-shaped frames (kernel CSP, 7 MiB inline script, hidden 0×0 style,
+    all combined) run script in WebKit on that page, yet the real SDK kernel
+    never reported ready (45 s), while it boots in 200 ms on the plain page.
+    The difference: in a sandboxed (opaque-origin) frame on a COOP+COEP page,
+    WebKit exposes `SharedArrayBuffer` but reports `crossOriginIsolated` as
+    false. The kernel chose shared memory by `typeof SharedArrayBuffer`, put
+    its control slab into the worker's init message, and WebKit dropped that
+    message without an exception — the worker received `messageerror`, so
+    nothing failed visibly until the boot timeout. The kernel now shares memory
+    only when `crossOriginIsolated === true`, workers follow the kernel's
+    decision for their message rings, and a worker that receives an
+    undeliverable message reports it, so boot fails at once with a reason
+    instead of hanging. Chromium is unaffected: its kernel frame is isolated on
+    such pages, and `execSync` (which needs shared memory) still works there.
+    `WEBNODER_EMULATE_NONISOLATED_FRAME=1` makes Chromium behave like WebKit
+    here; it reproduces the exact CI signature with the old kernel (frame not
+    isolated, SDK silent for 45 s on the COOP+COEP page only), and all four
+    suites pass with the fix. CI gates that emulation on every push.
+    Consequence on Safari: the kernel runs without shared memory even on
+    isolated pages, so synchronous child processes (`execSync`,
+    `spawnSync`) report "require cross-origin isolation", as they do on any
+    page without COOP/COEP.
+  - **Chromium 159 IDE preview (fixed):** ide-input and react-api-ide failed
+    intermittently in CI with the preview document at 0×0 (`<html>` included)
+    or typed text missing. Chromium 159 puts sandboxed iframes in their own
+    process; `--enable-features=IsolateSandboxedIframes --site-per-process`
+    reproduces it on 158 (7 of 12 runs failed). Three separate causes:
+    1. Product: a `hidden` iframe that is un-hidden and navigated in the same
+       task can keep a 0×0 viewport in its process for good (12 of 40 in a
+       minimal repro). The preview loader now un-hides the frame, lets two
+       animation frames pass, then navigates (0 of 40).
+    2. Test: keys typed within milliseconds of the click reached the IDE
+       editor before focus moved into the out-of-process frame.
+    3. Test: a click sent just after the frame first painted could land on the
+       `<iframe>` element in the host instead of the field inside.
+    `typeInFrame()` waits until the field is focused inside the frame and the
+    host reports the iframe as active, and re-clicks if the click missed (no
+    person clicks and types that fast). With isolation forced: 15 of 15 runs
+    pass. CI runs those suites with isolation forced on every push.
 
 ## CI
 

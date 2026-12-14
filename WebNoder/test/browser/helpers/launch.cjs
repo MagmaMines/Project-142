@@ -23,6 +23,7 @@ async function launchBrowser() {
   if (process.env.WEBNODER_BROWSER_DIAG !== '0') forwardDiagnostics(browser);
   if (process.env.WEBNODER_EMULATE_SINGLE_IMPORT_MAP === '1') emulateSingleImportMap(browser);
   if (process.env.WEBNODER_EMULATE_PERSIST_PROMPT === '1') addInitScriptToAllContexts(browser, PERSIST_PROMPT_RULE);
+  if (process.env.WEBNODER_EMULATE_NONISOLATED_FRAME === '1') addInitScriptToAllContexts(browser, NONISOLATED_FRAME_RULE);
   return browser;
 }
 
@@ -53,6 +54,28 @@ const SINGLE_IMPORT_MAP_RULE = `(() => {
 const PERSIST_PROMPT_RULE = `(() => {
   if (typeof navigator === 'undefined' || !navigator.storage || !navigator.storage.persist) return;
   Object.defineProperty(Object.getPrototypeOf(navigator.storage), 'persist', { configurable: true, value: () => new Promise(() => {}) });
+})();`;
+/* WebKit (27.2, CI probe) in an opaque-origin (sandboxed) frame on a COOP+COEP
+ * page: SharedArrayBuffer exists but crossOriginIsolated is false, and a
+ * Worker message carrying a SharedArrayBuffer is dropped without an exception
+ * (the worker receives 'messageerror'). Emulated so Chromium CI gates the
+ * kernel's non-isolated path on cross-origin-isolated pages. */
+const NONISOLATED_FRAME_RULE = `(() => {
+  if (typeof window === 'undefined' || window === window.top || self.origin !== 'null' || self.crossOriginIsolated !== true) return;
+  Object.defineProperty(window, 'crossOriginIsolated', { configurable: true, get: () => false });
+  const hasShared = (value, depth, seen) => {
+    if (!value || typeof value !== 'object' || depth > 6 || seen.has(value)) return false;
+    if (value instanceof SharedArrayBuffer || (ArrayBuffer.isView(value) && value.buffer instanceof SharedArrayBuffer)) return true;
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return false;
+    seen.add(value);
+    for (const key of Object.keys(value)) if (hasShared(value[key], depth + 1, seen)) return true;
+    return false;
+  };
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (message, ...rest) {
+    if (hasShared(message, 0, new Set())) { console.warn('[emulated non-isolated frame] dropped a Worker message carrying a SharedArrayBuffer'); return; }
+    return post.call(this, message, ...rest);
+  };
 })();`;
 function addInitScriptToAllContexts(browser, source) {
   const attach = async context => { context.__webnoderInit = context.__webnoderInit || new Set(); if (!context.__webnoderInit.has(source)) { context.__webnoderInit.add(source); await context.addInitScript(source); } };
@@ -203,4 +226,38 @@ async function laidOut(locator, { timeout = 30000, frame, page } = {}) {
   throw error;
 }
 
-module.exports = { browserName, launchBrowser, waitForIdeReady, visible, visibilityReport, laidOut };
+/* Click a field inside an iframe and type into it like a user would.
+ * With the iframe in its own process (Chromium 159 isolates sandboxed frames)
+ * two things are asynchronous that are effectively instant in-process:
+ *  - hit testing: a click sent a few ms after the frame first paints can be
+ *    routed to the <iframe> element in the host instead of the field inside
+ *    (observed: iframe focused in host, field not focused);
+ *  - focus routing: keys sent right after a successful click can still go to
+ *    whatever had focus before (here: the IDE editor).
+ * A person cannot click and type at that speed, so: click, wait until the field
+ * is focused inside the frame AND the host reports the iframe as its active
+ * element, re-click (max 3 attempts) if the click did not land, then type. */
+async function typeInFrame(locator, text, { page, frame, delay = 20, attempts = 3, settleMs = 1500 } = {}) {
+  if (!page || !frame) throw new Error('typeInFrame needs { page, frame } (frame = iframe selector in page).');
+  const docId = () => locator.evaluate(el => el.ownerDocument.defaultView.performance.timeOrigin).catch(() => null);
+  const focused = async () => {
+    const inner = await locator.evaluate(el => el === el.ownerDocument.activeElement && el.ownerDocument.hasFocus()).catch(() => false);
+    const outer = await page.locator(frame).first().evaluate(el => el === el.ownerDocument.activeElement && el.ownerDocument.hasFocus()).catch(() => false);
+    return { ok: inner && outer, state: 'field focused=' + inner + ', iframe active in host=' + outer };
+  };
+  const before = await docId();
+  let last = { ok: false, state: 'not clicked' };
+  for (let attempt = 1; attempt <= attempts && !last.ok; attempt++) {
+    await locator.click();
+    const deadline = Date.now() + settleMs;
+    while (!(last = await focused()).ok && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  if (!last.ok) {
+    const now = await docId();
+    const active = await locator.evaluate(el => { const a = el.ownerDocument.activeElement; return a ? a.tagName + (a.id ? '#' + a.id : '') : 'none'; }).catch(e => 'ERR ' + e.message.split('\n')[0]);
+    throw new Error('Field inside ' + frame + ' never received keyboard focus after ' + attempts + ' clicks (' + last.state + ', frame activeElement=' + active + ', document ' + (before === now ? 'unchanged' : 'REPLACED (' + before + ' -> ' + now + ')') + ').');
+  }
+  await page.keyboard.type(text, { delay });
+}
+
+module.exports = { browserName, launchBrowser, waitForIdeReady, visible, visibilityReport, laidOut, typeInFrame };

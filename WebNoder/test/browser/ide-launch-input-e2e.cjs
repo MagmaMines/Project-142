@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { launchBrowser, waitForIdeReady, visible } = require('./helpers/launch.cjs');
+const { launchBrowser, waitForIdeReady, visible, typeInFrame } = require('./helpers/launch.cjs');
 (async () => {
   const shell = fs.readFileSync(path.resolve(__dirname, '../../o/site/index.html'));
   const server = http.createServer((req, res) => {
@@ -61,10 +61,9 @@ app.listen(3100);setInterval(()=>fs.writeFileSync('/project/heartbeat.txt',Strin
     const frame = page.frameLocator('#preview');
     await visible(frame.locator('#draft'), { frame: '#preview', page });
     assert.equal(await page.locator('#liveReload').getAttribute('aria-pressed'), 'true', 'test uses live reload ON');
-    await frame.locator('#draft').click();
-    await page.keyboard.type('Typed inside the embedded iframe', { delay: 40 });
+    await typeInFrame(frame.locator('#draft'), 'Typed inside the embedded iframe', { page, frame: '#preview', delay: 40 });
     assert.equal(await frame.locator('#draft').inputValue(), 'Typed inside the embedded iframe');
-    await frame.locator('#memo').click(); await page.keyboard.type('Textarea keyboard input', { delay: 20 });
+    await typeInFrame(frame.locator('#memo'), 'Textarea keyboard input', { page, frame: '#preview' });
     assert.equal(await frame.locator('#memo').inputValue(), 'Textarea keyboard input');
     const documentId = await frame.locator('body').evaluate(() => window.documentId);
     await frame.locator('#name').fill('Saved from iframe नमस्ते');
@@ -86,7 +85,7 @@ app.listen(3100);setInterval(()=>fs.writeFileSync('/project/heartbeat.txt',Strin
     await page.locator('#nativeOpenPreview').click();
     const popup = await popupPromise;
     const popFrame = popup.frameLocator('#f');
-    await popFrame.locator('#draft').click(); await popup.keyboard.type('Arrow preview also accepts typing', { delay: 10 });
+    await typeInFrame(popFrame.locator('#draft'), 'Arrow preview also accepts typing', { page: popup, frame: '#f', delay: 10 });
     assert.equal(await popFrame.locator('#draft').inputValue(), 'Arrow preview also accepts typing');
     await popup.close();
     console.log('PASS: embedded and arrow-opened previews both accept real keyboard input');

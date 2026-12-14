@@ -5188,6 +5188,10 @@ function activeWorkerThreads() {
 
 /* SPSC SharedArrayBuffer circular ring ([0]=writePos, [1]=readPos, [2]=nextSeq, [3]=consumedSeq). */
 const SAB_RING_HDR = 32;
+/* The kernel decides whether memory may cross workers: it sends ctrlSab only
+ * when its frame is cross-origin isolated. A worker can see SharedArrayBuffer
+ * while the kernel frame relaying its messages cannot pass one on (WebKit). */
+const kernelSharesMemory = () => typeof SharedArrayBuffer === 'function' && Boolean(kernelInfo && kernelInfo.ctrlSab);
 function createSabRing(byteLength = 65536) {
   if (typeof SharedArrayBuffer !== 'function') return null;
   const sab = new SharedArrayBuffer(byteLength);
@@ -5638,8 +5642,9 @@ class NodeMessagePort extends EventEmitter {
 
 class NodeMessageChannel {
   constructor() {
-    const sabAtoB = createSabRing(65536);
-    const sabBtoA = createSabRing(65536);
+    const shared = kernelSharesMemory();
+    const sabAtoB = shared ? createSabRing(65536) : null;
+    const sabBtoA = shared ? createSabRing(65536) : null;
     if (typeof globalThis.MessageChannel === 'function') {
       const mc = new globalThis.MessageChannel();
       this.port1 = new NodeMessagePort(mc.port1, { txSab: sabAtoB, rxSab: sabBtoA });
@@ -21476,7 +21481,7 @@ async function executeCommand(input, options) {
       if (!['doctor', 'capabilities'].includes(sub) || args.some(arg => ![sub, '--json'].includes(arg))) throw new Error('Usage: ' + USAGE.runtime);
       const support = {
         runtime: 'WebNoder browser JS/WASM', nativeNode: false,
-        sharedMemory: typeof SharedArrayBuffer === 'function',
+        sharedMemory: kernelSharesMemory(),
         virtualLoopback: true, nativeAddons: false, hostExecutables: false,
         externalRawSockets: false, hardCpuHeapIsolation: false,
         shell: 'supported POSIX-style subset; not bash',
@@ -23669,10 +23674,15 @@ function registerKernelNet(server, callback) {
   }, failure => { NET_SERVERS.delete(endpoint); server.listening = false; server.emit('error', failure); });
 }
 const originalWorkerMessage = self.onmessage;
+/* A message the browser could not deserialize arrives as 'messageerror', not
+ * 'message'. Tell the kernel so boot fails with a reason instead of hanging. */
+self.addEventListener('messageerror', () => { try { postMessage({ type: 'worker-message-error', phase: runtimeInitialised ? 'run' : 'init' }); } catch {} });
+let runtimeInitialised = false;
 self.onmessage = async event => {
   const message = event.data; if (!message || typeof message !== 'object') return;
   try {
     if (message.type === 'init') {
+      runtimeInitialised = true;
       kernelInfo = message.kernel || kernelInfo; CWD = kernelInfo.cwd || '/project';
       if (message.profiler) applyProfilerConfig(message.profiler);
       else if (kernelInfo && kernelInfo.profiler) applyProfilerConfig(kernelInfo.profiler);

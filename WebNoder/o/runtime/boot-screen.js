@@ -54,6 +54,14 @@
       }
   }
   const scriptTag = code => '<script>' + ('(function(){' + code + '})();').replace(/<\/script/gi, '<\\/script') + '<' + '/script>';
+  // Run `callback` once the host has laid out and painted at least one frame.
+  // requestAnimationFrame is paused in background tabs, so a timer backs it up.
+  function afterLayout(view, callback) {
+    let done = false;
+    const run = () => { if (done) return; done = true; view.clearTimeout(fallback); callback(); };
+    const fallback = view.setTimeout(run, 250);
+    if (typeof view.requestAnimationFrame === 'function') view.requestAnimationFrame(() => view.requestAnimationFrame(run));
+  }
   // Render inside the preview browsing context, never as a host-page overlay.
   function mountFrame(frame, options) {
     const view = frame.ownerDocument.defaultView;
@@ -75,9 +83,18 @@
       'addEventListener("message",event=>{const m=event.data;if(event.source!==parent||m?.type!=="webnoder-preview-loading"||m.token!==token)return;if(m.destroy)loading.destroy();else if(m.error)loading.fail(m.error);else loading.update(m.value,m.text);});' +
       'addEventListener("load",()=>parent.postMessage({type:"webnoder-preview-loading-ready",token},"*"),{once:true});';
     frame.onload = null;
-    frame.removeAttribute('src');
-    frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><title>Loading app</title></head><body style="margin:0;background:#000">' + scriptTag(code) + '</body></html>';
+    // A frame must be laid out at its real size BEFORE it is navigated.
+    // Engines that put sandboxed frames in their own process (Chromium 159+
+    // does by default) can otherwise keep a 0x0 layout viewport in the frame
+    // process — the document renders nothing and never receives input, for
+    // this document and every later one. Un-hiding and navigating in the same
+    // task loses ~30% of the time locally; un-hide, let two animation frames
+    // pass (layout + size propagation), then navigate: 0 failures in 40.
+    const wasUnrendered = frame.hidden || !frame.getClientRects().length;
     frame.hidden = false;
+    const html = '<!doctype html><html><head><meta charset="utf-8"><title>Loading app</title></head><body style="margin:0;background:#000">' + scriptTag(code) + '</body></html>';
+    const navigate = () => { if (ended) return; frame.removeAttribute('src'); frame.srcdoc = html; };
+    if (wasUnrendered) afterLayout(view, navigate); else navigate();
     const destroy = () => {
       if (ended) return;
       frame.contentWindow?.postMessage({ type: 'webnoder-preview-loading', token, destroy: true }, '*');

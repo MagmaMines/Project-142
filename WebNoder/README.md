@@ -120,10 +120,15 @@ rather than crashing: service worker, SharedArrayBuffer, OPFS,
 CompressionStream, IndexedDB/localStorage, WebCrypto.
 
 Release verification executes in **real headless Chromium** on every change:
-the full acceptance matrix plus the embed suite. Firefox and Safari (WebKit)
-are **not supported yet**: the first CI runs passed 4/10 and 5/10 suites; the
-results and the fixes in progress are in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md),
-along with the recorded evidence and reproduction steps.
+the full acceptance matrix plus the embed suite, and CI additionally gates
+Chromium with sandboxed iframes forced into their own process (the Chromium
+159 default). **Firefox 159** passes all ten acceptance suites in CI (three
+consecutive runs); it joins the table above once a run for the current SDK
+bundle is recorded. **Safari (WebKit) is not supported yet**: the cause of its
+failures on cross-origin-isolated pages is found and fixed, pending CI
+confirmation. Even then, Safari runs the kernel without shared memory, so
+synchronous child processes (`execSync`/`spawnSync`) are unavailable there.
+Results, causes and reproduction steps are in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md).
 
 ## Embedding the runtime in your own web IDE
 

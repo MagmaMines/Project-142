@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { launchBrowser, waitForIdeReady, visibilityReport, visible } = require('./helpers/launch.cjs');
+const { launchBrowser, waitForIdeReady, visibilityReport, visible, typeInFrame } = require('./helpers/launch.cjs');
 
 (async () => {
   const ide = process.argv.includes('--ide');
@@ -125,8 +125,7 @@ wss.on('connection', socket => socket.on('message', data => socket.send('echo:' 
     }
     assert.equal(await frame.locator('#error').textContent(), '');
     await frame.locator('#read').click();
-    await frame.locator('#controlledDraft').click();
-    await page.keyboard.type('React controlled typing', { delay: 20 });
+    await typeInFrame(frame.locator('#controlledDraft'), 'React controlled typing', { page, frame: '#preview' });
     assert.equal(await frame.locator('#controlledDraft').inputValue(), 'React controlled typing');
     assert.equal(await frame.locator('#controlledValue').textContent(), 'React controlled typing');
     console.log('PASS: physical keyboard updates a controlled React input inside iframe');

@@ -36,7 +36,7 @@ jobs:
 
   browser-acceptance:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,6 +60,21 @@ jobs:
           WEBNODER_EMULATE_SINGLE_IMPORT_MAP: '1'
           WEBNODER_EMULATE_PERSIST_PROMPT: '1'
         run: npm run e2e:acceptance -- --only sql-example,react-api,nuxt-dev,ide-input
+      # Sandboxed preview iframes in their own renderer process (the Chromium 159
+      # default). Forced explicitly so the out-of-process preview path — frame
+      # sizing before navigation, cross-process focus and hit testing — stays
+      # gated whatever Chromium build the runner installs.
+      - name: Acceptance with sandboxed iframes isolated
+        env:
+          WEBNODER_CHROMIUM_EXTRA_ARGS: --enable-features=IsolateSandboxedIframes --site-per-process
+        run: npm run e2e:acceptance -- --only ide-input,react-api,react-api-ide
+      # WebKit's sandboxed frame on a COOP+COEP page: SharedArrayBuffer without
+      # cross-origin isolation, and Worker messages carrying one are dropped.
+      # The suites below serve COOP+COEP; the kernel must use its fallbacks.
+      - name: Acceptance with WebKit non-isolated frames emulated
+        env:
+          WEBNODER_EMULATE_NONISOLATED_FRAME: '1'
+        run: npm run e2e:acceptance -- --only loading,starter,recovery,sql-example
 
   cross-browser:
     name: Runtime acceptance (${{ matrix.browser }})

@@ -6,8 +6,8 @@
     "node": "v22.22.3",
     "playwright": "1.65.1"
   },
-  "sdkSha256": "cef03752b373f853d2d9d47fbfed28263909517f72711348303de822dddf4dec",
-  "suiteSha256": "34849096a2be5904e9ea309ed1f85e3dd2b68f5d0d07737f567cd901df37b546",
+  "sdkSha256": "4e2b2ca93600d7e62b3e773401205ecee7c0b0df9200509a8db764a203ec8a26",
+  "suiteSha256": "4351355e3bf4027a01982c26c4ac60e5bcf0a1031e7b7645021455e35f36fb2c",
   "browsers": [
     {
       "name": "chromium",
@@ -27,70 +27,70 @@
           "group": "loading-lifecycle",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 5013
+          "elapsedMs": 4914
         },
         {
           "id": "starter",
           "group": "sdk-files-commands",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 3690
+          "elapsedMs": 3731
         },
         {
           "id": "recovery",
           "group": "persistence-sql",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 4030
+          "elapsedMs": 4099
         },
         {
           "id": "ide-input",
           "group": "http-preview-input",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 6305
+          "elapsedMs": 6703
         },
         {
           "id": "react-api",
           "group": "frameworks",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 10628
+          "elapsedMs": 15417
         },
         {
           "id": "react-api-ide",
           "group": "frameworks",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 14528
+          "elapsedMs": 14162
         },
         {
           "id": "sql-example",
           "group": "persistence-sql",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 51539
+          "elapsedMs": 45478
         },
         {
           "id": "http-socket",
           "group": "http-preview-input",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 1214
+          "elapsedMs": 1145
         },
         {
           "id": "nuxt",
           "group": "frameworks",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 73077
+          "elapsedMs": 70362
         },
         {
           "id": "host-portability",
           "group": "host-portability",
           "status": "passed",
           "exitCode": 0,
-          "elapsedMs": 5112
+          "elapsedMs": 5189
         }
       ]
     }

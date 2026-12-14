@@ -48,9 +48,17 @@
     const MAX_PROCESSES = 8, MAX_THREADS = 32, utf8 = new TextEncoder();
     const WORKER_ALIVE_PING = "typeof postMessage==='function'&&postMessage({type:'worker-alive'});", WORKER_ALIVE_MS = 45000;
     const WORKER_BLOCKED_MESSAGE = 'The browser did not start the WebNoder runtime worker within ' + (WORKER_ALIVE_MS / 1000) + ' s: the blob: Worker inside the sandboxed kernel frame sent no message and no error event, so the browser blocked it silently. This can happen on pages served with Cross-Origin-Embedder-Policy: require-corp in engines that do not pass that policy on to workers created by sandboxed frames. Serve the page without COOP/COEP, or use a Chromium-based browser.';
+    // Shared memory only when this frame is really cross-origin isolated. A
+    // SharedArrayBuffer constructor alone is not enough: WebKit exposes it in
+    // a sandboxed frame on a COOP+COEP page while crossOriginIsolated is false,
+    // and then drops any message that carries a SAB (the worker gets
+    // 'messageerror' instead of 'init'), so the kernel waited silently until
+    // the boot timeout. Without isolation the runtime uses its message-based
+    // fallbacks, exactly as on a page without COOP/COEP.
+    const sharedMemory = self.crossOriginIsolated === true && typeof SharedArrayBuffer === 'function' && typeof Atomics === 'object';
     // Shared cross-worker control slab when cross-origin isolation provides SharedArrayBuffer:
     // [0]=nextThreadId, [1]=fsEpoch, [2]=activeWorkers, [3]=envVersion
-    const ctrlSab = typeof SharedArrayBuffer === 'function' ? new SharedArrayBuffer(4096) : null;
+    const ctrlSab = sharedMemory ? new SharedArrayBuffer(4096) : null;
     const ctrlI32 = ctrlSab ? new Int32Array(ctrlSab) : null;
     if (ctrlI32) Atomics.store(ctrlI32, 2, 1);
     // Same budget the kernel and the editor use; the host sends it with the
@@ -447,7 +455,7 @@ self.onmessage = async ev => {
       });
       const hw = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 8;
       const workerCount = Math.min(cleanJobs.length, Math.max(8, Math.min(32, hw * 4)));
-      const sab = typeof SharedArrayBuffer === 'function' ? new SharedArrayBuffer(16) : null;
+      const sab = sharedMemory ? new SharedArrayBuffer(16) : null;
       const url = getNpmWorkerURL();
       const pool = [];
       const results = [];
@@ -1080,6 +1088,12 @@ self.onmessage = async ev => {
       if (stopped || !actors.has(actor.actorKey) || !message || typeof message !== 'object') return;
       if (!actor.alive) { actor.alive = true; clearTimeout(actor.aliveTimer); }
       if (message.type === 'worker-alive') return;
+      if (message.type === 'worker-message-error') {
+        /* The browser could not deliver a kernel message to this worker. For
+         * the init message that would otherwise be a silent boot hang. */
+        finish(actor, 1, null, error('ERR_IPC', 'The browser could not deliver a kernel message to ' + (actor.isThread ? 'worker thread ' + actor.threadId : 'process ' + actor.pid) + ' (messageerror' + (message.phase ? ' during ' + message.phase : '') + '). ' + (sharedMemory ? '' : 'Shared memory is off here because the kernel frame is not cross-origin isolated. ') + 'Please report this browser and version.'));
+        return;
+      }
       if (message.type === 'kernel-call') {
         Promise.resolve().then(() => syscall(actor, message)).then(result => {
           let transfer;
