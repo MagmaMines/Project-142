@@ -32,7 +32,7 @@ HTTP cancellation releases waiting/routing state; it does not roll back server-s
 
 ## Final validation
 
-> **Current results (2026-11-28):** 580/580 tests, 137/137 Node parity checks, 50/50 Chromium acceptance checks, 45/45 heavy real-dependency checks. See `BATTLE_TEST_REPORT.md`. The table below is the snapshot this audit was written against.
+> **Current results (2026-11-28):** 582/582 tests, 137/137 Node parity checks, 50/50 Chromium acceptance checks, 45/45 heavy real-dependency checks. See `BATTLE_TEST_REPORT.md`. The table below is the snapshot this audit was written against.
 
 These results are from the final rebuilt sources, after the promise-timer fixes:
 

@@ -111,9 +111,10 @@ wss.on('connection', socket => socket.on('message', data => socket.send('echo:' 
     const frame = page.frameLocator('#preview');
     try { await frame.locator('#write').click({ timeout: 30000 }); }
     catch (error) {
-      console.error('[visibility] ' + await visibilityReport(frame.locator('#write'), '#preview', page));
       console.error('HTML:', await page.evaluate(() => kernel.http('http://localhost:5173/').then(r => r.body || r)));
-      throw error;
+      const wrapped = new Error(String(error.message).split('\n')[0] + '\n[visibility] ' + await visibilityReport(frame.locator('#write'), '#preview', page));
+      wrapped.name = error.name;
+      throw wrapped;
     }
     try {
       await frame.locator('#value').filter({ hasText: 'saved नमस्ते 🌍' }).waitFor({ timeout: 30000 });

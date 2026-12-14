@@ -17,20 +17,20 @@ the README drifts from a recorded run.
   timings of the latest run.
 - **Firefox and WebKit (Safari's engine): not supported yet.** Real runs come
   from GitHub Actions (`Runtime acceptance` matrix, headless Linux, Playwright
-  engines). Latest three runs:
+  engines). Latest runs, oldest first:
 
-  | Suite | Firefox 159.0 (`1736482` → `151e221` → `ff720ed`) | WebKit 27.2 (same runs) |
+  | Suite | Firefox 159.0 (`1736482` → `151e221` → `ff720ed` → `9742c31`) | WebKit 27.2 (`1736482` → `151e221` → `ff720ed`) |
   | --- | --- | --- |
-  | host-portability | pass · pass · pass | pass · pass · pass |
-  | http-socket | pass · pass · pass | pass · pass · pass |
-  | starter | pass · pass · pass | fail · fail · fail (preview heading never appeared) |
-  | recovery | pass · pass · pass | fail · pass · fail (kernel frame silent for 600 s) |
-  | react-api | fail · pass · pass | pass · pass · pass |
-  | nuxt | fail · fail · fail (hydration) | pass · pass · pass |
-  | sql-example | fail · fail · fail (cycle stub) | fail · pass · fail (timeout) |
-  | ide-input | fail · fail · fail (IDE not ready) | pass · pass · pass |
-  | react-api-ide | fail · fail · fail (IDE not ready) | fail · pass · fail ("Runtime restarted") |
-  | loading | fail · fail · fail (boot footer reported hidden) | fail · fail · fail (kernel frame silent for 600 s) |
+  | host-portability | pass · pass · pass · pass | pass · pass · pass |
+  | http-socket | pass · pass · pass · pass | pass · pass · pass |
+  | starter | pass · pass · pass · pass | fail · fail · fail (preview heading never appeared) |
+  | recovery | pass · pass · pass · pass | fail · pass · fail (kernel frame silent for 600 s) |
+  | react-api | fail · pass · pass · pass | pass · pass · pass |
+  | nuxt | fail · fail · fail · **pass** | pass · pass · pass |
+  | sql-example | fail · fail · fail · **pass** | fail · pass · fail (timeout) |
+  | ide-input | fail · fail · fail · fail (boot waited on `persist()`, fixed after) | pass · pass · pass |
+  | react-api-ide | fail · fail · fail · fail (same) | fail · pass · fail ("Runtime restarted") |
+  | loading | fail · fail · fail · fail (boot footer reported hidden) | fail · fail · fail (kernel frame silent for 600 s) |
 
   Diagnosed and fixed since those runs:
 
@@ -48,7 +48,15 @@ the README drifts from a recorded run.
     graph (including literal `import("…")` targets) and inserts a **single**
     map before the first module runs. Chromium CI re-runs sql-example,
     react-api and nuxt-dev with that rule emulated
-    (`WEBNODER_EMULATE_SINGLE_IMPORT_MAP=1`), and they pass.
+    (`WEBNODER_EMULATE_SINGLE_IMPORT_MAP=1`). Confirmed in real Firefox:
+    nuxt and sql-example pass from `9742c31` on (7/10).
+  - **Firefox IDE boot:** the IDE awaited `navigator.storage.persist()` while
+    opening the workspace. Firefox answers that with a permission prompt, and
+    the promise stays pending until the user responds (forever when headless),
+    so the IDE never left "Opening your workspace…". Boot now requests
+    persistence without waiting for the answer; the storage panel's explicit
+    request still waits. Reproduced and verified in Chromium with
+    `WEBNODER_EMULATE_PERSIST_PROMPT=1`, which CI now also gates.
 
   Known gap on single-map engines: a **circular import among modules first
   loaded after page start** (not reachable from the entry or a literal
@@ -60,8 +68,10 @@ the README drifts from a recorded run.
   Still open: WebKit's kernel frame does not boot on some example pages, which
   are cross-origin isolated with `no-store`. The leading hypothesis is that blob
   workers are blocked in opaque-origin srcdoc frames, but it is unproven; the
-  watchdog now reports it within 45 s. Also open: the IDE `ready` timeouts and
-  the loading-footer visibility on Firefox. The browser tests now forward
+  watchdog now reports it within 45 s. Also open: the loading-footer visibility
+  on Firefox, and two IDE suites (ide-input, react-api-ide) whose preview
+  elements Chromium 159 in CI reports as hidden. Chromium 158 passes them
+  locally. The browser tests now forward
   console errors as `[diag]` lines and print an IDE state dump and an element
   visibility report on these timeouts, so the next CI run identifies the
   cause. Neither browser is claimed until a rerun passes all ten suites.

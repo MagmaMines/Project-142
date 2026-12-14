@@ -43,7 +43,7 @@ const { launchBrowser, visible } = require('./helpers/launch.cjs');
       window.mountPromise = k.mountPreview(document.getElementById('preview'), { port: 3000, inspector: false }).then(m => { window.mounted = m; mountDone = true; });
     }, base);
     const preview = page.frameLocator('#preview'), boot = preview.locator('[data-webnoder-boot]');
-    await boot.getByText('Powered by Beyoneer.xyz').waitFor();
+    await visible(boot.getByText('Powered by Beyoneer.xyz'), { frame: '#preview', page });
     assert.equal(await boot.locator('canvas').getAttribute('width'), '40');
     assert.equal(await page.locator('[data-webnoder-boot]').count(), 0, 'no loader in parent DOM');
     await page.locator('#host-action').click();

@@ -22,6 +22,7 @@ async function launchBrowser() {
   console.log('[browser] ' + name + ' ' + browser.version());
   if (process.env.WEBNODER_BROWSER_DIAG !== '0') forwardDiagnostics(browser);
   if (process.env.WEBNODER_EMULATE_SINGLE_IMPORT_MAP === '1') emulateSingleImportMap(browser);
+  if (process.env.WEBNODER_EMULATE_PERSIST_PROMPT === '1') addInitScriptToAllContexts(browser, PERSIST_PROMPT_RULE);
   return browser;
 }
 
@@ -47,6 +48,24 @@ const SINGLE_IMPORT_MAP_RULE = `(() => {
   new MutationObserver(records => { for (const record of records) for (const node of record.addedNodes) if (node instanceof HTMLScriptElement && String(node.type || '').trim().toLowerCase() === 'module') moduleSeen = true; })
     .observe(document, { childList: true, subtree: true });
 })();`;
+/* Firefox answers navigator.storage.persist() with a permission prompt; the
+ * promise stays pending until the user responds (forever when headless). */
+const PERSIST_PROMPT_RULE = `(() => {
+  if (typeof navigator === 'undefined' || !navigator.storage || !navigator.storage.persist) return;
+  Object.defineProperty(Object.getPrototypeOf(navigator.storage), 'persist', { configurable: true, value: () => new Promise(() => {}) });
+})();`;
+function addInitScriptToAllContexts(browser, source) {
+  const attach = async context => { context.__webnoderInit = context.__webnoderInit || new Set(); if (!context.__webnoderInit.has(source)) { context.__webnoderInit.add(source); await context.addInitScript(source); } };
+  const newContext = browser.newContext;
+  browser.newContext = async (...args) => { const context = await newContext.apply(browser, args); await attach(context); return context; };
+  const newPage = browser.newPage;
+  browser.newPage = async (...args) => {
+    const context = await browser.newContext(args[0] || {});
+    const page = await context.newPage();
+    page.once('close', () => context.close().catch(() => {}));
+    return page;
+  };
+}
 function emulateSingleImportMap(browser) {
   const attach = async context => { if (!context.__webnoderSingleMap) { context.__webnoderSingleMap = true; await context.addInitScript(SINGLE_IMPORT_MAP_RULE); } };
   const newContext = browser.newContext;
@@ -140,8 +159,12 @@ async function visibilityReport(locator, frameSelector, page) {
 async function visible(locator, { timeout, frame, page } = {}) {
   try { await locator.waitFor(timeout ? { timeout } : undefined); }
   catch (error) {
-    error.message += '\n[visibility] ' + await visibilityReport(locator, frame, page);
-    throw error;
+    // Node prints error.stack, captured when the error was created, so a new
+    // error carries the report (amending error.message would not show).
+    const report = await visibilityReport(locator, frame, page);
+    const wrapped = new Error(String(error.message).split('\n')[0] + '\n[visibility] ' + report + '\n' + String(error.message).split('\n').slice(1, 8).join('\n'));
+    wrapped.name = error.name;
+    throw wrapped;
   }
   return locator;
 }
