@@ -56,6 +56,43 @@
     // the boot timeout. Without isolation the runtime uses its message-based
     // fallbacks, exactly as on a page without COOP/COEP.
     const sharedMemory = self.crossOriginIsolated === true && typeof SharedArrayBuffer === 'function' && typeof Atomics === 'object';
+    // Sync relay for that WebKit case. This frame never touches shared memory,
+    // but the blob workers it creates share memory with each other (engine
+    // probe workerShare.direct: a SAB moved worker -> worker over a channel this
+    // frame created, Atomics.wait woken). Every process gets a port to one relay
+    // worker; execSync moves its SAB to the relay, the kernel posts the result
+    // to the relay as plain bytes, and the relay writes it and wakes the caller.
+    // A page without COOP/COEP has no SharedArrayBuffer here, so no relay.
+    const syncRelayMode = !sharedMemory && typeof SharedArrayBuffer === 'function' && typeof Atomics === 'object' && typeof MessageChannel === 'function';
+    const SYNC_RELAY_SOURCE = "'use strict';const sabs=new Map(),results=new Map(),ports=new Map();" +
+      "const write=id=>{const sab=sabs.get(id),r=results.get(id);if(!sab||!r)return;sabs.delete(id);results.delete(id);clearTimeout(r.timer);" +
+      "const i32=new Int32Array(sab,0,16),u8=new Uint8Array(sab),bytes=new Uint8Array(r.bytes);u8.set(bytes.subarray(0,Math.max(0,sab.byteLength-64)),64);" +
+      "for(let i=1;i<10;i++)i32[i]=r.meta[i]|0;Atomics.store(i32,0,1);Atomics.notify(i32,0);};" +
+      "onmessage=e=>{const m=e.data||{};" +
+      "if(m.type==='attach'&&m.port){const port=m.port;ports.set(m.key,port);port.onmessage=p=>{const d=p.data||{};" +
+      "if(d.type==='sync-probe'&&d.sab){const a=new Int32Array(d.sab);Atomics.store(a,0,1);Atomics.notify(a,0);}" +
+      "else if(d.type==='sync-sab'&&d.sab&&typeof d.id==='string'){sabs.set(d.id,d.sab);write(d.id);}};port.start();}" +
+      "else if(m.type==='detach'){const port=ports.get(m.key);if(port){port.close();ports.delete(m.key);}const prefix=m.prefix;if(prefix)for(const id of [...sabs.keys()])if(id.startsWith(prefix))sabs.delete(id);}" +
+      "else if(m.type==='complete'&&typeof m.id==='string'){m.timer=setTimeout(()=>results.delete(m.id),120000);results.set(m.id,m);write(m.id);}};";
+    let syncRelay = null, syncRelayURL = null;
+    function syncRelayPortFor(actorKey) {
+      if (!syncRelayMode) return null;
+      try {
+        if (!syncRelay) {
+          syncRelayURL = URL.createObjectURL(new Blob([SYNC_RELAY_SOURCE], { type: 'text/javascript' }));
+          syncRelay = new Worker(syncRelayURL, { name: 'WebNoder sync relay' });
+          syncRelay.onerror = event => { event.preventDefault(); };
+        }
+        const channel = new MessageChannel();
+        syncRelay.postMessage({ type: 'attach', key: actorKey, port: channel.port2 }, [channel.port2]);
+        return channel.port1;
+      } catch { return null; }
+    }
+    function detachSyncRelay(actor) {
+      if (!syncRelay) return;
+      const prefix = actor.isThread ? (actor.pid || 1) + ':' + actor.threadId + ':' : actor.pid + ':0:';
+      try { syncRelay.postMessage({ type: 'detach', key: actor.actorKey, prefix }); } catch {}
+    }
     // Shared cross-worker control slab when cross-origin isolation provides SharedArrayBuffer:
     // [0]=nextThreadId, [1]=fsEpoch, [2]=activeWorkers, [3]=envVersion
     const ctrlSab = sharedMemory ? new SharedArrayBuffer(4096) : null;
@@ -531,9 +568,8 @@ self.onmessage = async ev => {
       clearTimeout(session.timeoutTimer);
       syncSessions.delete(session);
       const sab = session.syncSab;
-      if (!sab) return;
-      const i32 = new Int32Array(sab, 0, 16);
-      const u8 = new Uint8Array(sab);
+      const relayed = !sab && typeof session.relayId === 'string' && Boolean(syncRelay);
+      if (!sab && !relayed) return;
       const concatChunks = chunks => {
         let len = 0;
         for (const c of chunks) len += c.length;
@@ -552,7 +588,7 @@ self.onmessage = async ev => {
       if (Object.keys(session.deltaFiles).length) {
         try { deltaBytes = utf8.encode(JSON.stringify({ files: session.deltaFiles, versions: session.deltaVersions })); } catch { deltaBytes = new Uint8Array(0); }
       }
-      const cap = Math.max(0, sab.byteLength - 64);
+      const cap = Math.max(0, (sab ? sab.byteLength : session.capacity) - 64);
       const fixedMeta = sigBytes.length + codeBytes.length + msgBytes.length;
       if (fixedMeta + outBytes.length + errBytes.length + deltaBytes.length > cap) {
         if (fixedMeta + outBytes.length + errBytes.length <= cap) deltaBytes = new Uint8Array(0);
@@ -563,22 +599,18 @@ self.onmessage = async ev => {
           else if (outBytes.length + errBytes.length > room) errBytes = errBytes.subarray(0, room - outBytes.length);
         }
       }
-      let off = 64;
-      u8.set(outBytes, off); off += outBytes.length;
-      u8.set(errBytes, off); off += errBytes.length;
-      u8.set(sigBytes, off); off += sigBytes.length;
-      u8.set(codeBytes, off); off += codeBytes.length;
-      u8.set(msgBytes, off); off += msgBytes.length;
-      u8.set(deltaBytes, off);
-      i32[1] = session.pid || 0;
-      i32[2] = code === null || code === undefined ? -1 : Number(code);
-      i32[3] = outBytes.length;
-      i32[4] = errBytes.length;
-      i32[5] = sigBytes.length;
-      i32[6] = codeBytes.length;
-      i32[7] = msgBytes.length;
-      i32[8] = deltaBytes.length;
-      i32[9] = epoch;
+      const payload = new Uint8Array(outBytes.length + errBytes.length + sigBytes.length + codeBytes.length + msgBytes.length + deltaBytes.length);
+      let off = 0;
+      for (const part of [outBytes, errBytes, sigBytes, codeBytes, msgBytes, deltaBytes]) { payload.set(part, off); off += part.length; }
+      const meta = [0, session.pid || 0, code === null || code === undefined ? -1 : Number(code), outBytes.length, errBytes.length, sigBytes.length, codeBytes.length, msgBytes.length, deltaBytes.length, epoch];
+      if (relayed) {
+        // Plain bytes only: the relay worker writes them into the caller's SAB.
+        try { syncRelay.postMessage({ type: 'complete', id: session.relayId, meta, bytes: payload.buffer }, [payload.buffer]); } catch {}
+        return;
+      }
+      const i32 = new Int32Array(sab, 0, 16);
+      new Uint8Array(sab).set(payload, 64);
+      for (let i = 1; i < 10; i++) i32[i] = meta[i];
       Atomics.store(i32, 0, 1);
       Atomics.notify(i32, 0, 1);
     }
@@ -671,6 +703,7 @@ self.onmessage = async ev => {
       if (!threads.has(entry.threadId)) return;
       clearTimeout(entry.bootTimeout);
       entry.worker.terminate();
+      detachSyncRelay(entry);
       releaseNetActor(entry.actorKey);
       threads.delete(entry.threadId);
       actors.delete(entry.actorKey);
@@ -687,6 +720,7 @@ self.onmessage = async ev => {
     function finish(process, code = 0, signal = null, failure) {
       if (!processes.has(process.pid)) return;
       clearTimeout(process.bootTimeout); clearTimeout(process.killTimeout); clearTimeout(process.aliveTimer); process.worker.terminate();
+      detachSyncRelay(process);
       releaseNetActor(process.actorKey);
       processes.delete(process.pid);
       actors.delete(process.actorKey);
@@ -796,14 +830,18 @@ self.onmessage = async ev => {
       const wasm = assets.wasm.slice().buffer;
       const deps = assets.deps ? assets.deps.slice().buffer : undefined;
       const transfer = deps ? [wasm, deps] : [wasm];
+      const relayPort = syncRelayPortFor(process.actorKey);
+      if (relayPort) transfer.push(relayPort);
       const syncInput = process.syncSession?.inputBytes ? new Uint8Array(process.syncSession.inputBytes) : null;
       const profilerCfg = profilerState.enabled ? { enabled: true, maxSpans: profilerState.maxSpans, reset: true } : null;
-      process.worker.postMessage({ type: 'init', files, versions, embeddedEsbuildWasm: wasm, embeddedEsbuildBrowser: assets.browser, embeddedPako: assets.pako, deps, network: networkConfig, profiler: profilerCfg, kernel: { pid: process.pid, ppid: process.ppid, isThread: false, threads: true, threadId: 0, cwd: process.cwd, env: process.env, ipc: process.ipc, stdio: process.stdio, prepared: process.prepared, hasSyncInput: !!process.syncSession, syncInput, ctrlSab, envData: serializeEnvData(), epoch, network: networkConfig, profiler: profilerCfg } }, transfer);
+      process.worker.postMessage({ type: 'init', files, versions, embeddedEsbuildWasm: wasm, embeddedEsbuildBrowser: assets.browser, embeddedPako: assets.pako, deps, network: networkConfig, profiler: profilerCfg, kernel: { pid: process.pid, ppid: process.ppid, isThread: false, threads: true, threadId: 0, cwd: process.cwd, env: process.env, ipc: process.ipc, stdio: process.stdio, prepared: process.prepared, hasSyncInput: !!process.syncSession, syncInput, ctrlSab, syncRelay: relayPort, envData: serializeEnvData(), epoch, network: networkConfig, profiler: profilerCfg } }, transfer);
     }
     function spawnSyncProcess(actor, message) {
       const session = {
         pid: 0,
-        syncSab: message.syncSab,
+        syncSab: typeof SharedArrayBuffer === 'function' && message.syncSab instanceof SharedArrayBuffer ? message.syncSab : null,
+        relayId: typeof message.relayId === 'string' && message.relayId.length < 128 ? message.relayId : null,
+        capacity: Math.min(16 * 1024 * 1024, Math.max(64, Number(message.capacity) || 0)),
         maxBuffer: Math.min(8 * 1024 * 1024, Math.max(1024, Number(message.maxBuffer) || 1024 * 1024)),
         killSignal: message.killSignal || 'SIGTERM',
         inputBytes: message.inputBytes instanceof Uint8Array ? message.inputBytes : (message.inputBytes instanceof ArrayBuffer ? new Uint8Array(message.inputBytes) : null),
@@ -817,7 +855,7 @@ self.onmessage = async ev => {
         done: false,
         timeoutTimer: null,
       };
-      if (!(session.syncSab instanceof SharedArrayBuffer)) return;
+      if (!session.syncSab && !(session.relayId && syncRelay)) return;
       try {
         if (message.fsSync && typeof message.fsSync === 'object') fsUpdate(message.fsSync.files, message.fsSync.versions, false, actor.actorKey);
         syncSessions.add(session);
@@ -888,6 +926,8 @@ self.onmessage = async ev => {
       const transfer = [wasm];
       if (deps) transfer.push(deps);
       if (entry.port && transfer.indexOf(entry.port) < 0) transfer.push(entry.port);
+      const relayPort = syncRelayPortFor(actorKey);
+      if (relayPort) transfer.push(relayPort);
       for (const item of entry.transferredPorts) {
         if (item && typeof item === 'object' && (item instanceof ArrayBuffer || (typeof MessagePort !== 'undefined' && item instanceof MessagePort)) && transfer.indexOf(item) < 0) {
           transfer.push(item);
@@ -918,6 +958,7 @@ self.onmessage = async ev => {
           stdio: ['pipe', entry.stdoutPipe ? 'pipe' : 'inherit', entry.stderrPipe ? 'pipe' : 'inherit'],
           prepared: entry.prepared,
           ctrlSab,
+          syncRelay: relayPort,
           envData: serializeEnvData(),
           port: entry.port,
           mailboxes: entry.mailboxes,
@@ -1199,6 +1240,8 @@ self.onmessage = async ev => {
       for (const session of [...syncSessions]) completeSyncSession(session, null, 'SIGTERM', error('ECONNRESET', 'Virtual OS stopped.'));
       for (const process of processes.values()) { clearTimeout(process.bootTimeout); clearTimeout(process.killTimeout); clearTimeout(process.aliveTimer); process.worker.terminate(); }
       for (const entry of threads.values()) { clearTimeout(entry.bootTimeout); entry.worker.terminate(); }
+      if (syncRelay) { syncRelay.terminate(); syncRelay = null; }
+      if (syncRelayURL) { URL.revokeObjectURL(syncRelayURL); syncRelayURL = null; }
       for (const route of httpRoutes.values()) clearTimeout(route.timer);
       for (const pending of hostFetchPending.values()) { clearTimeout(pending.timer); pending.reject(error('ECONNRESET', 'Virtual OS stopped.')); }
       processes.clear(); threads.clear(); actors.clear(); httpRoutes.clear(); hostFetchPending.clear(); listeners.clear(); netListeners.clear(); netConnections.clear(); if (sourceURL) URL.revokeObjectURL(sourceURL); if (npmWorkerURL) URL.revokeObjectURL(npmWorkerURL);

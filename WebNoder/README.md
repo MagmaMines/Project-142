@@ -37,9 +37,7 @@ groups, not a subjective quality rating.
 
 | Engine | Tested version | Verified groups | Result |
 | --- | --- | --- | --- |
-| <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★ | 10/10 acceptance suites passed |
-| <img src="docs/browser-logos/firefox.png" width="40" height="40" alt="Firefox logo"> | **Firefox** 159.0 | ★★★★★★ | 10/10 acceptance suites passed |
-| <img src="docs/browser-logos/webkit.png" width="40" height="40" alt="WebKit logo"> | **WebKit** 27.2 | ★★★★★★ | 10/10 acceptance suites passed |
+| <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★ | 11/11 acceptance suites passed |
 
 The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL
 persistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;
@@ -67,10 +65,19 @@ machine that runs it. They are snapshots, not marketing.
 
 `npm run release:candidate` packages the verified standalone HTML with a
 SHA-256 file, a complete local SDK package (ESM/types/adapters/docs/examples),
-LICENSE, Terms of Service and a candidate-status notice. It intentionally does
-not publish anything: the product is proprietary (© Beyoneer XYZ team, see
-[LICENSE](LICENSE)), and the candidate stays private until third-party
-redistribution notices and browser compatibility sign-off are complete.
+LICENSE, [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), Terms of Service and
+a candidate-status notice. It intentionally does not publish anything: the
+product is proprietary (© Beyoneer XYZ team, see [LICENSE](LICENSE)), and the
+candidate stays private until the third-party notices have had a legal review
+and the browsers have had a real-device sign-off.
+
+The third-party notices cover all 12 embedded components (CodeMirror, xterm,
+esbuild-wasm and the Go runtime inside it, pako, semver, @noble/hashes,
+brotli-wasm and rust-brotli, Node.js `path`/`querystring`, Rollup's wasm parser).
+They are generated from `third_party/components.json` by
+`npm run notices`. `npm run verify` fails if a shipped artifact contains an
+unattributed script block, generated region or license banner, or if a vendored
+wasm binary stops matching its upstream sha256.
 
 ```
 webnoder-standalone.html      the generated, self-verifying single-file release artifact

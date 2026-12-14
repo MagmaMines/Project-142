@@ -90,7 +90,9 @@ const { launchBrowser, browserName, visible, laidOut } = require('./helpers/laun
     const ide = await browser.newPage();
     await ide.goto('http://127.0.0.1:' + ideServer.address().port + '/', { waitUntil: 'domcontentloaded' });
     assert.equal(await ide.locator('[data-webnoder-boot]').count(), 0, 'IDE page has no fullscreen startup screen');
-    await ide.waitForFunction(() => document.getElementById('commandStatus').textContent.includes('Ready'));
+    // Wait for the automation API AND the runtime, not just the status text (CI 49302906235: Firefox
+    // evaluated before boot had defined window.WebNoder while the static markup already said "Ready").
+    await ide.waitForFunction(() => typeof window.WebNoder === 'object' && document.getElementById('commandStatus').textContent.includes('Ready'));
     assert.equal(await ide.locator('[data-webnoder-boot]').count(), 0);
     console.log('PASS: IDE page startup never mounts the app loading screen');
     await ide.evaluate(async () => {

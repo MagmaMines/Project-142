@@ -17,6 +17,12 @@
  * loopback networking and JS/WASM fallbacks instead.
  *
  * Public surface: window.WebNoderKernel (see EMBEDDING.md).
+ *
+ * Third-party software in this file (MIT, ISC, BSD-3-Clause, Zlib, Apache-2.0):
+ * esbuild-wasm 0.25.12 (with the Go runtime), pako 2.1.0, semver 7.7.2,
+ * @noble/hashes 1.8.0, brotli-wasm 3.0.1 (with rust-brotli), Node.js v22.12.0
+ * lib/path.js and lib/querystring.js, and @rollup/wasm-node 4.68.2. Full
+ * license texts are in THIRD_PARTY_NOTICES.md, which ships alongside this file.
  */
 /* __WEBNODER_BOOT_SCREEN__ */
 /* __WEBNODER_WORKSPACE_STORE__ */

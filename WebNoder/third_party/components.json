@@ -1,0 +1,322 @@
+{
+  "format": "webnoder-third-party/1",
+  "note": "Every third-party component redistributed inside webnoder-standalone.html (IDE) or o/embed/webnoder-kernel.js (SDK). licenses/ holds verbatim upstream license files for the listed versions. `node tools/third-party-notices.mjs --check` fails when an IDE script block or generated runtime region has no owner here, a marker disappears from a shipped artifact, an unlisted license banner appears, a vendored wasm binary changes, or THIRD_PARTY_NOTICES.md / the IDE licenseText block are stale.",
+  "artifacts": {
+    "ide": "o/site/index.html",
+    "sdk": "o/embed/webnoder-kernel.js"
+  },
+  "components": [
+    {
+      "id": "codemirror",
+      "name": "CodeMirror",
+      "version": "5.65.16",
+      "license": "MIT",
+      "source": "https://www.npmjs.com/package/codemirror/v/5.65.16",
+      "shippedIn": [
+        "ide"
+      ],
+      "role": "Code editor (JS and CSS in the vendor bundle)",
+      "licenseFiles": [
+        "codemirror.txt"
+      ],
+      "markers": [
+        "CodeMirror"
+      ],
+      "blocks": [
+        "vendorBundle"
+      ],
+      "banners": []
+    },
+    {
+      "id": "xterm",
+      "name": "@xterm/xterm",
+      "version": "5.5.0",
+      "license": "MIT",
+      "source": "https://www.npmjs.com/package/@xterm/xterm/v/5.5.0",
+      "shippedIn": [
+        "ide"
+      ],
+      "role": "Terminal emulator (JS and CSS; the CSS header credits the jslinux vt100 it was forked from)",
+      "licenseFiles": [
+        "xterm.txt"
+      ],
+      "markers": [
+        "xterm"
+      ],
+      "blocks": [
+        "vendorBundle"
+      ],
+      "banners": [
+        "The xterm.js authors",
+        "Christopher Jeffrey",
+        "Fabrice Bellard"
+      ]
+    },
+    {
+      "id": "xterm-addon-fit",
+      "name": "@xterm/addon-fit",
+      "version": "0.10.0",
+      "license": "MIT",
+      "source": "https://www.npmjs.com/package/@xterm/addon-fit/v/0.10.0",
+      "shippedIn": [
+        "ide"
+      ],
+      "role": "Terminal sizing",
+      "licenseFiles": [
+        "xterm-addon-fit.txt"
+      ],
+      "markers": [
+        "FitAddon"
+      ],
+      "blocks": [
+        "vendorBundle"
+      ],
+      "banners": []
+    },
+    {
+      "id": "esbuild",
+      "name": "esbuild-wasm",
+      "version": "0.25.12",
+      "license": "MIT",
+      "source": "https://www.npmjs.com/package/esbuild-wasm/v/0.25.12",
+      "shippedIn": [
+        "ide",
+        "sdk"
+      ],
+      "role": "TypeScript/JSX transform and bundling (esbuild.wasm plus its browser API, unmodified)",
+      "licenseFiles": [
+        "esbuild.txt"
+      ],
+      "markers": [
+        "esbuildWasm",
+        "esbuildBrowser"
+      ],
+      "blocks": [
+        "esbuildWasm",
+        "esbuildBrowser"
+      ],
+      "banners": [],
+      "binaries": [
+        {
+          "block": "esbuildWasm",
+          "base64": true,
+          "gzip": true,
+          "sha256": "92c182cd141115f33ad08ad1d29b38f00f6292d38c3fe7ef85c11775407b54fb",
+          "upstream": "esbuild-wasm@0.25.12 esbuild.wasm"
+        }
+      ]
+    },
+    {
+      "id": "go",
+      "name": "Go runtime and standard library",
+      "version": "go1.23.12",
+      "license": "BSD-3-Clause",
+      "source": "https://github.com/golang/go/blob/go1.23.12/LICENSE",
+      "shippedIn": [
+        "ide",
+        "sdk"
+      ],
+      "role": "Compiled into esbuild.wasm (esbuild is written in Go; its only module dependency, golang.org/x/sys, is under the same license)",
+      "licenseFiles": [
+        "go.txt"
+      ],
+      "markers": [
+        "esbuildWasm"
+      ],
+      "blocks": [
+        "esbuildWasm"
+      ],
+      "banners": []
+    },
+    {
+      "id": "pako",
+      "name": "pako",
+      "version": "2.1.0",
+      "license": "MIT AND Zlib",
+      "source": "https://www.npmjs.com/package/pako/v/2.1.0",
+      "shippedIn": [
+        "ide",
+        "sdk"
+      ],
+      "role": "gzip/deflate for npm tarballs and node:zlib",
+      "licenseFiles": [
+        "pako.txt",
+        "pako-zlib.txt"
+      ],
+      "markers": [
+        "pako 2.1.0"
+      ],
+      "blocks": [
+        "pakoSource"
+      ],
+      "banners": [
+        "pako 2.1.0"
+      ]
+    },
+    {
+      "id": "semver",
+      "name": "semver",
+      "version": "7.7.2",
+      "license": "ISC",
+      "source": "https://www.npmjs.com/package/semver/v/7.7.2",
+      "shippedIn": [
+        "ide",
+        "sdk"
+      ],
+      "role": "npm version ranges (bundled as WebNoderSemver)",
+      "licenseFiles": [
+        "semver.txt"
+      ],
+      "markers": [
+        "var WebNoderSemver="
+      ],
+      "banners": []
+    },
+    {
+      "id": "noble-hashes",
+      "name": "@noble/hashes",
+      "version": "1.8.0",
+      "license": "MIT",
+      "source": "https://www.npmjs.com/package/@noble/hashes/v/1.8.0",
+      "shippedIn": [
+        "ide",
+        "sdk"
+      ],
+      "role": "Hash functions for node:crypto (bundled as WebNoderHashes)",
+      "licenseFiles": [
+        "noble-hashes.txt"
+      ],
+      "markers": [
+        "var WebNoderHashes=",
+        "noble-hashes - MIT License"
+      ],
+      "banners": [
+        "Paul Miller"
+      ]
+    },
+    {
+      "id": "brotli-wasm",
+      "name": "brotli-wasm",
+      "version": "3.0.1",
+      "license": "Apache-2.0",
+      "source": "https://www.npmjs.com/package/brotli-wasm/v/3.0.1",
+      "shippedIn": [
+        "ide",
+        "sdk"
+      ],
+      "role": "Brotli for node:zlib (pkg.node build, unmodified)",
+      "licenseFiles": [
+        "brotli-wasm.txt"
+      ],
+      "markers": [
+        "brotli-wasm 3.0.1"
+      ],
+      "regions": [
+        "brotli"
+      ],
+      "banners": [],
+      "crates": "brotli-wasm-crates.txt",
+      "binaries": [
+        {
+          "file": "o/compat/brotli/brotli_wasm_bg.wasm",
+          "sha256": "6d5e77ad86911b665421dc98e6cedecb0977637afe5cf73d574758d9a2cade90",
+          "upstream": "brotli-wasm@3.0.1 pkg.node/brotli_wasm_bg.wasm"
+        }
+      ]
+    },
+    {
+      "id": "rust-brotli",
+      "name": "brotli and brotli-decompressor (Rust crates, Dropbox rust-brotli)",
+      "version": "5.0.0 / 4.0.0",
+      "license": "BSD-3-Clause OR MIT",
+      "source": "https://github.com/dropbox/rust-brotli",
+      "shippedIn": [
+        "ide",
+        "sdk"
+      ],
+      "role": "Compiled into brotli_wasm_bg.wasm",
+      "licenseFiles": [
+        "rust-brotli-BSD-3-Clause.txt",
+        "rust-brotli-MIT.txt"
+      ],
+      "markers": [
+        "brotli-wasm 3.0.1"
+      ],
+      "regions": [
+        "brotli"
+      ],
+      "banners": []
+    },
+    {
+      "id": "nodejs",
+      "name": "Node.js (lib/path.js, lib/querystring.js, lib/internal/querystring.js)",
+      "version": "v22.12.0",
+      "license": "MIT",
+      "source": "https://github.com/nodejs/node/blob/v22.12.0/LICENSE",
+      "shippedIn": [
+        "ide",
+        "sdk"
+      ],
+      "role": "node:path and node:querystring (Node's own files, unmodified)",
+      "licenseFiles": [
+        "nodejs.txt"
+      ],
+      "markers": [
+        "Joyent, Inc. and other Node contributors"
+      ],
+      "regions": [
+        "node-path",
+        "node-querystring"
+      ],
+      "banners": [
+        "Joyent, Inc. and other Node contributors"
+      ]
+    },
+    {
+      "id": "rollup-wasm",
+      "name": "@rollup/wasm-node (Rollup's WebAssembly parser)",
+      "version": "4.68.2",
+      "license": "MIT",
+      "source": "https://www.npmjs.com/package/@rollup/wasm-node/v/4.68.2",
+      "shippedIn": [
+        "ide",
+        "sdk"
+      ],
+      "role": "Parser for projects that install Rollup or Vite (native.js and bindings_wasm, unmodified)",
+      "licenseFiles": [
+        "rollup.txt"
+      ],
+      "markers": [
+        "BEGIN generated: rollup-wasm"
+      ],
+      "regions": [
+        "rollup-wasm"
+      ],
+      "banners": [],
+      "crates": "rollup-wasm-crates.txt",
+      "binaries": [
+        {
+          "file": "o/compat/rollup-wasm/wasm-node/bindings_wasm_bg.wasm",
+          "sha256": "9f81870e4d63128da7ceb442998c4fd7afb93b97d5cd4010bd403d3c436dfe5e",
+          "upstream": "@rollup/wasm-node@4.68.2 dist/wasm-node/bindings_wasm_bg.wasm"
+        }
+      ]
+    }
+  ],
+  "ownCode": {
+    "blocks": [
+      "bootScreenSource",
+      "coiServiceWorkerSource",
+      "previewBridgeSource",
+      "runtimeFrameSource",
+      "runtimeSource",
+      "webnoder-build-manifest",
+      "licenseText"
+    ],
+    "regions": [
+      "wasi",
+      "compat-shims"
+    ],
+    "note": "WebNoder code: the runtime, kernel, preview bridge, service worker, WASI host (o/compat/wasi/host.js) and Tailwind/lightningcss shims (o/compat/tailwind)."
+  }
+}

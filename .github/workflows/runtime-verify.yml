@@ -74,7 +74,7 @@ jobs:
       - name: Acceptance with WebKit non-isolated frames emulated
         env:
           WEBNODER_EMULATE_NONISOLATED_FRAME: '1'
-        run: npm run e2e:acceptance -- --only loading,starter,recovery,sql-example
+        run: npm run e2e:acceptance -- --only loading,starter,recovery,sql-example,sync-process
 
   cross-browser:
     name: Runtime acceptance (${{ matrix.browser }})

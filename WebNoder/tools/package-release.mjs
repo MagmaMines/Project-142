@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { build as buildEmbed } from './build-embed.mjs';
 import { sdkFiles, integrationDocs, browserEvidenceFiles } from './sdk-files.mjs';
 import { root, verifyArtifact, ARTIFACT_NAME } from './build-standalone.mjs';
+import { run as auditNotices } from './third-party-notices.mjs';
 
 const outDir = path.resolve(process.argv[2] || path.join(root, 'dist', 'webnoder-candidate'));
 const artifactPath = path.join(root, ARTIFACT_NAME);
@@ -28,9 +29,13 @@ const embedPath = path.join(root, 'o', 'embed', 'webnoder-kernel.js');
 if (!fs.existsSync(embedPath)) throw new Error('embed bundle is missing; run node tools/build-embed.mjs');
 const embed = fs.readFileSync(embedPath);
 fs.writeFileSync(path.join(outDir, 'webnoder-kernel.js'), embed);
+/* The flat files carry third-party code too, so their notices travel with them. */
+const notices = auditNotices({ check: true });
+if (notices.problems.length) throw new Error('third-party notices are stale or incomplete:\n' + notices.problems.map(x => ' - ' + x).join('\n'));
+fs.copyFileSync(path.join(root, 'THIRD_PARTY_NOTICES.md'), path.join(outDir, 'THIRD_PARTY_NOTICES.md'));
 // Preserve the original flat global bundle and add a complete local-install
 // package. Keep o/embed + o/site relative paths intact for Node adapters.
-const checksumFiles = ['webnoder-standalone.html', 'webnoder-kernel.js'];
+const checksumFiles = ['webnoder-standalone.html', 'webnoder-kernel.js', 'THIRD_PARTY_NOTICES.md'];
 for (const source of packagedSources) {
   const target = path.join('sdk', source);
   fs.mkdirSync(path.dirname(path.join(outDir, target)), { recursive: true });
@@ -53,6 +58,7 @@ No runtime Node dependencies are required. The package includes TypeScript
 exports and Vite, Next, and Node server adapters. Native OS execution is not provided.
 
 License: proprietary — see LICENSE and TERMS_OF_SERVICE.md (© Beyoneer XYZ team).
+Third-party components and their licenses: THIRD_PARTY_NOTICES.md.
 
 Start with [WEB_IDE_INTEGRATION.md](WEB_IDE_INTEGRATION.md) and
 [API_REFERENCE.md](API_REFERENCE.md). The small example is
@@ -69,11 +75,13 @@ fs.writeFileSync(path.join(outDir, 'CANDIDATE-STATUS.txt'), [
   '',
   'INTERNAL CANDIDATE ONLY — NOT CLEARED FOR COMMERCIAL DISTRIBUTION.',
   `Package metadata declares private=${Boolean(pkg.private)} and license=${pkg.license || 'UNSET'} (proprietary — see LICENSE, (c) Beyoneer XYZ team).`,
-  'Product licensing is declared: proprietary under the WebNoder Proprietary License (LICENSE). Remaining release gates: confirm third-party redistribution notices and complete browser compatibility sign-off.',
+  'Product licensing is declared: proprietary under the WebNoder Proprietary License (LICENSE).',
+  `Third-party notices: THIRD_PARTY_NOTICES.md (${notices.components} components, verbatim upstream license texts, wasm binaries pinned to upstream sha256; audited by tools/third-party-notices.mjs --check). Not yet reviewed by counsel; the Rust crates inside the two wasm binaries are inventoried, not reproduced.`,
+  'Remaining release gates: legal review of THIRD_PARTY_NOTICES.md and real-device browser sign-off (branded Chrome/Edge, macOS/iOS Safari). Automated evidence covers headless Chromium, Firefox and WebKit on Linux only (BROWSER_TEST_RESULTS.json).',
   'This package proves artifact integrity only; it is not a security certification or a claim of full Node.js compatibility.'
 ].join('\n') + '\n');
 checksumFiles.push('CANDIDATE-STATUS.txt');
 fs.writeFileSync(path.join(outDir, 'SHA256SUMS'), checksumFiles.map(file => crypto.createHash('sha256').update(fs.readFileSync(path.join(outDir, file))).digest('hex') + '  ' + file.split(path.sep).join('/')).join('\n') + '\n');
 console.log(`verified candidate bundle: ${outDir}`);
 console.log(`version ${pkg.version}; sha256 ${digest}`);
-console.log('commercial release: licensing declared (proprietary, LICENSE); gated on third-party notices + browser sign-off — see CANDIDATE-STATUS.txt');
+console.log('commercial release: licensing declared (proprietary, LICENSE); third-party notices generated and audited; gated on legal review + real-device browser sign-off — see CANDIDATE-STATUS.txt');

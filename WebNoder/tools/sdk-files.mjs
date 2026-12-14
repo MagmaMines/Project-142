@@ -9,7 +9,7 @@ export const sdkFiles = [
   'o/site/coi-sw.js',
 ];
 export const integrationDocs = [
-  'LICENSE', 'TERMS_OF_SERVICE.md',
+  'LICENSE', 'THIRD_PARTY_NOTICES.md', 'TERMS_OF_SERVICE.md',
   'BROWSER_SUPPORT.md', 'API_REFERENCE.md', 'WEB_IDE_INTEGRATION.md', 'EMBEDDING.md',
   'WORKSPACE_RECOVERY.md', 'DEPLOYMENT.md', 'ENTERPRISE_READINESS.md', 'PRIVATE_REGISTRIES_AND_SSO.md',
 ];

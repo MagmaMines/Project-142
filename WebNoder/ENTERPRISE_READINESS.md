@@ -154,4 +154,6 @@ the [WebNoder Proprietary License](LICENSE). Use of the software and any
 related site is governed by the [Terms of Service](TERMS_OF_SERVICE.md).
 It is source-available for evaluation and production use as a dependency, not
 open source: redistribution, resale and rebranding of the Software itself are
-prohibited. Bundled third-party components keep their own licenses.
+prohibited. Bundled third-party components keep their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (generated and audited in CI by
+`tools/third-party-notices.mjs --check`).

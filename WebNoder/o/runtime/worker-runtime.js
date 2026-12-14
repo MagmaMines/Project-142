@@ -21482,6 +21482,7 @@ async function executeCommand(input, options) {
       const support = {
         runtime: 'WebNoder browser JS/WASM', nativeNode: false,
         sharedMemory: kernelSharesMemory(),
+        syncChildProcess: syncProcessMode(1000),
         virtualLoopback: true, nativeAddons: false, hostExecutables: false,
         externalRawSockets: false, hardCpuHeapIsolation: false,
         shell: 'supported POSIX-style subset; not bash',
@@ -21493,6 +21494,7 @@ async function executeCommand(input, options) {
         out('Runtime doctor · browser JS/WASM (not native Node.js)\n');
         out('Virtual HTTP/sockets: supported loopback subset\n');
         out('Shared memory: ' + (support.sharedMemory ? 'available' : 'unavailable; limited fallback') + '\n');
+        out('Synchronous child processes: ' + ({ 'kernel-shared-memory': 'available', relay: 'available (relay worker; this kernel frame is not cross-origin isolated)', unavailable: 'unavailable; use spawn/exec/fork' })[support.syncChildProcess] + '\n');
         out('Native addons, host executables, external raw sockets: unsupported\n');
         out('CPU/heap resource isolation: not enforced per project\n');
         out('Persistence: opt-in SDK IndexedDB checkpoints; export backups\n');
@@ -23337,10 +23339,39 @@ function captureWorker(file, args, options, callback) {
   }); return child;
 }
 const unsupportedSyncProcess = () => { throw virtualError('ERR_NOT_SUPPORTED', 'Synchronous child processes require cross-origin isolation (SharedArrayBuffer + Atomics.wait). Use spawn, exec, execFile or fork to run a real subprocess in a separate Web Worker.'); };
-function runSyncProcess(command, args, options = {}, { throwOnError = false } = {}) {
-  if (typeof SharedArrayBuffer === 'undefined' || typeof Atomics === 'undefined' || !kernelInfo.ctrlSab || !kernelInfo.threads) {
-    unsupportedSyncProcess();
+/* Sync relay (WebKit). When the kernel frame is not cross-origin isolated it cannot
+ * carry a SharedArrayBuffer (kernelInfo.ctrlSab is absent), but this worker can
+ * still share memory with a sibling worker the frame created. The kernel hands
+ * every process a MessagePort to that relay worker: execSync moves its SAB to
+ * the relay over the port, the kernel posts the result to the relay as plain
+ * bytes, and the relay writes it into the SAB and wakes this thread. A probe SAB
+ * posted at init proves the round trip before execSync relies on it. */
+let syncRelayPort = null, syncRelayProbe = null, syncRelayCounter = 0;
+function setupSyncRelay(port) {
+  syncRelayPort = null; syncRelayProbe = null;
+  if (!port || typeof port.postMessage !== 'function' || typeof SharedArrayBuffer !== 'function' || typeof Atomics !== 'object') return;
+  try {
+    const probe = new Int32Array(new SharedArrayBuffer(8));
+    port.postMessage({ type: 'sync-probe', sab: probe.buffer });
+    syncRelayPort = port; syncRelayProbe = probe;
+  } catch { syncRelayPort = null; syncRelayProbe = null; }
+}
+function syncRelayReady(waitMs = 3000) {
+  if (!syncRelayPort || !syncRelayProbe) return false;
+  if (Atomics.load(syncRelayProbe, 0) !== 1 && waitMs > 0) {
+    try { Atomics.wait(syncRelayProbe, 0, 0, waitMs); } catch { return false; }
   }
+  return Atomics.load(syncRelayProbe, 0) === 1;
+}
+function syncProcessMode(waitMs) {
+  if (typeof SharedArrayBuffer === 'undefined' || typeof Atomics === 'undefined' || !kernelInfo || !kernelInfo.threads) return 'unavailable';
+  if (kernelInfo.ctrlSab) return 'kernel-shared-memory';
+  return syncRelayReady(waitMs) ? 'relay' : 'unavailable';
+}
+function runSyncProcess(command, args, options = {}, { throwOnError = false } = {}) {
+  const syncMode = syncProcessMode();
+  if (syncMode === 'unavailable') unsupportedSyncProcess();
+  const viaRelay = syncMode === 'relay';
   options = options || {};
   if (options.detached || options.uid !== undefined || options.gid !== undefined || (options.serialization && options.serialization !== 'json')) {
     throw virtualError('ERR_NOT_SUPPORTED', 'Detached sessions, uid/gid changes and advanced IPC serialization are not supported.');
@@ -23384,9 +23415,13 @@ function runSyncProcess(command, args, options = {}, { throwOnError = false } = 
   const i32 = new Int32Array(syncSab, 0, 16);
   const u8 = new Uint8Array(syncSab);
   const transfer = depsBuf ? [depsBuf] : undefined;
+  const relayId = viaRelay ? kernelInfo.pid + ':' + (kernelInfo.threadId || 0) + ':' + (++syncRelayCounter) : undefined;
+  if (viaRelay) syncRelayPort.postMessage({ type: 'sync-sab', id: relayId, sab: syncSab });
   post({
     type: 'spawn-sync',
-    syncSab,
+    syncSab: viaRelay ? undefined : syncSab,
+    relayId,
+    capacity: sabBytes,
     command: childCommand,
     args: childArgs,
     cwd,
@@ -23684,6 +23719,7 @@ self.onmessage = async event => {
     if (message.type === 'init') {
       runtimeInitialised = true;
       kernelInfo = message.kernel || kernelInfo; CWD = kernelInfo.cwd || '/project';
+      if (kernelInfo && 'syncRelay' in kernelInfo) { const relayPort = kernelInfo.syncRelay; delete kernelInfo.syncRelay; setupSyncRelay(relayPort); }
       if (message.profiler) applyProfilerConfig(message.profiler);
       else if (kernelInfo && kernelInfo.profiler) applyProfilerConfig(kernelInfo.profiler);
       if (message.network) setNetworkConfig(message.network);

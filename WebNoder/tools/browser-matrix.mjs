@@ -12,6 +12,7 @@ export const root = fileURLToPath(new URL('../', import.meta.url));
 export const suites = [
   { id: 'loading', group: 'loading-lifecycle', file: 'loading-e2e.cjs', args: [] },
   { id: 'starter', group: 'sdk-files-commands', file: 'web-ide-starter-e2e.cjs', args: [] },
+  { id: 'sync-process', group: 'sdk-files-commands', file: 'sync-process-e2e.cjs', args: [] },
   { id: 'recovery', group: 'persistence-sql', file: 'workspace-recovery-e2e.cjs', args: [] },
   { id: 'ide-input', group: 'http-preview-input', file: 'ide-launch-input-e2e.cjs', args: [] },
   { id: 'react-api', group: 'frameworks', file: 'react-express-e2e.cjs', args: [] },

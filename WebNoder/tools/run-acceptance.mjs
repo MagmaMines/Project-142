@@ -23,6 +23,7 @@ export const acceptanceSuites = [
   { id: 'http-socket', file: 'http-socket-e2e.cjs' },
   { id: 'nuxt-dev', file: 'nuxt-dev-e2e.cjs' },
   { id: 'processes', file: 'processes-starter-e2e.cjs' },
+  { id: 'sync-process', file: 'sync-process-e2e.cjs' },
   { id: 'next-build-app', file: 'next-build-e2e.cjs', env: { NEXT_E2E_REBUILD: '1' } },
   { id: 'next-build-pages', file: 'next-build-e2e.cjs', env: { NEXT_E2E_TEMPLATE: 'next-pages-native' } },
   { id: 'portability', file: 'host-portability-e2e.cjs' },

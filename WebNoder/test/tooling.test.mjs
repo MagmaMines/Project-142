@@ -44,7 +44,10 @@ test('release candidate packaging includes integrity and explicit commercial blo
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const status = fs.readFileSync(path.join(out, 'CANDIDATE-STATUS.txt'), 'utf8');
     assert.match(status, /NOT CLEARED FOR COMMERCIAL DISTRIBUTION/);
-    assert.match(status, /browser compatibility sign-off/);
+    assert.match(status, /real-device browser sign-off/);
+    assert.match(status, /legal review of THIRD_PARTY_NOTICES\.md/);
+    assert.ok(fs.existsSync(path.join(out, 'THIRD_PARTY_NOTICES.md')), 'candidate ships third-party notices at its root');
+    assert.ok(fs.existsSync(path.join(out, 'sdk', 'THIRD_PARTY_NOTICES.md')), 'SDK package ships third-party notices');
     const artifact = fs.readFileSync(path.join(out, 'webnoder-standalone.html'));
     const expected = fs.readFileSync(path.join(root, 'webnoder-standalone.html'));
     assert.deepEqual(artifact, expected);
