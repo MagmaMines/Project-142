@@ -26,16 +26,16 @@ the README drifts from a recorded run.
 
   | Suite | Firefox 159.0 (`1736482` → `151e221` → `ff720ed` → `9742c31` → `e42a137` → `6abf41d` → `98b00e2`) | WebKit 27.2 (`1736482` → `151e221` → `ff720ed` → `98b00e2`) |
   | --- | --- | --- |
-  | host-portability · **pass** | pass · pass · pass · pass · pass · **pass** | pass · pass · pass · pass |
-  | http-socket · **pass** | pass · pass · pass · pass · pass · **pass** | pass · pass · pass · pass |
-  | starter · **pass** | pass · pass · pass · pass · pass · **pass** | fail · fail · fail · fail (preview heading never appeared) |
-  | recovery · **pass** | pass · pass · pass · pass · pass · **pass** | fail · pass · fail · fail (kernel frame silent for 600 s) |
-  | react-api · **pass** | fail · pass · pass · pass · pass · **pass** | pass · pass · pass · pass |
-  | nuxt · **pass** | fail · fail · fail · **pass** · **pass** · **pass** | pass · pass · pass · pass |
-  | sql-example · **pass** | fail · fail · fail · **pass** · **pass** · **pass** | fail · pass · fail · fail (timeout) |
-  | ide-input · **pass** | fail · fail · fail · fail · **pass** · **pass** | pass · pass · pass · pass |
-  | react-api-ide · **pass** | fail · fail · fail · fail · fail ("Runtime restarted", fixed after) · **pass** | fail · pass · fail ("Runtime restarted", fixed in `6abf41d`) · pass |
-  | loading · **pass** | fail · fail · fail · fail · fail (footer reported hidden, see below) · **pass** | fail · fail · fail · fail (kernel frame silent for 600 s) |
+  | host-portability | pass · pass · pass · pass · pass · **pass** · **pass** | pass · pass · pass · pass |
+  | http-socket | pass · pass · pass · pass · pass · **pass** · **pass** | pass · pass · pass · pass |
+  | starter | pass · pass · pass · pass · pass · **pass** · **pass** | fail · fail · fail · fail (preview heading never appeared) |
+  | recovery | pass · pass · pass · pass · pass · **pass** · **pass** | fail · pass · fail · fail (kernel frame silent for 600 s) |
+  | react-api | fail · pass · pass · pass · pass · **pass** · **pass** | pass · pass · pass · pass |
+  | nuxt | fail · fail · fail · **pass** · **pass** · **pass** · **pass** | pass · pass · pass · pass |
+  | sql-example | fail · fail · fail · **pass** · **pass** · **pass** · **pass** | fail · pass · fail · fail (timeout) |
+  | ide-input | fail · fail · fail · fail · **pass** · **pass** · **pass** | pass · pass · pass · pass |
+  | react-api-ide | fail · fail · fail · fail · fail ("Runtime restarted", fixed after) · **pass** · **pass** | fail · pass · fail ("Runtime restarted", fixed in `6abf41d`) · pass |
+  | loading | fail · fail · fail · fail · fail (footer reported hidden, see below) · **pass** · **pass** | fail · fail · fail · fail (kernel frame silent for 600 s) |
 
   Diagnosed and fixed since those runs:
 
