@@ -11,20 +11,17 @@
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
-const http = require('node:http');
 const { launchBrowser, waitForIdeReady, browserName } = require('./helpers/launch.cjs');
 
 const ACCEPTED = [{ rule: 'scrollable-region-focusable', target: '.CodeMirror-scroll' }];
 const axeSource = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8');
 
 (async () => {
-  const site = path.resolve(__dirname, '../../o/site');
-  const server = http.createServer((req, res) => {
-    const file = req.url.split('?')[0] === '/coi-sw.js' ? 'coi-sw.js' : 'index.html';
-    res.setHeader('content-type', file.endsWith('.js') ? 'text/javascript' : 'text/html');
-    res.end(fs.readFileSync(path.join(site, file)));
-  });
+  // The deployment configuration (netlify.toml headers + coi-sw.js): the page is
+  // cross-origin isolated from the first load, so the service worker's one-time
+  // isolation reload never lands in the middle of an audit (WebKit, CI 49551914985).
+  const { createServer } = await import('../../tools/serve-static.mjs');
+  const server = createServer();
   await new Promise(resolve => server.listen(0, '0.0.0.0', resolve));
   let browser;
   try {
@@ -36,6 +33,7 @@ const axeSource = fs.readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8'
     await page.goto('http://127.0.0.1:' + server.address().port + '/');
     await waitForIdeReady(page, 90000);
     await page.waitForFunction(() => !document.querySelector('#run').disabled);
+    assert.equal(await page.evaluate(() => window.crossOriginIsolated), true, 'served with the deployment isolation headers');
 
     // ---- axe in every state -------------------------------------------------
     const failures = [];
