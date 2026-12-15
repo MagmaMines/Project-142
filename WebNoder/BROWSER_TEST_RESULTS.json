@@ -126,19 +126,247 @@
     },
     {
       "name": "firefox",
-      "version": null,
-      "status": "blocked",
-      "verifiedGroups": [],
-      "tests": [],
-      "reason": "Browser could not launch in this environment; no runtime support result. Install its Playwright browser and system dependencies."
+      "version": "159.0",
+      "status": "passed",
+      "verifiedGroups": [
+        "loading-lifecycle",
+        "sdk-files-commands",
+        "persistence-sql",
+        "http-preview-input",
+        "frameworks",
+        "host-portability",
+        "ide-accessibility",
+        "sdk-api"
+      ],
+      "tests": [
+        {
+          "id": "loading",
+          "group": "loading-lifecycle",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6509
+        },
+        {
+          "id": "starter",
+          "group": "sdk-files-commands",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 5298
+        },
+        {
+          "id": "sync-process",
+          "group": "sdk-files-commands",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 2656
+        },
+        {
+          "id": "recovery",
+          "group": "persistence-sql",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 5075
+        },
+        {
+          "id": "ide-input",
+          "group": "http-preview-input",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6961
+        },
+        {
+          "id": "react-api",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 8894
+        },
+        {
+          "id": "react-api-ide",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 11172
+        },
+        {
+          "id": "sql-example",
+          "group": "persistence-sql",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 34463
+        },
+        {
+          "id": "http-socket",
+          "group": "http-preview-input",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 1945
+        },
+        {
+          "id": "nuxt",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 34824
+        },
+        {
+          "id": "host-portability",
+          "group": "host-portability",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6260
+        },
+        {
+          "id": "ide-accessibility",
+          "group": "ide-accessibility",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6116
+        },
+        {
+          "id": "sdk-embed",
+          "group": "sdk-api",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 3169
+        },
+        {
+          "id": "sdk-api-contract",
+          "group": "sdk-api",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6887
+        }
+      ],
+      "recordedBy": "GitHub Actions run 49600804856",
+      "environment": {
+        "platform": "linux",
+        "arch": "x64",
+        "node": "v22.23.5",
+        "playwright": "1.65.1"
+      }
     },
     {
       "name": "webkit",
-      "version": null,
-      "status": "blocked",
-      "verifiedGroups": [],
-      "tests": [],
-      "reason": "Browser could not launch in this environment; no runtime support result. Install its Playwright browser and system dependencies."
+      "version": "27.2",
+      "status": "passed",
+      "verifiedGroups": [
+        "loading-lifecycle",
+        "sdk-files-commands",
+        "persistence-sql",
+        "http-preview-input",
+        "frameworks",
+        "host-portability",
+        "ide-accessibility",
+        "sdk-api"
+      ],
+      "tests": [
+        {
+          "id": "loading",
+          "group": "loading-lifecycle",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 7938
+        },
+        {
+          "id": "starter",
+          "group": "sdk-files-commands",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 4344
+        },
+        {
+          "id": "sync-process",
+          "group": "sdk-files-commands",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 2402
+        },
+        {
+          "id": "recovery",
+          "group": "persistence-sql",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 4810
+        },
+        {
+          "id": "ide-input",
+          "group": "http-preview-input",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 7235
+        },
+        {
+          "id": "react-api",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 9759
+        },
+        {
+          "id": "react-api-ide",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 13902
+        },
+        {
+          "id": "sql-example",
+          "group": "persistence-sql",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 40720
+        },
+        {
+          "id": "http-socket",
+          "group": "http-preview-input",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 1404
+        },
+        {
+          "id": "nuxt",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 34977
+        },
+        {
+          "id": "host-portability",
+          "group": "host-portability",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 5642
+        },
+        {
+          "id": "ide-accessibility",
+          "group": "ide-accessibility",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 9275
+        },
+        {
+          "id": "sdk-embed",
+          "group": "sdk-api",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 2666
+        },
+        {
+          "id": "sdk-api-contract",
+          "group": "sdk-api",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6356
+        }
+      ],
+      "recordedBy": "GitHub Actions run 49600804856",
+      "environment": {
+        "platform": "linux",
+        "arch": "x64",
+        "node": "v22.23.5",
+        "playwright": "1.65.1"
+      }
     }
   ]
 }
