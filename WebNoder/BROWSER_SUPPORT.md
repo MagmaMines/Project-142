@@ -18,24 +18,32 @@ the README drifts from a recorded run.
 This section is the single record of CI run history; other documents link
 here instead of repeating counts.
 
-- **Firefox 159: 14 of 15 CI runs green.** Green: 49225667631 (`6abf41d`),
+- **Firefox 159: 16 of 18 CI runs green.** Green: 49225667631 (`6abf41d`),
   49228005460 (`98b00e2`), 49232157352 (`99e1063`), 49242517394 (`72a8224`),
   49245096126 (`fe06a42`), 49247126518 (`d316e60`), 49307796783 (`1a48dec`),
   49310310196 (`1f6e2e8`), 49519715146 (`5b8902a`, 11/11), 49522880633
   (`b88b26b`, 11/11), 49536193971 (`3f3f5eb`, 11/11), 49538109109 (`7626057`,
   11/11), 49551914985 (`7a3de7d`, 12/12 with the new `ide-accessibility` suite),
-  49555196219 (`7abe55a`, 12/12).
-  The one failure (49302906235 at `12a9e47`, loading suite) was a test
-  race, not a runtime fault. The IDE's static markup already said "Ready" before
-  boot had defined `window.WebNoder`. The IDE now says "Starting…" until the
-  runtime is ready, and the test waits for the API. Every run since is green.
-- **WebKit 27.2 (Safari's engine): 10 of 11 CI runs green since the
-  cross-origin-isolation fixes below; every runtime suite passed in all 11.** 49245096126 (`fe06a42`), 49247126518
+  49555196219 (`7abe55a`, 12/12), 49557336220 (`87a8fb5`, 12/12), 49585219718
+  (`ee89f36`, 14/14 with the new `sdk-embed` and `sdk-api-contract` suites).
+  Failure 49302906235 (`12a9e47`, loading suite) was a test race, not a
+  runtime fault. The IDE's static markup already said "Ready" before boot had
+  defined `window.WebNoder`. The IDE now says "Starting…" until the runtime is
+  ready, and the test waits for the API. Failure 49579132398 (`0deb350`) was
+  the new `sdk-api-contract` suite finding a real runtime bug on all three
+  engines: a command waiting on a readline prompt finished before its answer
+  arrived. The other 13 suites passed. Fixed in `ee89f36` (see
+  [API_REFERENCE.md](API_REFERENCE.md), `sendInput`).
+- **WebKit 27.2 (Safari's engine): 12 of 14 CI runs green since the
+  cross-origin-isolation fixes below.** 49245096126 (`fe06a42`), 49247126518
   (`d316e60`) and 49302906235 (`12a9e47`): 10/10 each; 49307796783 (`1a48dec`),
   49310310196 (`1f6e2e8`), 49519715146 (`5b8902a`), 49522880633 (`b88b26b`) and
   49536193971 (`3f3f5eb`): 11/11 including `sync-process`; 49538109109
   (`7626057`): 11/11; 49555196219 (`7abe55a`): 12/12 including
-  `ide-accessibility`. The one failure, 49551914985 (`7a3de7d`), was the new
+  `ide-accessibility`; 49557336220 (`87a8fb5`): 12/12; 49585219718 (`ee89f36`):
+  14/14 including `sdk-embed` and `sdk-api-contract`. Failure 49579132398
+  (`0deb350`) was the same real stdin bug the new API contract found on every
+  engine (see Firefox above). Failure 49551914985 (`7a3de7d`) was the new
   `ide-accessibility` suite's own harness: it served `coi-sw.js` without
   COOP/COEP, so the IDE's designed one-time isolation reload destroyed the page
   during the first axe pass. All 11 runtime suites passed in that run. The suite
