@@ -29,6 +29,7 @@
     "compat:write": "node tools/compat-report.mjs --write",
     "heavy-deps": "node --max-old-space-size=3000 tools/heavy-deps.mjs",
     "differential": "node tools/node-differential.mjs",
+    "fidelity": "node tools/node-fidelity.mjs",
     "matrix": "node tools/framework-matrix.mjs",
     "matrix:write": "node tools/framework-matrix.mjs --write",
     "matrix:check": "node tools/framework-matrix.mjs --check",

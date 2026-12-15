@@ -249,7 +249,7 @@
     },
     {
       "id": "nodejs",
-      "name": "Node.js (lib/path.js, lib/querystring.js, lib/internal/querystring.js)",
+      "name": "Node.js (lib/path.js, lib/querystring.js, lib/internal/querystring.js; adapted ports of util.inspect, util.isDeepStrictEqual and assert)",
       "version": "v22.12.0",
       "license": "MIT",
       "source": "https://github.com/nodejs/node/blob/v22.12.0/LICENSE",
@@ -257,7 +257,7 @@
         "ide",
         "sdk"
       ],
-      "role": "node:path and node:querystring (Node's own files, unmodified)",
+      "role": "node:path and node:querystring (Node's own files, unmodified, v22.12.0); util.inspect, deep-equality and node:assert messages/diffs (adapted ports of lib/internal/util/inspect.js, lib/internal/util/comparisons.js, lib/assert.js, lib/internal/assert/assertion_error.js, myers_diff.js, utils.js and error_source.js at v22.22.3)",
       "licenseFiles": [
         "nodejs.txt"
       ],
@@ -266,7 +266,9 @@
       ],
       "regions": [
         "node-path",
-        "node-querystring"
+        "node-querystring",
+        "node-inspect",
+        "node-assert"
       ],
       "banners": [
         "Joyent, Inc. and other Node contributors"

@@ -368,8 +368,10 @@ self.fetch = (input, init = {}) => {
   pendingFetches.set(__fetchId, entrySeq);
   return runtimeFetch(input, init, { allowKernelHttp: false }).finally(() => pendingFetches.delete(__fetchId));
 };
-let outputStart=performance.now(), outputBytes=0, outputWarned=false;
-function emitOutput(type, value){const now=performance.now();if(now-outputStart>1000){outputStart=now;outputBytes=0;outputWarned=false;}const text=String(value).slice(0,32768);outputBytes+=text.length;if(outputBytes<131072)post({type,data:text});else if(!outputWarned){outputWarned=true;post({type:'stderr',data:'\n[output throttled: 128 KiB per second · pipe through head/tail or redirect with > file to keep the full output]\n'});}}
+/* Terminal output budget: 128 KiB per second, reset for every new command line
+ * so one noisy command cannot swallow the next command's output. */
+let outputStart=performance.now(), outputBytes=0, outputWarned=false, outputSeq=-1;
+function emitOutput(type, value){const now=performance.now();let seq=0;try{seq=entrySeq;}catch{/* before the shell state exists */}if(now-outputStart>1000||outputSeq!==seq){outputStart=now;outputBytes=0;outputWarned=false;outputSeq=seq;}const text=String(value).slice(0,32768);outputBytes+=text.length;if(outputBytes<131072)post({type,data:text});else if(!outputWarned){outputWarned=true;post({type:'stderr',data:'\n[output throttled: 128 KiB per second · pipe through head/tail or redirect with > file to keep the full output]\n'});}}
 let shellCapture=null; // set by the shell while a pipeline stage is captured
 /* Captures nest, but lines in one realm can also overlap (two in-realm child
  * lines awaiting at once). Restoring "whatever was current when I started"
@@ -732,6 +734,7 @@ PATH.posix = PATH;
 /* ---------- Buffer ---------- */
 const isArrayBufferLike = v => Boolean(v && typeof v === 'object' && !ArrayBuffer.isView(v) && (v instanceof ArrayBuffer || (typeof SharedArrayBuffer !== 'undefined' && v instanceof SharedArrayBuffer) || Object.prototype.toString.call(v) === '[object ArrayBuffer]' || Object.prototype.toString.call(v) === '[object SharedArrayBuffer]'));
 const HEX_BYTE=Array.from({length:256},(_,i)=>i.toString(16).padStart(2,'0'));
+function validateBufferSize(size){if(typeof size!=='number')throw nodeArgTypeError('size','of type number',size);if(!(size>=0&&size<=9007199254740991))throw nodeOutOfRangeError('size','>= 0 && <= 9007199254740991',size);}
 class Buffer extends Uint8Array {
   /* Legacy `new Buffer(string[, encoding])` (archiver-utils, older
    * request/form-data stacks): a TypedArray would read the string as a
@@ -757,16 +760,23 @@ class Buffer extends Uint8Array {
     if(ArrayBuffer.isView(v)){ const u=new Uint8Array(v.buffer,v.byteOffset,v.byteLength), b=new Buffer(u.length); b.set(u); return b; }
     if(Array.isArray(v)||v&&typeof v==='object'&&Number.isFinite(v.length)){ const b=new Buffer(v.length>>>0); for(let i=0;i<b.length;i++)b[i]=Number(v[i])||0; return b; }
     if(v&&v.type==='Buffer'&&Array.isArray(v.data)) return Buffer.from(v.data);
-    return new Buffer(0);
+    // Node: objects convert through valueOf() or Symbol.toPrimitive; anything else is a TypeError.
+    if(v!==null&&typeof v==='object'){
+      const valueOf=typeof v.valueOf==='function'?v.valueOf():undefined;
+      if(valueOf!=null&&valueOf!==v&&(typeof valueOf==='string'||typeof valueOf==='object'))return Buffer.from(valueOf,enc,length);
+      if(typeof v[Symbol.toPrimitive]==='function'){const primitive=v[Symbol.toPrimitive]('string');if(typeof primitive==='string')return Buffer.from(primitive,enc);}
+    }
+    throw nodeArgTypeError('The first argument','of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object',v);
   }
   static alloc(n,fill=0,encoding='utf8'){
+    validateBufferSize(n);
     const b=new Buffer(n);
     if(typeof fill==='number'){b.fill(fill);return b;}
     const pat=Buffer.from(String(fill),encoding); if(!pat.length)return b;
     for(let i=0;i<b.length;i++)b[i]=pat[i%pat.length]; return b;
   }
-  static allocUnsafe(n){return new Buffer(n);}
-  static allocUnsafeSlow(n){return new Buffer(n);}
+  static allocUnsafe(n){validateBufferSize(n);return new Buffer(n);}
+  static allocUnsafeSlow(n){validateBufferSize(n);return new Buffer(n);}
   static concat(list,len){len=len??list.reduce((a,b)=>a+b.length,0);const b=new Buffer(len);let o=0;for(const x of list){const u=Buffer.from(x);if(o>=len)break;b.set(u.subarray(0,Math.min(u.length,len-o)),o);o+=u.length;}return b;}
   static isBuffer(b){return b instanceof Buffer;}
   static byteLength(s,enc='utf8'){return typeof s==='string'?Buffer.from(s,enc).length:s&&s.byteLength!==undefined?s.byteLength:s&&s.length||0;}
@@ -2039,7 +2049,7 @@ function notifyFilesystem(p){for(const w of fsWatchers){const rel=p===w.path?'.'
 }
 function openSync(p,flags='r'){p=resolve(p);const f=typeof flags==='number'?flags:null;const text=typeof flags==='string'?flags:'';const isCreate=f!==null?!!(f&64):(text.includes('w')||text.includes('a'));const isExcl=f!==null?!!(f&128):text.includes('x');const isTrunc=f!==null?!!(f&512):text.includes('w');const isAppend=f!==null?!!(f&1024):text.includes('a');const isWrite=f!==null?!!(f&(1|2)):(text.includes('w')||text.includes('a')||text.includes('+'));if(FS[p]&&isCreate&&isExcl)throw fsError('EEXIST','open',p);if(!FS[p]&&!isCreate)throw fsError('ENOENT','open',p);if(FS[p]?.d){if(isWrite||isTrunc)throw fsError('EISDIR','open',p);}else{if(f!==null&&(f&65536))throw fsError('ENOTDIR','open',p);if(!FS[p]||isTrunc)writeFileSync(p,'');}const fd=nextFd++;FS_FDS.set(fd,{path:p,pos:(!FS[p]?.d&&isAppend)?readFileSync(p).length:0,flags:f!==null?f:text,dir:!!FS[p]?.d});return fd;}
 function fdEntry(fd){const x=FS_FDS.get(fd);if(!x)throw Object.assign(new Error('EBADF: bad file descriptor'),{code:'EBADF'});return x;}
-function closeSync(fd){if(!FS_FDS.has(fd))throw Object.assign(new Error('EBADF: bad file descriptor'),{code:'EBADF'});FS_FDS.delete(fd);}
+function closeSync(fd){if(typeof fd!=='number')throw nodeArgTypeError('fd','of type number',fd);if(!FS_FDS.has(fd))throw fsError('EBADF','close');FS_FDS.delete(fd);}
 function readSync(fd,buffer,offset=0,length=buffer.length-offset,position=null){const x=fdEntry(fd),data=readFileSync(x.path),pos=position===null?x.pos:position,n=Math.max(0,Math.min(length,data.length-pos));buffer.set(data.subarray(pos,pos+n),offset);if(position===null)x.pos+=n;return n;}
 function writeSync(fd,data,a,b,c){let bytes,offset=0,length,position=null;if(typeof data==='string'){position=typeof a==='number'?a:null;bytes=Buffer.from(data,typeof b==='string'?b:'utf8');length=bytes.length;}else{bytes=Buffer.from(data);offset=Number(a)||0;length=Number.isFinite(b)?b:bytes.length-offset;position=typeof c==='number'?c:null;bytes=bytes.subarray(offset,offset+length);}if(fd===1||fd===2){writeFileSync(fd,bytes);return bytes.length;}const x=fdEntry(fd);const old=readFileSync(x.path),pos=position===null?x.pos:position,outbuf=Buffer.alloc(Math.max(old.length,pos+bytes.length));outbuf.set(old);outbuf.set(bytes,pos);writeFileSync(x.path,outbuf);if(position===null)x.pos=pos+bytes.length;return bytes.length;}
 function watchFs(p,options,callback){if(typeof options==='function'){callback=options;options={};}const w=new EventEmitter();w.entrySeq=entrySeq;w.path=resolve(p);w.recursive=!!(options&&options.recursive);w.callback=callback;w.closed=false;w.close=()=>{w.closed=true;fsWatchers.delete(w);};w.ref=()=>w;w.unref=()=>w;fsWatchers.add(w);return w;}
@@ -2198,7 +2208,39 @@ function loadNativeFallback(file){
 // libuv reports a negative errno next to the code string; programmes branch on
 // both, and `util.getSystemErrorName(err.errno)` needs the number.
 const ERRNO_NUMBERS={EPERM:1,ENOENT:2,ESRCH:3,EINTR:4,EIO:5,ENXIO:6,E2BIG:7,ENOEXEC:8,EBADF:9,ECHILD:10,EAGAIN:11,ENOMEM:12,EACCES:13,EFAULT:14,EBUSY:16,EEXIST:17,EXDEV:18,ENODEV:19,ENOTDIR:20,EISDIR:21,EINVAL:22,ENFILE:23,EMFILE:24,ENOTTY:25,ETXTBSY:26,EFBIG:27,ENOSPC:28,ESPIPE:29,EROFS:30,EMLINK:31,EPIPE:32,EDOM:33,ERANGE:34,EDEADLK:35,ENAMETOOLONG:36,ENOLCK:37,ENOSYS:38,ENOTEMPTY:39,ELOOP:40,EPROTO:71,EBADMSG:74,ENOTSOCK:88,EMSGSIZE:90,EOPNOTSUPP:95,ENOTSUP:95,EAFNOSUPPORT:97,EADDRINUSE:98,EADDRNOTAVAIL:99,ENETDOWN:100,ENETUNREACH:101,ECONNABORTED:103,ECONNRESET:104,ENOTCONN:107,ETIMEDOUT:110,ECONNREFUSED:111,EHOSTUNREACH:113,EALREADY:114,EINPROGRESS:115};
-function fsError(code,syscall,p){const e=new Error(code+': '+({ENOENT:'no such file or directory',EISDIR:'illegal operation on a directory',ENOTDIR:'not a directory',EEXIST:'file already exists',ENOTEMPTY:'directory not empty'}[code]||'filesystem error')+', '+syscall+' '+JSON.stringify(p));e.code=code;e.errno=ERRNO_NUMBERS[code]? -ERRNO_NUMBERS[code] : e.errno;e.syscall=syscall;e.path=p;return e;}
+/* Node-faithful errors. Messages, property order and codes are copied from
+   Node 22 (lib/internal/errors.js) because IDE problem matchers, test runners and
+   user code parse them: `ENOENT: no such file or directory, open '/a'`,
+   `TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be ...`. */
+const FS_ERROR_TEXT={EPERM:'operation not permitted',ENOENT:'no such file or directory',EIO:'i/o error',EBADF:'bad file descriptor',EAGAIN:'resource temporarily unavailable',EACCES:'permission denied',EBUSY:'resource busy or locked',EEXIST:'file already exists',EXDEV:'cross-device link not permitted',ENOTDIR:'not a directory',EISDIR:'illegal operation on a directory',EINVAL:'invalid argument',EMFILE:'too many open files',EFBIG:'file too large',ENOSPC:'no space left on device',EROFS:'read-only file system',ENAMETOOLONG:'name too long',ENOTEMPTY:'directory not empty',ELOOP:'too many symbolic links encountered',ENOSYS:'function not implemented',ENOTSUP:'operation not supported on socket',ECANCELED:'operation canceled'};
+/** Node's uvException: `CODE: description, syscall 'path' -> 'dest'`, own keys errno, code, syscall, path, dest. */
+function fsError(code,syscall,p,dest){let m=code+': '+(FS_ERROR_TEXT[code]||'unknown error')+', '+syscall;if(p!==undefined)m+=" '"+p+"'";if(dest!==undefined)m+=" -> '"+dest+"'";const e=new Error(m);e.errno=ERRNO_NUMBERS[code]?-ERRNO_NUMBERS[code]:undefined;e.code=code;e.syscall=syscall;if(p!==undefined)e.path=p;if(dest!==undefined)e.dest=dest;return e;}
+/** Node's determineSpecificType(): the "Received ..." tail of argument errors. */
+function nodeReceived(value){
+  if(value===null)return 'null';if(value===undefined)return 'undefined';
+  switch(typeof value){
+    case 'bigint':return 'type bigint ('+value+'n)';
+    case 'number':return 'type number ('+(Object.is(value,-0)?'-0':String(value))+')';
+    case 'boolean':return 'type boolean ('+value+')';
+    case 'symbol':return 'type symbol ('+String(value)+')';
+    case 'function':return 'function '+value.name;
+    case 'object':if(value.constructor&&'name' in value.constructor)return 'an instance of '+value.constructor.name;return typeof UTIL!=='undefined'?UTIL.inspect(value,{depth:-1}):String(value);
+    case 'string':{let v=value.length>28?value.slice(0,25)+'...':value;return v.indexOf("'")===-1?"type string ('"+v+"')":'type string ('+JSON.stringify(v)+')';}
+  }
+  return String(value);
+}
+/** A Node internal error: `Base [CODE]: message` in the stack and toString, own key `code`. */
+function nodeCodedError(Base,code,message){const e=new Base(message);Object.defineProperty(e,'name',{value:Base.prototype.name+' ['+code+']',configurable:true,writable:true,enumerable:false});void e.stack;delete e.name;e.code=code;Object.defineProperty(e,'toString',{value(){return this.name+' ['+code+']: '+this.message;},configurable:true,writable:true,enumerable:false});return e;}
+function nodeArgTypeError(name,expected,value){const label=/ argument$/.test(name)?name:'The "'+name+'" '+(name.includes('.')?'property':'argument');return nodeCodedError(TypeError,'ERR_INVALID_ARG_TYPE',label+' must be '+expected+'. Received '+nodeReceived(value));}
+function nodeOutOfRangeError(name,range,value){let shown=String(value);if(Number.isInteger(value)&&Math.abs(value)>2**32){shown=String(Math.abs(value)).replace(/\B(?=(\d{3})+(?!\d))/g,'_');if(value<0)shown='-'+shown;}return nodeCodedError(RangeError,'ERR_OUT_OF_RANGE','The value of "'+name+'" is out of range. It must be '+range+'. Received '+shown);}
+/** Node's validatePort for listen(): integers 0..65535 (or digit strings); otherwise ERR_SOCKET_BAD_PORT. */
+function nodeValidatePort(port,name='options.port'){if((typeof port!=='number'&&typeof port!=='string')||(typeof port==='string'&&port.trim().length===0)||+port!==(+port>>>0)||port>0xFFFF)throw nodeCodedError(RangeError,'ERR_SOCKET_BAD_PORT',name+' should be >= 0 and < 65536. Received '+nodeReceived(port)+'.');return +port;}
+/** Node's SystemError (ERR_FS_EISDIR and friends): `Path is a directory: rm returned EISDIR (is a directory) /p`. */
+class SystemError extends Error{
+  constructor(key,prefix,context){let m=prefix+': '+context.syscall+' returned '+context.code+' ('+context.message+')';if(context.path!==undefined)m+=' '+context.path;if(context.dest!==undefined)m+=' => '+context.dest;super(m);Object.defineProperty(this,'name',{value:'SystemError ['+key+']',configurable:true,writable:true,enumerable:false});void this.stack;delete this.name;this.code=key;this.info=context;this.errno=context.errno;this.syscall=context.syscall;if(context.path!==undefined)this.path=context.path;if(context.dest!==undefined)this.dest=context.dest;}
+  toString(){return this.name+' ['+this.code+']: '+this.message;}
+}
+Object.defineProperty(SystemError.prototype,'name',{value:'SystemError',configurable:true,writable:true,enumerable:false});
 function resolveSymlinkTarget(p, entry, seen = new Set()){
   let cur = p, e = entry;
   for (let hops = 0; e && typeof e.link === 'string'; hops++) {
@@ -2255,7 +2297,7 @@ function readFileSync(p, opt){
     if (!resolved) throw fsError('ENOENT', 'open', p);
     e = FS[resolved];
   }
-  if (e.d) throw fsError('EISDIR','read',p);
+  if (e.d) throw fsError('EISDIR','read');
   const enc = typeof opt==='string'?opt:opt&&opt.encoding;
   // `readFileSync(p, 'utf16le')` used to decode as UTF-8: the bytes were right
   // and the string was garbage, so config files read with an explicit encoding
@@ -2377,8 +2419,8 @@ function writeFileSync(p,data,options){
     return;
   }
   if (p === 0) throw fsError('EBADF', 'write', '0');
-  p=resolve(p);if(FS[p]?.d)throw fsError('EISDIR','write',p);
-  if(!FS[dirname(p)]?.d)throw fsError('ENOENT','write',p);
+  p=resolve(p);if(FS[p]?.d)throw fsError('EISDIR','open',p);
+  if(!FS[dirname(p)]?.d){let up=dirname(p);while(up!=='/'&&!FS[up])up=dirname(up);throw fsError(FS[up]&&!FS[up].d?'ENOTDIR':'ENOENT','open',p);}
   const encoding=typeof options==='string'?options:options?.encoding;
   const content=typeof data==='string'&&(!encoding||/^utf-?8$/i.test(encoding))?data:typeof data==='string'?Buffer.from(data,encoding):Buffer.from(data);
   const entry={c:content,m:Date.now()};const size=contentSize(entry);
@@ -2439,7 +2481,7 @@ function rmrf(p){p=resolve(p);for(const k of Object.keys(FS))if(k===p||k.startsW
 function mkdirSync(p,opt={}){p=resolve(p);if(FS[p]){if(opt&&opt.recursive&&FS[p].d)return undefined;throw fsError('EEXIST','mkdir',p);}const par=dirname(p);if(!FS[par]||!FS[par].d){if(opt&&opt.recursive){/* Node returns the first directory it had to create, undefined if none. */const missing=[];let cur='';for(const part of p.split('/').filter(Boolean)){cur+='/'+part;if(!FS[cur])missing.push(cur);}mkdirp(p);return missing[0];}throw fsError(FS[par]?'ENOTDIR':'ENOENT','mkdir',p);}FS[p]={d:true,m:Date.now(),mode:0o755};mark(p);if(!p.startsWith('/.webnoder/'))wsEntries++;return undefined;}
 function unlinkSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','unlink',p);if(FS[p].d&&typeof FS[p].link!=='string')throw fsError('EISDIR','unlink',p);delete FS[p];mark(p);invalidateWsUsage();}
 function rmdirSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','rmdir',p);if(!FS[p].d)throw fsError('ENOTDIR','rmdir',p);if(readdirSync(p).length)throw fsError('ENOTEMPTY','rmdir',p);delete FS[p];mark(p);invalidateWsUsage();}
-function rmSync(p,opt={}){p=resolve(p);if(!FS[p]){if(opt.force)return;throw fsError('ENOENT','rm',p);}if(FS[p].d&&typeof FS[p].link!=='string'&&readdirSync(p).length&&!opt.recursive)throw fsError('ENOTEMPTY','rm',p);rmrf(p);}
+function rmSync(p,opt={}){p=resolve(p);opt=opt||{};if(!FS[p]){if(opt.force)return;throw fsError('ENOENT','lstat',p);}if(FS[p].d&&typeof FS[p].link!=='string'&&!opt.recursive)throw new SystemError('ERR_FS_EISDIR','Path is a directory',{code:'EISDIR',message:'is a directory',path:p,syscall:'rm',errno:21});rmrf(p);}
 const realpathSyncFn=p=>{
   const start=resolve(p);
   const e=FS[start];
@@ -2456,7 +2498,7 @@ const FSMOD = {
   openSync,closeSync,readSync,writeSync,fstatSync:fd=>statOf(fdEntry(fd).path),ftruncateSync:(fd,len=0)=>{const x=fdEntry(fd),b=readFileSync(x.path),n=Buffer.alloc(len);n.set(b.subarray(0,len));writeFileSync(x.path,n);},
   statSync:(p,o)=>statOrUndefined(statOf,p,o), lstatSync:(p,o)=>statOrUndefined(statL,p,o), unlinkSync, rmSync, rmdirSync,
   appendFileSync:(p,d)=>{const old=FSMOD.existsSync(p)?readFileSync(p):'';if(ArrayBuffer.isView(old)||ArrayBuffer.isView(d))writeFileSync(p,Buffer.concat([Buffer.from(old),Buffer.from(d)]));else writeFileSync(p,String(old)+String(d));},
-  copyFileSync:(a,b)=>{writeFileSync(b, readFileSync(a));const src=FS[resolve(a)],dst=FS[resolve(b)];if(src&&dst&&typeof src.mode==='number')dst.mode=src.mode;},
+  copyFileSync:(a,b,mode=0)=>{const from=resolve(a),to=resolve(b);if((Number(mode)&1)&&FS[to])throw fsError('EEXIST','copyfile',from,to);let data;try{data=readFileSync(a);}catch(error){if(error&&(error.code==='ENOENT'||error.code==='EISDIR'))throw fsError(error.code,'copyfile',from,to);throw error;}writeFileSync(b,data);const src=FS[from],dst=FS[to];if(src&&dst&&typeof src.mode==='number')dst.mode=src.mode;},
   renameSync:(a,b)=>{a=resolve(a);b=resolve(b);
     /* POSIX rename(2), as Node exposes it: an existing destination file is
      * replaced atomically (the temp-file + rename pattern used by webpack's
@@ -2488,12 +2530,10 @@ const FSMOD = {
       if(resolved)target=resolved;
     }
     if(!e) {
-      const error=new Error('ENOENT: no such file or directory, access '+JSON.stringify(target));
-      error.code='ENOENT';error.errno=-2;error.syscall='access';error.path=target;throw error;
+      throw fsError('ENOENT','access',target);
     }
     if(mode&&Number(mode)&~(e.d?0o777:0o666)&Number(mode)&&!(typeof e.mode==='number'&&(e.mode&Number(mode))===Number(mode))){
-      const error=new Error('EACCES: permission denied, access '+JSON.stringify(target));
-      error.code='EACCES';error.errno=-13;error.syscall='access';error.path=target;throw error;
+      throw fsError('EACCES','access',target);
     }
   },
   createReadStream:function createReadStream(p,options){return new FsReadStream(p,options);},
@@ -2525,7 +2565,7 @@ const processObj = {
    * version-gating tools (Astro requires >=22) reject a runtime whose exports
    * were actually measured against 22. */
   version:'v22.22.3-webnoder', versions:{webnoder:'3.0.0-rc.6',node:'22.22.3',v8:'12.4',uv:'1.48.0',zlib:'1.3.1',brotli:'1.1.0',modules:'127'}, release:{name:'node',lts:'Jod',sourceUrl:'https://nodejs.org/download/release/v22.22.3/',headersUrl:'https://nodejs.org/download/release/v22.22.3/headers.tar.gz'}, execPath:'/usr/bin/node',execArgv:[],mainModule:null,title:'node',features:{inspector:false,debug:false,uv:true,ipv6:true,tls_alpn:true,tls_sni:true,tls_ocsp:false,wasm:true},allowedNodeEnvironmentFlags:new Set(['--inspect','--trace-warnings','--enable-source-maps']),
-  cwd:()=>CWD, chdir:p=>{const next=resolve(p);if(!FS[next]?.d)throw fsError('ENOTDIR','chdir',next);CWD=next;processObj.env.PWD=CWD;}, exit:(c)=>{ const virtualWorker=currentVirtualWorker(); if(virtualWorker){ /* An in-realm worker_threads Worker (degraded mode) ends only itself, like a real thread: the main program's status is untouched. */ const workerCode=c===undefined||c===null?(Number(virtualWorker._processExitCode)||0):(Number(c)||0); virtualWorker._requestExit(workerCode); throw {__exit:workerCode,__virtualWorker:true}; } if(c===undefined||c===null) c=processObj.exitCode; /* Node records the status; async callers throw the sentinel past awaits, so the shell reads exitCode after the entry settles instead of catching it synchronously. */ processObj.exitCode=Number(c)||0; processExitRequested=true; /* The dying entry never consumes its in-flight wasm service calls. */ globalThis.__webnoderEsbuildJobs=0; throw {__exit:c||0}; }, abort:()=>{throw new Error('process.abort is disabled in the browser runtime');},
+  cwd:()=>CWD, chdir:p=>{if(typeof p!=='string')throw nodeArgTypeError('directory','of type string',p);const next=resolve(p);if(!FS[next]?.d)throw fsError(FS[next]?'ENOTDIR':'ENOENT','chdir',CWD,next);CWD=next;processObj.env.PWD=CWD;}, exit:(c)=>{ const virtualWorker=currentVirtualWorker(); if(virtualWorker){ /* An in-realm worker_threads Worker (degraded mode) ends only itself, like a real thread: the main program's status is untouched. */ const workerCode=c===undefined||c===null?(Number(virtualWorker._processExitCode)||0):(Number(c)||0); virtualWorker._requestExit(workerCode); throw {__exit:workerCode,__virtualWorker:true}; } if(c===undefined||c===null) c=processObj.exitCode; /* Node records the status; async callers throw the sentinel past awaits, so the shell reads exitCode after the entry settles instead of catching it synchronously. */ processObj.exitCode=Number(c)||0; processExitRequested=true; /* The dying entry never consumes its in-flight wasm service calls. */ globalThis.__webnoderEsbuildJobs=0; throw {__exit:c||0}; }, abort:()=>{throw new Error('process.abort is disabled in the browser runtime');},
   getBuiltinModule:id=>CORE[String(id).replace(/^node:/,'')]||undefined,setSourceMapsEnabled:()=>{},getActiveResourcesInfo:()=>[...SERVERS.keys()].map(p=>'HTTPServer'),_getActiveHandles:()=>[...SERVERS.values(),...NET_SERVERS.values()],_getActiveRequests:()=>[],resourceUsage:()=>({userCPUTime:0,systemCPUTime:0,maxRSS:50000,sharedMemorySize:0,unsharedDataSize:0,unsharedStackSize:0,minorPageFault:0,majorPageFault:0,swappedOut:0,fsRead:0,fsWrite:0,ipcSent:0,ipcReceived:0,signalsCount:0,voluntaryContextSwitches:0,involuntaryContextSwitches:0}),
   nextTick:(f,...a)=>queueMicrotask(()=>f(...a)), hrtime:Object.assign((p)=>{ const t=performance.now()*1e6; if(p){const d=t-(p[0]*1e9+p[1]); return [Math.floor(d/1e9), d%1e9];} return [Math.floor(t/1e9), t%1e9]; },{bigint:()=>BigInt(Math.round(performance.now()*1e6))}),
   uptime:()=>performance.now()/1000, memoryUsage:()=>({rss:5e7,heapTotal:3e7,heapUsed:2e7,external:1e6}),
@@ -2706,8 +2746,8 @@ function parseListenTarget(port, args) {
     if (requested.includes('\0') || requested.length > 4096) throw Object.assign(new Error('Invalid virtual socket path.'), { code: 'EINVAL' });
     return { requested: resolve(requested), cb };
   }
-  if (requested === undefined || requested === null || requested === '') requested = 0;
-  return { requested: Number(requested), cb };
+  if (requested === undefined || requested === null) requested = 0;
+  return { requested: nodeValidatePort(requested), cb };
 }
 class Server extends EventEmitter {
   constructor(handler, options){
@@ -3308,7 +3348,7 @@ function utilFormatWith(options, first, ...args){
 }
 function utilFormat(...args){ return utilFormatWith(undefined, ...args); }
 const INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom');
-const UTIL = { inspect:(o,op)=>inspectValue(o,op), format:utilFormat,
+const UTIL = { inspect:function inspect(value, opts){ if (arguments.length > 2 || typeof opts === 'boolean') { const legacy = { showHidden: opts === true }; if (opts && typeof opts === 'object') Object.assign(legacy, opts); if (arguments.length > 2 && arguments[2] !== undefined) legacy.depth = arguments[2]; if (arguments.length > 3 && arguments[3] !== undefined) legacy.colors = arguments[3]; return inspectValue(value, legacy); } return inspectValue(value, opts); }, format:utilFormat,
   promisify:fn=>{ const p=(...a)=>new Promise((res,rej)=>fn(...a,(e,v)=>e?rej(e):res(v))); Object.defineProperty(p,'length',{value:Math.max(0,(Number(fn.length)||0)-((Number(fn.length)||0)>0?1:0)),configurable:true}); if(typeof fn.name==='string'&&!fn.name.startsWith('bound '))Object.defineProperty(p,'name',{value:fn.name,configurable:true}); else Object.defineProperty(p,'name',{value:'',configurable:true}); return p; },
   callbackify:fn=>(...a)=>{const cb=a.pop();Promise.resolve().then(()=>fn(...a)).then(v=>cb(null,v),cb);},
   inherits:(c,p)=>{ Object.setPrototypeOf(c.prototype,p.prototype); }, deprecate:f=>f,
@@ -3383,22 +3423,8 @@ function makeUtilTypes() {
     isWebAssemblyCompiledModule: value => typeof WebAssembly !== 'undefined' && value instanceof WebAssembly.Module,
   };
 }
-function fmt(o, depth=0, seen=new Set()){
-  if (typeof o === 'string') return depth? "'"+o+"'" : o;
-  if (o === null) return 'null'; if (o === undefined) return 'undefined';
-  if (typeof o === 'function') return '[Function: '+(o.name||'anonymous')+']';
-  if (typeof o !== 'object') return String(o);
-  if (seen.has(o)) return '[Circular]'; seen.add(o);
-  if (o instanceof Error) return o.stack || (o.name+': '+o.message);
-  if (o instanceof Uint8Array) return '<Buffer '+[...o.slice(0,32)].map(x=>x.toString(16).padStart(2,'0')).join(' ')+(o.length>32?' ... '+(o.length-32)+' more':'')+'>';
-  if (Array.isArray(o)) return depth>3?'[Array]':'[ '+o.slice(0,100).map(v=>fmt(v,depth+1,seen)).join(', ')+' ]';
-  if (o instanceof Map) return 'Map('+o.size+') {'+[...o].map(([k,v])=>' '+fmt(k,depth+1,seen)+' => '+fmt(v,depth+1,seen)).join(',')+' }';
-  if (o instanceof Set) return 'Set('+o.size+') {'+[...o].map(v=>' '+fmt(v,depth+1,seen)).join(',')+' }';
-  if (depth>3) return '[Object]';
-  const ks = Object.keys(o);
-  if (!ks.length) return '{}';
-  return '{ '+ks.slice(0,60).map(k=>k+': '+fmt(o[k],depth+1,seen)).join(', ')+' }';
-}
+/** Renders a value the way `node -p` and console.log do: strings raw, everything else through util.inspect. */
+function fmt(o){ return typeof o === 'string' ? o : inspectValue(o); }
 // Node's querystring escapes a space as %20 (URLSearchParams writes '+') and
 // keeps 'a=1&a=2' as an array. Both are observable in signed URLs and HMACs.
 // Node escapes exactly like encodeURIComponent, which leaves !'()*~-._ alone.
@@ -3428,92 +3454,736 @@ function qsStringify(input,separator='&',equals='='){
   return pairs.join(separator);
 }
 const QS = { parse:qsParse, stringify:qsStringify, escape:qsEscape, unescape:qsUnescape, encode:qsStringify, decode:qsParse };
-/* util.inspect: Node's shape, not JSON's. Default depth is 2, strings are
- * single-quoted, circular references print as [Circular *n] with a <ref *n>
- * prefix, and a [util.inspect.custom] method wins over everything else. */
-function inspectValue(value, options = {}) {
-  const settings = Object.assign({ depth: 2, colors: false, compact: 3, breakLength: 128 }, options);
-  const maxDepth = settings.depth === null ? Infinity : Number(settings.depth);
-  const stack = [];
-  const referenced = new Set();
-  const quote = text => "'" + String(text).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + "'";
-  const keyText = key => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? key : quote(key);
-  const customInspect = node => {
-    const fn = node && node[INSPECT_CUSTOM];
-    return typeof fn === 'function' ? fn : null;
-  };
-  const walk = (node, depth) => {
-    if (node === null) return 'null';
-    switch (typeof node) {
-      case 'string': return quote(node);
-      case 'number': return Object.is(node, -0) ? '-0' : String(node);
-      case 'bigint': return String(node) + 'n';
-      case 'boolean': case 'undefined': return String(node);
-      case 'symbol': return String(node);
-      case 'function': {
-        const name = node.name || '(anonymous)';
-        if (/^class[\s{]/.test(Function.prototype.toString.call(node))) return '[class ' + name + ']';
-        const tag = node.constructor && node.constructor.name;
-        if (tag === 'AsyncFunction') return '[AsyncFunction: ' + name + ']';
-        if (tag === 'GeneratorFunction') return '[GeneratorFunction: ' + name + ']';
-        return '[Function: ' + name + ']';
-      }
+/* BEGIN ported: node-inspect (Node v22.22.3 lib/internal/util/inspect.js, adapted; MIT — see THIRD_PARTY_NOTICES.md) */
+/* util.inspect — a port of Node 22's lib/internal/util/inspect.js formatting
+ * core (MIT, Node.js contributors; see THIRD_PARTY_NOTICES.md). Same layout
+ * algorithm: per-entry output arrays, compact=3 line consolidation within
+ * breakLength=80, numeric array grouping, quote selection, <ref *n> markers,
+ * constructor/tag prefixes, error stacks with own properties. Browser limits:
+ * Promise state and Proxy targets are not observable, so promises always
+ * print as pending and proxies print as their target. */
+const INSPECT_DEFAULTS = { showHidden: false, depth: 2, colors: false, customInspect: true, showProxy: false, maxArrayLength: 100, maxStringLength: 10000, breakLength: 80, compact: 3, sorted: false, getters: false, numericSeparator: false };
+const INSPECT_COLORS = { reset: [0, 0], bold: [1, 22], dim: [2, 22], italic: [3, 23], underline: [4, 24], blink: [5, 25], inverse: [7, 27], hidden: [8, 28], strikethrough: [9, 29], doubleunderline: [21, 24], black: [30, 39], red: [31, 39], green: [32, 39], yellow: [33, 39], blue: [34, 39], magenta: [35, 39], cyan: [36, 39], white: [37, 39], bgBlack: [40, 49], bgRed: [41, 49], bgGreen: [42, 49], bgYellow: [43, 49], bgBlue: [44, 49], bgMagenta: [45, 49], bgCyan: [46, 49], bgWhite: [47, 49], framed: [51, 54], overlined: [53, 55], gray: [90, 39], grey: [90, 39], redBright: [91, 39], greenBright: [92, 39], yellowBright: [93, 39], blueBright: [94, 39], magentaBright: [95, 39], cyanBright: [96, 39], whiteBright: [97, 39], bgGray: [100, 49], bgRedBright: [101, 49], bgGreenBright: [102, 49], bgYellowBright: [103, 49], bgBlueBright: [104, 49], bgMagentaBright: [105, 49], bgCyanBright: [106, 49], bgWhiteBright: [107, 49] };
+const INSPECT_STYLES = { special: 'cyan', number: 'yellow', bigint: 'yellow', boolean: 'yellow', undefined: 'grey', null: 'bold', string: 'green', symbol: 'green', date: 'magenta', regexp: 'red', module: 'underline' };
+const inspectKObject = 0, inspectKArray = 1, inspectKArrayExtras = 2;
+const inspectEscapeTest = /[\x00-\x1f\x27\x5c\x7f-\x9f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const inspectEscapeReplace = /[\x00-\x1f\x27\x5c\x7f-\x9f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const inspectEscapeTestSingle = /[\x00-\x1f\x5c\x7f-\x9f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const inspectEscapeReplaceSingle = /[\x00-\x1f\x5c\x7f-\x9f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const inspectKeyRegExp = /^[a-zA-Z_][a-zA-Z_0-9]*$/;
+const inspectNumberRegExp = /^(0|[1-9][0-9]*)$/;
+const inspectAnsi = /[\u001B\u009B][[\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\d\/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d\/#&.:=?%@~_]*)*)?(?:\u0007|\u001B\u005C|\u009C))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g;
+const inspectMeta = (() => {
+  const meta = [];
+  const named = { 8: '\\b', 9: '\\t', 10: '\\n', 12: '\\f', 13: '\\r', 39: "\\'", 92: '\\\\' };
+  for (let code = 0; code <= 0x9f; code++) meta[code] = named[code] || (code < 32 || code >= 0x7f ? '\\x' + code.toString(16).toUpperCase().padStart(2, '0') : '');
+  return meta;
+})();
+function inspectEscapeFn(str) { const code = str.charCodeAt(0); return inspectMeta.length > code ? inspectMeta[code] : '\\u' + code.toString(16); }
+function inspectAddQuotes(str, quotes) { return quotes === -1 ? '"' + str + '"' : quotes === -2 ? '`' + str + '`' : "'" + str + "'"; }
+function inspectStrEscape(str) {
+  let escapeTest = inspectEscapeTest, escapeReplace = inspectEscapeReplace, singleQuote = 39;
+  if (str.includes("'")) {
+    if (!str.includes('"')) singleQuote = -1;
+    else if (!str.includes('`') && !str.includes('${')) singleQuote = -2;
+    if (singleQuote !== 39) { escapeTest = inspectEscapeTestSingle; escapeReplace = inspectEscapeReplaceSingle; }
+  }
+  if (str.length < 5000 && !escapeTest.test(str)) return inspectAddQuotes(str, singleQuote);
+  if (str.length > 100) return inspectAddQuotes(str.replace(escapeReplace, inspectEscapeFn), singleQuote);
+  let result = '', last = 0;
+  for (let i = 0; i < str.length; i++) {
+    const point = str.charCodeAt(i);
+    if (point === singleQuote || point === 92 || point < 32 || (point > 126 && point < 160)) {
+      result += (last === i ? '' : str.slice(last, i)) + inspectMeta[point];
+      last = i + 1;
+    } else if (point >= 0xd800 && point <= 0xdfff) {
+      if (point <= 0xdbff && i + 1 < str.length) { const next = str.charCodeAt(i + 1); if (next >= 0xdc00 && next <= 0xdfff) { i++; continue; } }
+      result += str.slice(last, i) + '\\u' + point.toString(16);
+      last = i + 1;
     }
-    const custom = customInspect(node);
-    if (custom) {
-      const result = custom.call(node, depth, Object.assign({}, settings, { depth: maxDepth - depth }), settings);
-      if (result !== node) return typeof result === 'string' ? result : walk(result, depth);
-      return '[Object]';
-    }
-    const seenAt = stack.indexOf(node);
-    if (seenAt !== -1) { referenced.add(seenAt); return '[Circular *' + (seenAt + 1) + ']'; }
-    if (depth > maxDepth) return Array.isArray(node) ? '[Array]' : (node instanceof Error ? '[' + node.name + ': ' + node.message + ']' : '[Object]');
-    if (node instanceof Error) return depth === 0 ? (node.stack || node.name + ': ' + node.message) : '[' + node.name + ': ' + node.message + ']';
-    if (node instanceof Date) return Number.isNaN(node.getTime()) ? 'Invalid Date' : node.toISOString();
-    if (node instanceof RegExp) return String(node);
-    stack.push(node);
-    try {
-      if (Buffer.isBuffer(node)) return '<Buffer ' + [...node.subarray(0, 50)].map(byte => byte.toString(16).padStart(2, '0')).join(' ') + (node.length > 50 ? ' ... ' + (node.length - 50) + ' more bytes' : '') + '>';
-      if (ArrayBuffer.isView(node)) {
-        const name = node.constructor && node.constructor.name || 'TypedArray';
-        const items = Array.from(node.subarray(0, 100), item => walk(item, depth + 1));
-        return name + '(' + node.length + ') [ ' + items.join(', ') + (node.length > 100 ? ', ... ' + (node.length - 100) + ' more items' : '') + ' ]';
-      }
-      if (Array.isArray(node)) {
-        if (!node.length) return '[]';
-        const shown = node.slice(0, 100).map(item => walk(item, depth + 1));
-        // showHidden (util.format's %o) also lists the non-enumerable length.
-        const hidden = settings.showHidden ? ', [length]: ' + node.length : '';
-        return '[ ' + shown.join(', ') + (node.length > 100 ? ', ... ' + (node.length - 100) + ' more items' : '') + hidden + ' ]';
-      }
-      if (node instanceof Map) {
-        if (!node.size) return 'Map(0) {}';
-        return 'Map(' + node.size + ') { ' + [...node].map(([key, item]) => walk(key, depth + 1) + ' => ' + walk(item, depth + 1)).join(', ') + ' }';
-      }
-      if (node instanceof Set) {
-        if (!node.size) return 'Set(0) {}';
-        return 'Set(' + node.size + ') { ' + [...node].map(item => walk(item, depth + 1)).join(', ') + ' }';
-      }
-      if (node instanceof Promise) return 'Promise { <pending> }';
-      if (node instanceof WeakMap) return 'WeakMap { <items unknown> }';
-      if (node instanceof WeakSet) return 'WeakSet { <items unknown> }';
-      const keys = Object.keys(node);
-      const symbolKeys = Object.getOwnPropertySymbols(node).filter(symbol => Object.prototype.propertyIsEnumerable.call(node, symbol));
-      const hiddenKeys = settings.showHidden ? Object.getOwnPropertyNames(node).filter(key => !Object.prototype.propertyIsEnumerable.call(node, key)) : [];
-      if (!keys.length && !symbolKeys.length && !hiddenKeys.length) return '{}';
-      const parts = keys.slice(0, 100).map(key => keyText(key) + ': ' + walk(node[key], depth + 1));
-      for (const key of hiddenKeys.slice(0, 20)) { let item; try { item = node[key]; } catch { item = undefined; } parts.push('[' + key + ']: ' + walk(item, depth + 1)); }
-      for (const symbol of symbolKeys.slice(0, 20)) parts.push('[' + String(symbol) + ']: ' + walk(node[symbol], depth + 1));
-      if (Object.keys(node).length > 100) parts.push('... ' + (Object.keys(node).length - 100) + ' more items');
-      return '{ ' + parts.join(', ') + ' }';
-    } finally { stack.pop(); }
-  };
-  const text = walk(value, 0);
-  return referenced.has(0) ? '<ref *1> ' + text : text;
+  }
+  if (last !== str.length) result += str.slice(last);
+  return inspectAddQuotes(result, singleQuote);
 }
+function inspectStripVT(str) { return String(str).replace(inspectAnsi, ''); }
+function inspectIsFullWidth(code) {
+  return code >= 0x1100 && (code <= 0x115f || code === 0x2329 || code === 0x232a || (code >= 0x2e80 && code <= 0x3247 && code !== 0x303f) || (code >= 0x3250 && code <= 0x4dbf) || (code >= 0x4e00 && code <= 0xa4c6) || (code >= 0xa960 && code <= 0xa97c) || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) || (code >= 0xfe10 && code <= 0xfe19) || (code >= 0xfe30 && code <= 0xfe6b) || (code >= 0xff01 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1b000 && code <= 0x1b001) || (code >= 0x1f200 && code <= 0x1f251) || (code >= 0x1f300 && code <= 0x1f64f) || (code >= 0x20000 && code <= 0x3fffd));
+}
+function inspectIsZeroWidth(code) {
+  return code <= 0x1F || (code >= 0x7F && code <= 0x9F) || (code >= 0x300 && code <= 0x36F) || (code >= 0x200B && code <= 0x200F) || (code >= 0x20D0 && code <= 0x20FF) || (code >= 0xFE00 && code <= 0xFE0F) || (code >= 0xFE20 && code <= 0xFE2F) || (code >= 0xE0100 && code <= 0xE01EF);
+}
+function inspectStringWidth(str, removeControlChars = true) {
+  if (removeControlChars) str = inspectStripVT(str);
+  str = String(str).normalize('NFC');
+  let width = 0;
+  for (const char of str) { const code = char.codePointAt(0); if (inspectIsFullWidth(code)) width += 2; else if (!inspectIsZeroWidth(code)) width++; }
+  return width;
+}
+function inspectStylizeNoColor(str) { return str; }
+function inspectStylizeWithColor(str, styleType) {
+  const styles = (typeof UTIL !== 'undefined' && UTIL.inspect && UTIL.inspect.styles) || INSPECT_STYLES;
+  const colors = (typeof UTIL !== 'undefined' && UTIL.inspect && UTIL.inspect.colors) || INSPECT_COLORS;
+  const style = styles[styleType];
+  const color = style !== undefined ? colors[style] : undefined;
+  return color !== undefined ? '\u001b[' + color[0] + 'm' + str + '\u001b[' + color[1] + 'm' : str;
+}
+const inspectRemaining = remaining => '... ' + remaining + ' more item' + (remaining > 1 ? 's' : '');
+function inspectNumericSeparator(integerString) {
+  let result = '', i = integerString.length;
+  const start = integerString[0] === '-' ? 1 : 0;
+  for (; i >= start + 4; i -= 3) result = '_' + integerString.slice(i - 3, i) + result;
+  return i === integerString.length ? integerString : integerString.slice(0, i) + result;
+}
+function inspectNumericSeparatorEnd(integerString) {
+  let result = '', i = 0;
+  for (; i < integerString.length - 3; i += 3) result += integerString.slice(i, i + 3) + '_';
+  return i === 0 ? integerString : result + integerString.slice(i);
+}
+function inspectFormatNumber(fn, number, numericSeparator) {
+  if (!numericSeparator) return fn(Object.is(number, -0) ? '-0' : String(number), 'number');
+  const numberString = String(number);
+  if (Math.trunc(number) === number) return fn(!Number.isFinite(number) || numberString.includes('e') ? numberString : inspectNumericSeparator(numberString), 'number');
+  if (Number.isNaN(number)) return fn(numberString, 'number');
+  const dot = numberString.indexOf('.');
+  return fn(inspectNumericSeparator(numberString.slice(0, dot)) + '.' + inspectNumericSeparatorEnd(numberString.slice(dot + 1)), 'number');
+}
+function inspectFormatBigInt(fn, bigint, numericSeparator) { const string = String(bigint); return fn((numericSeparator ? inspectNumericSeparator(string) : string) + 'n', 'bigint'); }
+function inspectFormatPrimitive(fn, value, ctx) {
+  if (typeof value === 'string') {
+    let trailer = '';
+    if (value.length > ctx.maxStringLength) { const remaining = value.length - ctx.maxStringLength; value = value.slice(0, ctx.maxStringLength); trailer = '... ' + remaining + ' more character' + (remaining > 1 ? 's' : ''); }
+    if (ctx.compact !== true && value.length > 16 && value.length > ctx.breakLength - ctx.indentationLvl - 4) {
+      return value.split(/(?<=\n)/).map(line => fn(inspectStrEscape(line), 'string')).join(' +\n' + ' '.repeat(ctx.indentationLvl + 2)) + trailer;
+    }
+    return fn(inspectStrEscape(value), 'string') + trailer;
+  }
+  if (typeof value === 'number') return inspectFormatNumber(fn, value, ctx.numericSeparator);
+  if (typeof value === 'bigint') return inspectFormatBigInt(fn, value, ctx.numericSeparator);
+  if (typeof value === 'boolean') return fn(String(value), 'boolean');
+  if (typeof value === 'undefined') return fn('undefined', 'undefined');
+  return fn(Symbol.prototype.toString.call(value), 'symbol');
+}
+function inspectIsInstanceof(object, proto) { try { return object instanceof proto; } catch { return false; } }
+function inspectInternalName(value) { return Object.prototype.toString.call(value).slice(8, -1); }
+/* Global constructors (Object, Map, …): prototype walks stop at them. */
+const INSPECT_BUILTIN_OBJECTS = new Set(Object.getOwnPropertyNames(globalThis).filter(name => /^[A-Z][a-zA-Z0-9]+$/.test(name)));
+/* showHidden lists user-defined prototype properties (up to three layers)
+ * after the own keys, as Node's addPrototypeProperties does. */
+function inspectAddPrototypeProperties(ctx, main, obj, recurseTimes, output) {
+  let depth = 0, keys, keySet;
+  do {
+    if (depth !== 0 || main === obj) {
+      obj = Object.getPrototypeOf(obj);
+      if (obj === null) return;
+      const descriptor = Object.getOwnPropertyDescriptor(obj, 'constructor');
+      if (descriptor !== undefined && typeof descriptor.value === 'function' && INSPECT_BUILTIN_OBJECTS.has(descriptor.value.name)) return;
+    }
+    if (depth === 0) keySet = new Set();
+    else for (const key of keys) keySet.add(key);
+    keys = Reflect.ownKeys(obj);
+    ctx.seen.push(main);
+    for (const key of keys) {
+      if (key === 'constructor' || Object.prototype.hasOwnProperty.call(main, key) || (depth !== 0 && keySet.has(key))) continue;
+      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      if (typeof desc.value === 'function') continue;
+      const value = inspectFormatProperty(ctx, obj, recurseTimes, key, inspectKObject, desc, main);
+      output.push(ctx.colors ? '\u001b[2m' + value + '\u001b[22m' : value);
+    }
+    ctx.seen.pop();
+  } while (++depth !== 3);
+}
+function inspectConstructorName(obj, ctx, recurseTimes, protoProps) {
+  let firstProto;
+  const tmp = obj;
+  while (obj) {
+    const descriptor = Object.getOwnPropertyDescriptor(obj, 'constructor');
+    if (descriptor !== undefined && typeof descriptor.value === 'function' && descriptor.value.name !== '' && inspectIsInstanceof(tmp, descriptor.value)) {
+      if (protoProps !== undefined && (firstProto !== obj || !INSPECT_BUILTIN_OBJECTS.has(descriptor.value.name))) inspectAddPrototypeProperties(ctx, tmp, firstProto || tmp, recurseTimes, protoProps);
+      return String(descriptor.value.name);
+    }
+    obj = Object.getPrototypeOf(obj);
+    if (firstProto === undefined) firstProto = obj;
+  }
+  if (firstProto === null) return null;
+  const res = inspectInternalName(tmp);
+  if (recurseTimes > ctx.depth && ctx.depth !== null) return res + ' <Complex prototype>';
+  const protoConstr = inspectConstructorName(firstProto, ctx, recurseTimes + 1, protoProps);
+  if (protoConstr === null) return res + ' <' + inspectWithContext(firstProto, { ...ctx, customInspect: false, depth: -1 }) + '>';
+  return res + ' <' + protoConstr + '>';
+}
+function inspectPrefix(constructor, tag, fallback, size = '') {
+  if (constructor === null) {
+    if (tag !== '' && fallback !== tag) return '[' + fallback + size + ': null prototype] [' + tag + '] ';
+    return '[' + fallback + size + ': null prototype] ';
+  }
+  let result = constructor + size + ' ';
+  if (tag !== '') {
+    const position = constructor.indexOf(tag);
+    if (position === -1) result += '[' + tag + '] ';
+    else { const endPos = position + tag.length; if (endPos !== constructor.length && constructor[endPos] === constructor[endPos].toLowerCase()) result += '[' + tag + '] '; }
+  }
+  return result;
+}
+function inspectKeys(value, showHidden) {
+  const symbols = Object.getOwnPropertySymbols(value);
+  let keys;
+  if (showHidden) { keys = Object.getOwnPropertyNames(value); if (symbols.length) keys.push(...symbols); }
+  else {
+    try { keys = Object.keys(value); } catch { keys = Object.getOwnPropertyNames(value); }
+    if (symbols.length) keys.push(...symbols.filter(key => Object.prototype.propertyIsEnumerable.call(value, key)));
+  }
+  return keys;
+}
+function inspectNonIndexKeys(value, showHidden) {
+  const keys = inspectKeys(value, showHidden);
+  return keys.filter(key => typeof key === 'symbol' || !inspectNumberRegExp.test(key) || Number(key) >= 2 ** 32 - 1);
+}
+function inspectCtxStyle(value, constructor, tag) {
+  let fallback = '';
+  if (constructor === null) { fallback = inspectInternalName(value); if (fallback === tag) fallback = 'Object'; }
+  return inspectPrefix(constructor, tag, fallback);
+}
+function inspectUserOptions(ctx) {
+  const ret = { stylize: ctx.stylize };
+  for (const key of Object.keys(INSPECT_DEFAULTS)) ret[key] = ctx[key];
+  return ctx.userOptions === undefined ? ret : { ...ret, ...ctx.userOptions };
+}
+const inspectIsTypedArray = value => ArrayBuffer.isView(value) && !(value instanceof DataView);
+const inspectIsArrayBuffer = value => value instanceof ArrayBuffer || inspectInternalName(value) === 'ArrayBuffer';
+const inspectIsSharedArrayBuffer = value => typeof SharedArrayBuffer === 'function' && (value instanceof SharedArrayBuffer || inspectInternalName(value) === 'SharedArrayBuffer');
+const inspectIsError = value => value instanceof Error || inspectInternalName(value) === 'Error';
+const inspectIsBoxed = value => value instanceof Number || value instanceof String || value instanceof Boolean || (typeof BigInt === 'function' && value instanceof BigInt) || value instanceof Symbol;
+const inspectIsBuffer = value => typeof Buffer === 'function' && typeof Buffer.isBuffer === 'function' && Buffer.isBuffer(value);
+function inspectFormatValue(ctx, value, recurseTimes, typedArray) {
+  if (typeof value !== 'object' && typeof value !== 'function') return inspectFormatPrimitive(ctx.stylize, value, ctx);
+  if (value === null) return ctx.stylize('null', 'null');
+  const context = value;
+  if (ctx.customInspect) {
+    let maybeCustom;
+    try { maybeCustom = value[INSPECT_CUSTOM]; } catch { maybeCustom = undefined; }
+    const publicInspect = typeof UTIL !== 'undefined' ? UTIL.inspect : undefined;
+    if (typeof maybeCustom === 'function' && maybeCustom !== publicInspect && Object.getOwnPropertyDescriptor(value, 'constructor')?.value?.prototype !== value) {
+      const depth = ctx.depth === null ? null : ctx.depth - recurseTimes;
+      const ret = maybeCustom.call(context, depth, inspectUserOptions(ctx), publicInspect || ((v, o) => inspectValue(v, o)));
+      if (ret !== context) {
+        if (typeof ret !== 'string') return inspectFormatValue(ctx, ret, recurseTimes);
+        return ret.split('\n').join('\n' + ' '.repeat(ctx.indentationLvl));
+      }
+    }
+    // Node's Buffer, URL and URLSearchParams print through their own inspect.custom.
+    if (inspectIsBuffer(value)) return inspectFormatBuffer(ctx, value, recurseTimes);
+    if (typeof URL === 'function' && value instanceof URL) return inspectFormatURL(ctx, value, recurseTimes);
+    if (typeof URLSearchParams === 'function' && value instanceof URLSearchParams) return inspectFormatSearchParams(ctx, value, recurseTimes);
+  }
+  if (ctx.seen.includes(value)) {
+    let index = 1;
+    if (ctx.circular === undefined) { ctx.circular = new Map(); ctx.circular.set(value, index); }
+    else { index = ctx.circular.get(value); if (index === undefined) { index = ctx.circular.size + 1; ctx.circular.set(value, index); } }
+    return ctx.stylize('[Circular *' + index + ']', 'special');
+  }
+  return inspectFormatRaw(ctx, value, recurseTimes, typedArray);
+}
+function inspectFormatBuffer(ctx, value, recurseTimes) {
+  const max = 50;
+  let str = Array.from(value.subarray(0, Math.min(max, value.length)), byte => byte.toString(16).padStart(2, '0')).join(' ');
+  const remaining = value.length - max;
+  if (remaining > 0) str += ' ... ' + remaining + ' more byte' + (remaining > 1 ? 's' : '');
+  const extras = Object.keys(value).filter(key => !inspectNumberRegExp.test(key));
+  if (extras.length) {
+    const parts = extras.map(key => inspectFormatProperty(ctx, value, recurseTimes + 1, key, inspectKObject));
+    str += (str ? ', ' : '') + parts.join(', ');
+  }
+  return '<' + (value.constructor && value.constructor.name || 'Buffer') + ' ' + str + '>';
+}
+function inspectFormatSearchParams(ctx, value, recurseTimes) {
+  if (recurseTimes > ctx.depth && ctx.depth !== null) return ctx.stylize('[Object]', 'special');
+  const output = [];
+  ctx.indentationLvl += 2;
+  for (const [key, item] of value) output.push(inspectFormatValue(ctx, key, recurseTimes + 1) + ' => ' + inspectFormatValue(ctx, item, recurseTimes + 1));
+  ctx.indentationLvl -= 2;
+  if (!output.length) return 'URLSearchParams {}';
+  return 'URLSearchParams { ' + output.join(', ') + ' }';
+}
+function inspectFormatURL(ctx, value, recurseTimes) {
+  if (recurseTimes > ctx.depth && ctx.depth !== null) return value.href;
+  const fields = ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'searchParams', 'hash'];
+  const output = [];
+  ctx.indentationLvl += 2;
+  for (const key of fields) output.push(key + ': ' + inspectFormatValue(ctx, value[key], recurseTimes + 1));
+  ctx.indentationLvl -= 2;
+  const indentation = '\n' + ' '.repeat(ctx.indentationLvl);
+  return 'URL {' + indentation + '  ' + output.join(',' + indentation + '  ') + indentation + '}';
+}
+function inspectFormatRaw(ctx, value, recurseTimes, typedArray) {
+  let keys;
+  let protoProps = ctx.showHidden && (recurseTimes <= ctx.depth || ctx.depth === null) ? [] : undefined;
+  const constructor = inspectConstructorName(value, ctx, recurseTimes, protoProps);
+  if (protoProps !== undefined && protoProps.length === 0) protoProps = undefined;
+  let tag;
+  try { tag = value[Symbol.toStringTag]; } catch { tag = undefined; }
+  if (typeof tag !== 'string' || (tag !== '' && (ctx.showHidden ? Object.prototype.hasOwnProperty : Object.prototype.propertyIsEnumerable).call(value, Symbol.toStringTag))) tag = '';
+  let base = '';
+  let formatter = () => [];
+  let braces;
+  let noIterator = true;
+  let extrasType = inspectKObject;
+  let extraKeys;
+  if (Symbol.iterator in value || constructor === null) {
+    noIterator = false;
+    if (Array.isArray(value)) {
+      const prefix = (constructor !== 'Array' || tag !== '') ? inspectPrefix(constructor, tag, 'Array', '(' + value.length + ')') : '';
+      keys = inspectNonIndexKeys(value, ctx.showHidden);
+      braces = [prefix + '[', ']'];
+      if (value.length === 0 && keys.length === 0 && protoProps === undefined) return braces[0] + ']';
+      extrasType = inspectKArrayExtras;
+      formatter = inspectFormatArray;
+    } else if (value instanceof Set) {
+      const size = value.size;
+      const prefix = inspectPrefix(constructor, tag, 'Set', '(' + size + ')');
+      keys = inspectKeys(value, ctx.showHidden);
+      formatter = (c, v, r) => inspectFormatSet(value, c, v, r);
+      if (size === 0 && keys.length === 0 && protoProps === undefined) return prefix + '{}';
+      braces = [prefix + '{', '}'];
+    } else if (value instanceof Map) {
+      const size = value.size;
+      const prefix = inspectPrefix(constructor, tag, 'Map', '(' + size + ')');
+      keys = inspectKeys(value, ctx.showHidden);
+      formatter = (c, v, r) => inspectFormatMap(value, c, v, r);
+      if (size === 0 && keys.length === 0 && protoProps === undefined) return prefix + '{}';
+      braces = [prefix + '{', '}'];
+    } else if (inspectIsTypedArray(value)) {
+      keys = inspectNonIndexKeys(value, ctx.showHidden);
+      const fallback = constructor === null ? inspectInternalName(value) : '';
+      const size = value.length;
+      const prefix = inspectPrefix(constructor, tag, fallback, '(' + size + ')');
+      braces = [prefix + '[', ']'];
+      if (value.length === 0 && keys.length === 0 && !ctx.showHidden) return braces[0] + ']';
+      formatter = c => inspectFormatTypedArray(value, size, c);
+      extrasType = inspectKArrayExtras;
+      if (ctx.showHidden) { extraKeys = ['BYTES_PER_ELEMENT', 'length', 'byteLength', 'byteOffset', 'buffer']; typedArray = true; }
+    } else if (tag === 'Map Iterator' || tag === 'Set Iterator') {
+      keys = inspectKeys(value, ctx.showHidden);
+      braces = ['[' + tag + '] {', '}'];
+      formatter = c => [c.stylize('<items unknown>', 'special')];
+    } else {
+      noIterator = true;
+    }
+  }
+  if (noIterator) {
+    keys = inspectKeys(value, ctx.showHidden);
+    braces = ['{', '}'];
+    if (typeof value === 'function') {
+      base = inspectFunctionBase(ctx, value, constructor, tag);
+      if (keys.length === 0 && protoProps === undefined) return ctx.stylize(base, 'special');
+    } else if (constructor === 'Object') {
+      if (inspectInternalName(value) === 'Arguments') braces[0] = '[Arguments] {';
+      else if (tag !== '') braces[0] = inspectPrefix(constructor, tag, 'Object') + '{';
+      if (keys.length === 0 && protoProps === undefined) return braces[0] + '}';
+    } else if (value instanceof RegExp) {
+      base = RegExp.prototype.toString.call(constructor !== null ? value : new RegExp(value));
+      const prefix = inspectPrefix(constructor, tag, 'RegExp');
+      if (prefix !== 'RegExp ') base = prefix + base;
+      if (keys.length === 0 || (recurseTimes > ctx.depth && ctx.depth !== null)) return ctx.stylize(base, 'regexp');
+    } else if (value instanceof Date) {
+      base = Number.isNaN(value.getTime()) ? Date.prototype.toString.call(value) : Date.prototype.toISOString.call(value);
+      const prefix = inspectPrefix(constructor, tag, 'Date');
+      if (prefix !== 'Date ') base = prefix + base;
+      if (keys.length === 0 && protoProps === undefined) return ctx.stylize(base, 'date');
+    } else if (inspectIsError(value)) {
+      base = inspectFormatError(value, constructor, tag, ctx, keys);
+      if (keys.length === 0 && protoProps === undefined) return base;
+    } else if (inspectIsArrayBuffer(value) || inspectIsSharedArrayBuffer(value)) {
+      const prefix = inspectPrefix(constructor, tag, inspectIsArrayBuffer(value) ? 'ArrayBuffer' : 'SharedArrayBuffer');
+      if (typedArray === undefined) formatter = inspectFormatArrayBuffer;
+      else if (keys.length === 0 && protoProps === undefined) return prefix + '{ [byteLength]: ' + inspectFormatNumber(ctx.stylize, value.byteLength, false) + ' }';
+      braces[0] = prefix + '{';
+      extraKeys = ['byteLength'];
+    } else if (value instanceof DataView) {
+      braces[0] = inspectPrefix(constructor, tag, 'DataView') + '{';
+      extraKeys = ['byteLength', 'byteOffset', 'buffer'];
+    } else if (value instanceof Promise) {
+      braces[0] = inspectPrefix(constructor, tag, 'Promise') + '{';
+      formatter = c => [c.stylize('<pending>', 'special')];
+    } else if (value instanceof WeakSet) {
+      braces[0] = inspectPrefix(constructor, tag, 'WeakSet') + '{';
+      formatter = c => [c.stylize('<items unknown>', 'special')];
+    } else if (value instanceof WeakMap) {
+      braces[0] = inspectPrefix(constructor, tag, 'WeakMap') + '{';
+      formatter = c => [c.stylize('<items unknown>', 'special')];
+    } else if (tag === 'Module' && constructor === null) {
+      braces[0] = '[Module: null prototype] {';
+    } else if (inspectIsBoxed(value)) {
+      base = inspectBoxedBase(value, ctx, keys, constructor, tag);
+      if (keys.length === 0 && protoProps === undefined) return base;
+    } else {
+      if (keys.length === 0 && protoProps === undefined) return inspectCtxStyle(value, constructor, tag) + '{}';
+      braces[0] = inspectCtxStyle(value, constructor, tag) + '{';
+    }
+  }
+  if (recurseTimes > ctx.depth && ctx.depth !== null) {
+    let constructorName = inspectCtxStyle(value, constructor, tag).slice(0, -1);
+    if (constructor !== null) constructorName = '[' + constructorName + ']';
+    return ctx.stylize(constructorName, 'special');
+  }
+  recurseTimes += 1;
+  ctx.seen.push(value);
+  ctx.currentDepth = recurseTimes;
+  let output;
+  const indentationLvl = ctx.indentationLvl;
+  try {
+    output = formatter(ctx, value, recurseTimes);
+    for (let i = 0; i < keys.length; i++) output.push(inspectFormatProperty(ctx, value, recurseTimes, keys[i], extrasType));
+    if (extraKeys !== undefined) {
+      for (const key of extraKeys) {
+        let formatted;
+        try { formatted = inspectFormatExtraProperty(ctx, value, recurseTimes, key, typedArray); }
+        catch { formatted = inspectFormatExtraProperty(ctx, { [key]: value.buffer[key] }, recurseTimes, key, typedArray); }
+        output.push(formatted);
+      }
+    }
+    if (protoProps !== undefined) output.push(...protoProps);
+  } catch (error) {
+    if (!(error instanceof RangeError && /call stack/i.test(String(error.message)))) throw error;
+    ctx.seen.pop();
+    ctx.indentationLvl = indentationLvl;
+    return ctx.stylize('[' + inspectCtxStyle(value, constructor, tag).slice(0, -1) + ': Inspection interrupted prematurely. Maximum call stack size exceeded.]', 'special');
+  }
+  if (ctx.circular !== undefined) {
+    const index = ctx.circular.get(value);
+    if (index !== undefined) {
+      const reference = ctx.stylize('<ref *' + index + '>', 'special');
+      if (ctx.compact !== true) base = base === '' ? reference : reference + ' ' + base;
+      else braces[0] = reference + ' ' + braces[0];
+    }
+  }
+  ctx.seen.pop();
+  if (ctx.sorted) {
+    const comparator = ctx.sorted === true ? undefined : ctx.sorted;
+    if (extrasType === inspectKObject) output.sort(comparator);
+    else if (keys.length > 1) { const sorted = output.slice(output.length - keys.length).sort(comparator); output.splice(output.length - keys.length, keys.length, ...sorted); }
+  }
+  return inspectReduceToSingleString(ctx, output, base, braces, extrasType, recurseTimes, value);
+}
+function inspectBoxedBase(value, ctx, keys, constructor, tag) {
+  let type, primitive;
+  if (value instanceof Number) { type = 'Number'; primitive = Number.prototype.valueOf.call(value); }
+  else if (value instanceof String) { type = 'String'; primitive = String.prototype.valueOf.call(value); keys.splice(0, value.length); }
+  else if (value instanceof Boolean) { type = 'Boolean'; primitive = Boolean.prototype.valueOf.call(value); }
+  else if (typeof BigInt === 'function' && value instanceof BigInt) { type = 'BigInt'; primitive = BigInt.prototype.valueOf.call(value); }
+  else { type = 'Symbol'; primitive = Symbol.prototype.valueOf.call(value); }
+  let base = '[' + type;
+  if (type !== constructor) base += constructor === null ? ' (null prototype)' : ' (' + constructor + ')';
+  base += ': ' + inspectFormatPrimitive(inspectStylizeNoColor, primitive, ctx) + ']';
+  if (tag !== '' && tag !== constructor) base += ' [' + tag + ']';
+  if (keys.length !== 0 || ctx.stylize === inspectStylizeNoColor) return base;
+  return ctx.stylize(base, type.toLowerCase());
+}
+function inspectClassBase(value, constructor, tag) {
+  const hasName = Object.prototype.hasOwnProperty.call(value, 'name');
+  const name = (hasName && value.name) || '(anonymous)';
+  let base = 'class ' + name;
+  if (constructor !== 'Function' && constructor !== null) base += ' [' + constructor + ']';
+  if (tag !== '' && constructor !== tag) base += ' [' + tag + ']';
+  if (constructor !== null) { const superName = Object.getPrototypeOf(value).name; if (superName) base += ' extends ' + superName; }
+  else base += ' extends [null prototype]';
+  return '[' + base + ']';
+}
+function inspectFunctionBase(ctx, value, constructor, tag) {
+  let stringified = '';
+  try { stringified = Function.prototype.toString.call(value); } catch { /* revoked or exotic */ }
+  if (stringified.startsWith('class') && stringified.endsWith('}')) {
+    const slice = stringified.slice(5, -1);
+    const bracketIndex = slice.indexOf('{');
+    if (bracketIndex !== -1 && (!slice.slice(0, bracketIndex).includes('(') || /^(\s+[^(]*?)\s*{/.test(slice.replace(/(\/\/.*?\n)|(\/\*(.|\n)*?\*\/)/g, '')))) return inspectClassBase(value, constructor, tag);
+  }
+  let type = 'Function';
+  const kind = inspectInternalName(value);
+  if (kind === 'GeneratorFunction' || kind === 'AsyncGeneratorFunction') type = 'Generator' + type;
+  if (kind === 'AsyncFunction' || kind === 'AsyncGeneratorFunction') type = 'Async' + type;
+  let base = '[' + type;
+  if (constructor === null) base += ' (null prototype)';
+  if (value.name === '') base += ' (anonymous)';
+  else base += ': ' + (typeof value.name === 'string' ? value.name : inspectFormatValue(ctx, value.name));
+  base += ']';
+  if (constructor !== type && constructor !== null) base += ' ' + constructor;
+  if (tag !== '' && constructor !== tag) base += ' [' + tag + ']';
+  return base;
+}
+function inspectStackString(ctx, error) {
+  let stack;
+  try { stack = error.stack; } catch { /* a throwing stack getter is ignored */ }
+  if (stack) {
+    if (typeof stack === 'string') return stack;
+    ctx.seen.push(error);
+    ctx.indentationLvl += 4;
+    const result = inspectFormatValue(ctx, stack);
+    ctx.indentationLvl -= 4;
+    ctx.seen.pop();
+    return Error.prototype.toString.call(error) + '\n    ' + result;
+  }
+  return Error.prototype.toString.call(error);
+}
+function inspectImproveStack(stack, constructor, name, tag) {
+  let len = name.length;
+  if (typeof name !== 'string') stack = stack.replace(String(name), name + ' [' + inspectPrefix(constructor, tag, 'Error').slice(0, -1) + ']');
+  const nameText = String(name);
+  if (constructor === null || (nameText.endsWith('Error') && stack.startsWith(nameText) && (stack.length === len || stack[len] === ':' || stack[len] === '\n'))) {
+    let fallback = 'Error';
+    if (constructor === null) {
+      const start = /^([A-Z][a-z_ A-Z0-9[\]()-]+)(?::|\n {4}at)/.exec(stack) || /^([a-z_A-Z0-9-]*Error)$/.exec(stack);
+      fallback = (start && start[1]) || '';
+      len = fallback.length;
+      fallback = fallback || 'Error';
+    }
+    const prefix = inspectPrefix(constructor, tag, fallback).slice(0, -1);
+    if (name !== prefix) {
+      if (prefix.includes(nameText)) stack = len === 0 ? prefix + ': ' + stack : prefix + stack.slice(len);
+      else stack = prefix + ' [' + name + ']' + stack.slice(len);
+    }
+  }
+  return stack;
+}
+function inspectFormatError(err, constructor, tag, ctx, keys) {
+  let message, name, stack;
+  try { stack = inspectStackString(ctx, err); } catch { return Object.prototype.toString.call(err); }
+  let messageThrows = false, nameThrows = false;
+  try { message = err.message; } catch { messageThrows = true; }
+  try { name = err.name; } catch { nameThrows = true; }
+  if (!ctx.showHidden && keys.length !== 0) {
+    const stackIndex = keys.indexOf('stack');
+    if (stackIndex !== -1) keys.splice(stackIndex, 1);
+    if (!messageThrows) { const index = keys.indexOf('message'); if (index !== -1 && (typeof message !== 'string' || stack.includes(message))) keys.splice(index, 1); }
+    if (!nameThrows) { const index = keys.indexOf('name'); if (index !== -1 && (typeof name !== 'string' || stack.includes(name))) keys.splice(index, 1); }
+  }
+  if (name === undefined || name === null) name = 'Error';
+  if (Object.prototype.hasOwnProperty.call(err, 'cause') && (keys.length === 0 || !keys.includes('cause'))) keys.push('cause');
+  try { const errors = err.errors; if (Array.isArray(errors) && Object.prototype.hasOwnProperty.call(err, 'errors') && (keys.length === 0 || !keys.includes('errors'))) keys.push('errors'); } catch { /* a throwing getter is ignored */ }
+  stack = inspectImproveStack(String(stack), constructor, name, tag);
+  let pos = (message && stack.indexOf(message)) || -1;
+  if (pos !== -1) pos += message.length;
+  const stackStart = stack.indexOf('\n    at', pos);
+  if (stackStart === -1) stack = '[' + stack + ']';
+  if (ctx.indentationLvl !== 0) stack = stack.split('\n').join('\n' + ' '.repeat(ctx.indentationLvl));
+  return stack;
+}
+function inspectGroupArrayElements(ctx, output, value) {
+  let totalLength = 0, maxLength = 0, i = 0;
+  let outputLength = output.length;
+  if (ctx.maxArrayLength < output.length) outputLength--;
+  const separatorSpace = 2;
+  const dataLen = new Array(outputLength);
+  for (; i < outputLength; i++) {
+    const len = inspectStringWidth(output[i], ctx.colors);
+    dataLen[i] = len;
+    totalLength += len + separatorSpace;
+    if (maxLength < len) maxLength = len;
+  }
+  const actualMax = maxLength + separatorSpace;
+  if (actualMax * 3 + ctx.indentationLvl < ctx.breakLength && (totalLength / actualMax > 5 || maxLength <= 6)) {
+    const averageBias = Math.sqrt(actualMax - totalLength / output.length);
+    const biasedMax = Math.max(actualMax - 3 - averageBias, 1);
+    const columns = Math.min(Math.round(Math.sqrt(2.5 * biasedMax * outputLength) / biasedMax), Math.floor((ctx.breakLength - ctx.indentationLvl) / actualMax), ctx.compact * 4, 15);
+    if (columns <= 1) return output;
+    const tmp = [];
+    const maxLineLength = [];
+    for (let column = 0; column < columns; column++) {
+      let lineMaxLength = 0;
+      for (let j = column; j < output.length; j += columns) if (dataLen[j] > lineMaxLength) lineMaxLength = dataLen[j];
+      maxLineLength[column] = lineMaxLength + separatorSpace;
+    }
+    let padStart = true;
+    if (value !== undefined) {
+      for (let k = 0; k < output.length; k++) if (typeof value[k] !== 'number' && typeof value[k] !== 'bigint') { padStart = false; break; }
+    }
+    for (let k = 0; k < outputLength; k += columns) {
+      const max = Math.min(k + columns, outputLength);
+      let str = '';
+      let j = k;
+      for (; j < max - 1; j++) {
+        const padding = maxLineLength[j - k] + output[j].length - dataLen[j];
+        str += padStart ? (output[j] + ', ').padStart(padding, ' ') : (output[j] + ', ').padEnd(padding, ' ');
+      }
+      if (padStart) str += output[j].padStart(maxLineLength[j - k] + output[j].length - dataLen[j] - separatorSpace, ' ');
+      else str += output[j];
+      tmp.push(str);
+    }
+    if (ctx.maxArrayLength < output.length) tmp.push(output[outputLength]);
+    output = tmp;
+  }
+  return output;
+}
+function inspectFormatSpecialArray(ctx, value, recurseTimes, maxLength, output, i) {
+  const keys = Object.keys(value);
+  let index = i;
+  for (; i < keys.length && output.length < maxLength; i++) {
+    const key = keys[i];
+    const tmp = +key;
+    if (tmp > 2 ** 32 - 2) break;
+    if (String(index) !== key) {
+      if (!inspectNumberRegExp.test(key)) break;
+      const emptyItems = tmp - index;
+      output.push(ctx.stylize('<' + emptyItems + ' empty item' + (emptyItems > 1 ? 's' : '') + '>', 'undefined'));
+      index = tmp;
+      if (output.length === maxLength) break;
+    }
+    output.push(inspectFormatProperty(ctx, value, recurseTimes, key, inspectKArray));
+    index++;
+  }
+  const remaining = value.length - index;
+  if (output.length !== maxLength) {
+    if (remaining > 0) output.push(ctx.stylize('<' + remaining + ' empty item' + (remaining > 1 ? 's' : '') + '>', 'undefined'));
+  } else if (remaining > 0) output.push(inspectRemaining(remaining));
+  return output;
+}
+function inspectFormatArrayBuffer(ctx, value) {
+  let buffer;
+  try { buffer = new Uint8Array(value); } catch { return [ctx.stylize('(detached)', 'special')]; }
+  let str = Array.from(buffer.subarray(0, Math.min(ctx.maxArrayLength, buffer.length)), byte => byte.toString(16).padStart(2, '0')).join(' ');
+  const remaining = buffer.length - ctx.maxArrayLength;
+  if (remaining > 0) str += ' ... ' + remaining + ' more byte' + (remaining > 1 ? 's' : '');
+  return [ctx.stylize('[Uint8Contents]', 'special') + ': <' + str + '>'];
+}
+function inspectFormatArray(ctx, value, recurseTimes) {
+  const valLen = value.length;
+  const len = Math.min(Math.max(0, ctx.maxArrayLength), valLen);
+  const remaining = valLen - len;
+  const output = [];
+  for (let i = 0; i < len; i++) {
+    const desc = Object.getOwnPropertyDescriptor(value, i);
+    if (desc === undefined) return inspectFormatSpecialArray(ctx, value, recurseTimes, len, output, i);
+    output.push(inspectFormatProperty(ctx, value, recurseTimes, i, inspectKArray, desc));
+  }
+  if (remaining > 0) output.push(inspectRemaining(remaining));
+  return output;
+}
+function inspectFormatExtraProperty(ctx, value, recurseTimes, key, typedArray) {
+  ctx.indentationLvl += 2;
+  const str = inspectFormatValue(ctx, value[key], recurseTimes, typedArray);
+  ctx.indentationLvl -= 2;
+  return ctx.stylize('[' + key + ']', 'string') + ': ' + str;
+}
+function inspectFormatTypedArray(value, length, ctx) {
+  const maxLength = Math.min(Math.max(0, ctx.maxArrayLength), length);
+  const remaining = value.length - maxLength;
+  const output = new Array(maxLength);
+  const elementFormatter = value.length > 0 && typeof value[0] === 'number' ? inspectFormatNumber : inspectFormatBigInt;
+  for (let i = 0; i < maxLength; ++i) output[i] = elementFormatter(ctx.stylize, value[i], ctx.numericSeparator);
+  if (remaining > 0) output[maxLength] = inspectRemaining(remaining);
+  return output;
+}
+function inspectFormatSet(value, ctx, ignored, recurseTimes) {
+  const maxLength = Math.min(Math.max(0, ctx.maxArrayLength), value.size);
+  const remaining = value.size - maxLength;
+  const output = [];
+  ctx.indentationLvl += 2;
+  let i = 0;
+  for (const item of value) { if (i >= maxLength) break; output.push(inspectFormatValue(ctx, item, recurseTimes)); i++; }
+  if (remaining > 0) output.push(inspectRemaining(remaining));
+  ctx.indentationLvl -= 2;
+  return output;
+}
+function inspectFormatMap(value, ctx, ignored, recurseTimes) {
+  const maxLength = Math.min(Math.max(0, ctx.maxArrayLength), value.size);
+  const remaining = value.size - maxLength;
+  const output = [];
+  ctx.indentationLvl += 2;
+  let i = 0;
+  for (const [key, item] of value) { if (i >= maxLength) break; output.push(inspectFormatValue(ctx, key, recurseTimes) + ' => ' + inspectFormatValue(ctx, item, recurseTimes)); i++; }
+  if (remaining > 0) output.push(inspectRemaining(remaining));
+  ctx.indentationLvl -= 2;
+  return output;
+}
+function inspectFormatProperty(ctx, value, recurseTimes, key, type, desc, original = value) {
+  let name, str;
+  let extra = ' ';
+  desc = desc || Object.getOwnPropertyDescriptor(value, key) || { value: value[key], enumerable: true };
+  if (desc.value !== undefined) {
+    const diff = (ctx.compact !== true || type !== inspectKObject) ? 2 : 3;
+    ctx.indentationLvl += diff;
+    str = inspectFormatValue(ctx, desc.value, recurseTimes);
+    if (diff === 3 && ctx.breakLength < inspectStringWidth(str, ctx.colors)) extra = '\n' + ' '.repeat(ctx.indentationLvl);
+    ctx.indentationLvl -= diff;
+  } else if (desc.get !== undefined) {
+    const label = desc.set !== undefined ? 'Getter/Setter' : 'Getter';
+    const s = ctx.stylize, sp = 'special';
+    if (ctx.getters && (ctx.getters === true || (ctx.getters === 'get' && desc.set === undefined) || (ctx.getters === 'set' && desc.set !== undefined))) {
+      try {
+        const tmp = desc.get.call(original);
+        ctx.indentationLvl += 2;
+        if (tmp === null) str = s('[' + label + ':', sp) + ' ' + s('null', 'null') + s(']', sp);
+        else if (typeof tmp === 'object') str = s('[' + label + ']', sp) + ' ' + inspectFormatValue(ctx, tmp, recurseTimes);
+        else str = s('[' + label + ':', sp) + ' ' + inspectFormatPrimitive(s, tmp, ctx) + s(']', sp);
+        ctx.indentationLvl -= 2;
+      } catch (error) {
+        str = s('[' + label + ':', sp) + ' <Inspection threw (' + (error && error.message) + ')>' + s(']', sp);
+      }
+    } else str = ctx.stylize('[' + label + ']', sp);
+  } else if (desc.set !== undefined) str = ctx.stylize('[Setter]', 'special');
+  else str = ctx.stylize('undefined', 'undefined');
+  if (type === inspectKArray) return str;
+  if (typeof key === 'symbol') name = '[' + ctx.stylize(Symbol.prototype.toString.call(key).replace(inspectEscapeReplace, inspectEscapeFn), 'symbol') + ']';
+  else if (key === '__proto__') name = "['__proto__']";
+  else if (desc.enumerable === false) name = '[' + String(key).replace(inspectEscapeReplace, inspectEscapeFn) + ']';
+  else if (inspectKeyRegExp.test(key)) name = ctx.stylize(key, 'name');
+  else name = ctx.stylize(inspectStrEscape(String(key)), 'string');
+  return name + ':' + extra + str;
+}
+function inspectIsBelowBreakLength(ctx, output, start, base) {
+  let totalLength = output.length + start;
+  if (totalLength + output.length > ctx.breakLength) return false;
+  for (let i = 0; i < output.length; i++) {
+    totalLength += ctx.colors ? inspectStripVT(output[i]).length : output[i].length;
+    if (totalLength > ctx.breakLength) return false;
+  }
+  return base === '' || !base.includes('\n');
+}
+function inspectReduceToSingleString(ctx, output, base, braces, extrasType, recurseTimes, value) {
+  if (ctx.compact !== true) {
+    if (typeof ctx.compact === 'number' && ctx.compact >= 1) {
+      const entries = output.length;
+      if (extrasType === inspectKArrayExtras && entries > 6) output = inspectGroupArrayElements(ctx, output, value);
+      if (ctx.currentDepth - recurseTimes < ctx.compact && entries === output.length) {
+        const start = output.length + ctx.indentationLvl + braces[0].length + base.length + 10;
+        if (inspectIsBelowBreakLength(ctx, output, start, base)) {
+          const joined = output.join(', ');
+          if (!joined.includes('\n')) return (base ? base + ' ' : '') + braces[0] + ' ' + joined + ' ' + braces[1];
+        }
+      }
+    }
+    const indentation = '\n' + ' '.repeat(ctx.indentationLvl);
+    return (base ? base + ' ' : '') + braces[0] + indentation + '  ' + output.join(',' + indentation + '  ') + indentation + braces[1];
+  }
+  if (inspectIsBelowBreakLength(ctx, output, 0, base)) return braces[0] + (base ? ' ' + base : '') + ' ' + output.join(', ') + ' ' + braces[1];
+  const indentation = ' '.repeat(ctx.indentationLvl);
+  const ln = base === '' && braces[0].length === 1 ? ' ' : (base ? ' ' + base : '') + '\n' + indentation + '  ';
+  return braces[0] + ln + output.join(',\n' + indentation + '  ') + ' ' + braces[1];
+}
+function inspectWithContext(value, ctx) {
+  return inspectFormatValue({ ...ctx, seen: [], indentationLvl: 0, currentDepth: 0, circular: undefined }, value, 0);
+}
+/** util.inspect(value, options). Also accepts Node's legacy (value, showHidden, depth, colors) form via UTIL.inspect. */
+function inspectValue(value, options) {
+  const defaults = (typeof UTIL !== 'undefined' && UTIL.inspect && UTIL.inspect.defaultOptions) || INSPECT_DEFAULTS;
+  const ctx = { budget: {}, indentationLvl: 0, seen: [], currentDepth: 0, stylize: inspectStylizeNoColor };
+  for (const key of Object.keys(INSPECT_DEFAULTS)) ctx[key] = defaults[key] !== undefined ? defaults[key] : INSPECT_DEFAULTS[key];
+  if (typeof options === 'boolean') ctx.showHidden = options;
+  else if (options && typeof options === 'object') {
+    for (const key of Object.keys(options)) {
+      if (Object.prototype.hasOwnProperty.call(INSPECT_DEFAULTS, key) || key === 'stylize') ctx[key] = options[key];
+      else if (ctx.userOptions === undefined) ctx.userOptions = options;
+    }
+  }
+  if (ctx.colors && ctx.stylize === inspectStylizeNoColor) ctx.stylize = inspectStylizeWithColor;
+  if (ctx.maxArrayLength === null) ctx.maxArrayLength = Infinity;
+  if (ctx.maxStringLength === null) ctx.maxStringLength = Infinity;
+  return inspectFormatValue(ctx, value, 0);
+}
+/* END ported: node-inspect */
 UTIL.inspect.custom = INSPECT_CUSTOM;
-UTIL.inspect.defaultOptions = { depth: 2, colors: false, breakLength: 128, compact: 3 };
-UTIL.inspect.styles = {};
+// Node's mutable defaults: util.inspect.defaultOptions = {...} affects every later call.
+UTIL.inspect.defaultOptions = { ...INSPECT_DEFAULTS };
+UTIL.inspect.styles = { ...INSPECT_STYLES };
+UTIL.inspect.colors = { ...INSPECT_COLORS };
 /* The legacy `url.Url` object. Packages still construct it with no arguments
  * (parseurl does exactly that), so it must not require a URL. */
 class LegacyUrl {
@@ -3654,7 +4324,7 @@ function blake2sSync(msg,outLen=32){
   const out=new Uint8Array(outLen);for(let i=0;i<outLen;i++)out[i]=(h[i>>2]>>>(8*(i&3)))&0xff;return out;
 }
 function hmacBlockSize(algo){
-  const a=String(algo||'sha256').toLowerCase().replace(/-/g,'');
+  const a=normalizeDigestName(algo||'sha256');
   if(a==='sha3224')return 144;
   if(a==='sha3256'||a==='shake256')return 136;
   if(a==='sha3384')return 104;
@@ -3664,8 +4334,10 @@ function hmacBlockSize(algo){
   if(/sha(384|512)/.test(a))return 128;
   return 64;
 }
+/** One spelling per digest: case-insensitive, dashes dropped, OpenSSL's RSA-* aliases (RSA-SHA256, RSA-MD5) mapped to the plain digest. */
+function normalizeDigestName(algo){return String(algo).toLowerCase().replace(/-/g,'').replace(/^rsa(?=sha|md5|ripemd)/,'');}
 function validateHashOptions(algo,opts){
-  const a=String(algo).toLowerCase().replace(/-/g,'');
+  const a=normalizeDigestName(algo);
   const outOpt=opts&&opts.outputLength;
   const isXof=a==='shake128'||a==='shake256';
   if(outOpt!==undefined&&!isXof){
@@ -3681,7 +4353,7 @@ function validateHashOptions(algo,opts){
 }
 function syncDigest(algo,data,opts){
   validateHashOptions(algo,opts);
-  const a=String(algo).toLowerCase().replace(/-/g,'');
+  const a=normalizeDigestName(algo);
   const outOpt=opts&&opts.outputLength;
   if(a==='sha384'||a==='sha512'||a==='sha224'||a==='ripemd160')return WebNoderHashes[a](data);
   if(a==='sha512256')return WebNoderHashes.sha512_256(data);
@@ -3701,6 +4373,8 @@ function syncDigest(algo,data,opts){
   error.code='ERR_CRYPTO_INVALID_DIGEST';
   throw error;
 }
+/** True when syncDigest() knows the algorithm (probed on empty input, so the supported set has one definition). */
+function digestSupported(algo){try{syncDigest(algo,new Uint8Array(0));return true;}catch(error){return !(error&&error.code==='ERR_CRYPTO_INVALID_DIGEST');}}
 function encodeDigest(bytes,enc){if(!enc)return Buffer.from(bytes);if(enc==='hex')return Buffer.from(bytes).toString('hex');if(enc==='base64'||enc==='base64url')return Buffer.from(bytes).toString(enc);if(enc==='latin1'||enc==='binary')return Buffer.from(bytes).toString(enc);return Buffer.from(bytes).toString(enc);}
 const CRYPTO={randomUUID:runtimeUUID,randomBytes:(n,cb)=>{if(!Number.isInteger(n)||n<0||n>16*1024*1024)throw new RangeError('randomBytes size must be 0..16 MiB');const b=Buffer.alloc(n);for(let i=0;i<n;i+=65536)secureRandomBytes(b.subarray(i,Math.min(n,i+65536)));if(cb)queueMicrotask(()=>cb(null,b));return b;},getRandomValues:v=>secureRandomBytes(v),webcrypto:{subtle:browserSubtle,getRandomValues:v=>secureRandomBytes(v),randomUUID:runtimeUUID},
   createHash:(algo,opts)=>{validateHashOptions(algo,opts);const parts=[];let done=false;const h={update(d,enc){if(done)throw new Error('Digest already called');parts.push(typeof d==='string'?Buffer.from(d,enc):Buffer.from(d));return h;},digest(enc){if(done)throw new Error('Digest already called');done=true;return encodeDigest(syncDigest(algo,Buffer.concat(parts),opts),enc);}};return h;},
@@ -4538,56 +5212,773 @@ ZLIB.gzipSync=ZLIB.gzipSync||((input,o)=>zlibSync('gzip',input,o));
 ZLIB.gzip=ZLIB.gzip||zlibCallback('gzip');
 ZLIB.promises=Object.fromEntries(Object.entries(zlibMethods).map(([name,method])=>[name,(input,options)=>Promise.resolve().then(()=>zlibSync(method,input,options))]));
 async function gunzip(input){return zlibSync('ungzip',input);}
-class AssertionError extends Error {
-  constructor(opts={}){super(opts.message||'Assertion failed');this.name='AssertionError';this.code='ERR_ASSERTION';this.actual=opts.actual;this.expected=opts.expected;this.operator=opts.operator||'==';this.generatedMessage=!opts.message;}
+/* BEGIN ported: node-assert (Node v22.22.3 lib/internal/util/comparisons.js, lib/assert.js, lib/internal/assert/*.js, adapted; MIT — see THIRD_PARTY_NOTICES.md) */
+/* assert.deepEqual / deepStrictEqual / util.isDeepStrictEqual — a port of
+ * Node 22's lib/internal/util/comparisons.js (MIT, Node.js contributors) for
+ * the strict and loose modes: prototype/constructor checks, enumerable own
+ * keys only, symbol keys in strict mode, hole-aware arrays, byte-exact typed
+ * arrays and ArrayBuffers, Error name/message/cause/errors, boxed primitives,
+ * regexp lastIndex, structural Set/Map matching of object members, and cycle
+ * detection. */
+const deepKLoose = 0, deepKStrict = 1;
+const deepKNoIterator = 0, deepKIsArray = 1, deepKIsSet = 2, deepKIsMap = 3;
+const deepWellKnownConstructors = new Set([Array, ArrayBuffer, BigInt, BigInt64Array, BigUint64Array, Boolean, DataView, Date, Error, Float32Array, Float64Array, Function, Int16Array, Int32Array, Int8Array, Map, Number, Object, Promise, RegExp, Set, String, Symbol, Uint16Array, Uint32Array, Uint8Array, Uint8ClampedArray, WeakMap, WeakSet].concat(typeof Float16Array === 'function' ? [Float16Array] : []).concat(typeof Buffer === 'function' ? [Buffer] : []));
+const deepHasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+const deepHasEnumerable = (value, key) => Object.prototype.propertyIsEnumerable.call(value, key);
+const deepTag = value => Object.prototype.toString.call(value);
+const deepIsDate = value => deepTag(value) === '[object Date]' && value instanceof Date;
+const deepIsRegExp = value => value instanceof RegExp;
+const deepIsView = value => ArrayBuffer.isView(value);
+const deepIsSet = value => value instanceof Set;
+const deepIsMap = value => value instanceof Map;
+const deepIsAnyArrayBuffer = value => value instanceof ArrayBuffer || (typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer);
+const deepIsError = value => value instanceof Error || deepTag(value) === '[object Error]';
+const deepIsBoxed = value => value instanceof Number || value instanceof String || value instanceof Boolean || (typeof BigInt === 'function' && value instanceof BigInt) || value instanceof Symbol;
+const deepIsFloatArray = value => value instanceof Float32Array || value instanceof Float64Array || (typeof Float16Array === 'function' && value instanceof Float16Array);
+function deepNonIndexKeys(value, skipSymbols) {
+  const keys = Object.keys(value).filter(key => !/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= 2 ** 32 - 1);
+  if (!skipSymbols) for (const symbol of Object.getOwnPropertySymbols(value)) if (deepHasEnumerable(value, symbol)) keys.push(symbol);
+  return keys;
 }
-function deepSame(a,b,strict=true,seen=new Map()){
-  if(Object.is(a,b))return true;
-  if(!strict&&a==b)return true;
-  if(a===null||b===null||typeof a!=='object'||typeof b!=='object')return false;
-  if(Object.getPrototypeOf(a)!==Object.getPrototypeOf(b)&&strict)return false;
-  if(a instanceof Date)return b instanceof Date&&a.getTime()===b.getTime();
-  if(a instanceof RegExp)return b instanceof RegExp&&a.source===b.source&&a.flags===b.flags;
-  if(a instanceof Uint8Array||b instanceof Uint8Array)return a instanceof Uint8Array&&b instanceof Uint8Array&&a.length===b.length&&a.every((v,i)=>v===b[i]);
-  if(seen.get(a)===b)return true;seen.set(a,b);
-  if(Array.isArray(a))return Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>deepSame(v,b[i],strict,seen));
-  if(a instanceof Map)return b instanceof Map&&a.size===b.size&&[...a].every(([k,v])=>b.has(k)&&deepSame(v,b.get(k),strict,seen));
-  if(a instanceof Set)return b instanceof Set&&a.size===b.size&&[...a].every(v=>b.has(v));
-  const ka=Reflect.ownKeys(a),kb=Reflect.ownKeys(b);
-  return ka.length===kb.length&&ka.every(k=>Object.prototype.hasOwnProperty.call(b,k)&&deepSame(a[k],b[k],strict,seen));
+function deepBytesEqual(a, b) { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; }
+function deepSimilarTypedArrays(a, b) { return a.byteLength === b.byteLength && deepBytesEqual(new Uint8Array(a.buffer, a.byteOffset, a.byteLength), new Uint8Array(b.buffer, b.byteOffset, b.byteLength)); }
+function deepSimilarFloatArrays(a, b) { if (a.byteLength !== b.byteLength) return false; for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false; return true; }
+function deepEqualBoxed(a, b) {
+  if (a instanceof Number) return b instanceof Number && Object.is(Number.prototype.valueOf.call(a), Number.prototype.valueOf.call(b));
+  if (a instanceof String) return b instanceof String && String.prototype.valueOf.call(a) === String.prototype.valueOf.call(b);
+  if (a instanceof Boolean) return b instanceof Boolean && Boolean.prototype.valueOf.call(a) === Boolean.prototype.valueOf.call(b);
+  if (typeof BigInt === 'function' && a instanceof BigInt) return b instanceof BigInt && BigInt.prototype.valueOf.call(a) === BigInt.prototype.valueOf.call(b);
+  return b instanceof Symbol && Symbol.prototype.valueOf.call(a) === Symbol.prototype.valueOf.call(b);
 }
-function assertOk(value,message){if(!value)throw new AssertionError({actual:value,expected:true,message,operator:'=='});}
-function assertionMatches(err,expected){
-  if(!expected)return true;
-  if(typeof expected==='string')return String(err&&err.message).includes(expected);
-  if(expected instanceof RegExp)return expected.test(String(err&&err.message));
-  if(typeof expected==='function'){
-    if(expected.prototype!==undefined){
-      if(err instanceof expected)return true;
-      if(expected===Error||expected.prototype instanceof Error||/^\s*class\b/.test(String(expected)))return false;
-    }
-    return Boolean(expected(err));
+function deepEnumerableOrIdentical(a, b, prop, mode, memos) { return deepHasEnumerable(b, prop) || deepInner(a[prop], b[prop], mode, memos); }
+function deepInner(a, b, mode, memos) {
+  if (a === b) return a !== 0 || Object.is(a, b) || mode === deepKLoose;
+  if (mode !== deepKLoose) {
+    if (typeof a === 'number') return a !== a && b !== b;
+    if (typeof b !== 'object' || typeof a !== 'object' || a === null || b === null) return false;
+  } else {
+    if (a === null || typeof a !== 'object') return (b === null || typeof b !== 'object') && (a == b || (a !== a && b !== b));
+    if (b === null || typeof b !== 'object') return false;
   }
-  if(typeof expected==='object')return Object.keys(expected).every(k=>k==='message'?assertionMatches(err,expected[k]):deepSame(err&&err[k],expected[k],true));
+  return deepObjectStart(a, b, mode, memos);
+}
+function deepObjectStart(a, b, mode, memos) {
+  if (mode === deepKStrict) {
+    if (deepWellKnownConstructors.has(a.constructor) || (a.constructor !== undefined && !deepHasOwn(a, 'constructor'))) { if (a.constructor !== b.constructor) return false; }
+    else if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  }
+  const aTag = deepTag(a), bTag = deepTag(b);
+  if (aTag !== bTag) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    const keys2 = deepNonIndexKeys(b, mode === deepKLoose);
+    if (keys2.length !== deepNonIndexKeys(a, mode === deepKLoose).length) return false;
+    return deepKeyCheck(a, b, mode, memos, deepKIsArray, keys2);
+  } else if (aTag === '[object Object]') {
+    return deepKeyCheck(a, b, mode, memos, deepKNoIterator);
+  } else if (deepIsDate(a)) {
+    if (!deepIsDate(b) || a.getTime() !== b.getTime()) return false;
+  } else if (deepIsRegExp(a)) {
+    if (!deepIsRegExp(b) || a.source !== b.source || a.flags !== b.flags || a.lastIndex !== b.lastIndex) return false;
+  } else if (deepIsView(a)) {
+    if (deepTag(a) !== deepTag(b)) return false;
+    if (mode === deepKLoose && deepIsFloatArray(a)) { if (!deepSimilarFloatArrays(a, b)) return false; }
+    else if (!deepSimilarTypedArrays(a, b)) return false;
+    const keys2 = deepNonIndexKeys(b, mode === deepKLoose);
+    if (keys2.length !== deepNonIndexKeys(a, mode === deepKLoose).length) return false;
+    return deepKeyCheck(a, b, mode, memos, deepKNoIterator, keys2);
+  } else if (deepIsSet(a)) {
+    if (!deepIsSet(b) || a.size !== b.size) return false;
+    return deepKeyCheck(a, b, mode, memos, deepKIsSet);
+  } else if (deepIsMap(a)) {
+    if (!deepIsMap(b) || a.size !== b.size) return false;
+    return deepKeyCheck(a, b, mode, memos, deepKIsMap);
+  } else if (deepIsAnyArrayBuffer(a)) {
+    if (!deepIsAnyArrayBuffer(b) || a.byteLength !== b.byteLength || !deepBytesEqual(new Uint8Array(a), new Uint8Array(b))) return false;
+  } else if (deepIsError(a)) {
+    if (!deepIsError(b) || !deepEnumerableOrIdentical(a, b, 'message', mode, memos) || !deepEnumerableOrIdentical(a, b, 'name', mode, memos) || !deepEnumerableOrIdentical(a, b, 'cause', mode, memos) || !deepEnumerableOrIdentical(a, b, 'errors', mode, memos)) return false;
+    if (deepHasOwn(b, 'cause') !== deepHasOwn(a, 'cause')) return false;
+  } else if (deepIsBoxed(a)) {
+    if (!deepEqualBoxed(a, b)) return false;
+  } else if (Array.isArray(b) || deepIsView(b) || deepIsSet(b) || deepIsMap(b) || deepIsDate(b) || deepIsRegExp(b) || deepIsAnyArrayBuffer(b) || deepIsBoxed(b) || deepIsError(b)) {
+    return false;
+  } else if (typeof URL === 'function' && a instanceof URL) {
+    if (!(b instanceof URL) || a.href !== b.href) return false;
+  } else if (a instanceof WeakMap || a instanceof WeakSet) {
+    return false;
+  }
+  return deepKeyCheck(a, b, mode, memos, deepKNoIterator);
+}
+function deepKeyCheck(a, b, mode, memos, iterationType, keys2) {
+  const isArrayLike = keys2 !== undefined;
+  if (keys2 === undefined) keys2 = Object.keys(b);
+  let keys1;
+  if (!isArrayLike) {
+    if (keys2.length !== (keys1 = Object.keys(a)).length) return false;
+    if (mode === deepKStrict) {
+      const symbolsA = Object.getOwnPropertySymbols(a);
+      if (symbolsA.length !== 0) {
+        let count = 0;
+        for (const key of symbolsA) {
+          if (deepHasEnumerable(a, key)) { if (!deepHasEnumerable(b, key)) return false; keys2.push(key); count++; }
+          else if (deepHasEnumerable(b, key)) return false;
+        }
+        const symbolsB = Object.getOwnPropertySymbols(b);
+        if (symbolsA.length !== symbolsB.length && symbolsB.filter(key => deepHasEnumerable(b, key)).length !== count) return false;
+      } else {
+        const symbolsB = Object.getOwnPropertySymbols(b);
+        if (symbolsB.length !== 0 && symbolsB.filter(key => deepHasEnumerable(b, key)).length !== 0) return false;
+      }
+    }
+  }
+  if (keys2.length === 0 && (iterationType === deepKNoIterator || (iterationType === deepKIsArray && b.length === 0) || b.size === 0)) return true;
+  if (memos === null) return deepObjEquiv(a, b, mode, keys1, keys2, memos, iterationType);
+  return deepHandleCycles(a, b, mode, keys1, keys2, memos, iterationType);
+}
+function deepHandleCycles(a, b, mode, keys1, keys2, memos, iterationType) {
+  if (memos === undefined) {
+    memos = { set: undefined, a, b, c: undefined, d: undefined, deep: false };
+    return deepObjEquiv(a, b, mode, keys1, keys2, memos, iterationType);
+  }
+  if (memos.set === undefined) {
+    if (memos.deep === false) {
+      if (memos.a === a && memos.b === b) return true;
+      memos.c = a; memos.d = b; memos.deep = true;
+      const result = deepObjEquiv(a, b, mode, keys1, keys2, memos, iterationType);
+      memos.deep = false;
+      return result;
+    }
+    memos.set = new Set([memos.a, memos.b, memos.c, memos.d]);
+  }
+  const set = memos.set;
+  const originalSize = set.size;
+  set.add(a); set.add(b);
+  if (originalSize === set.size) return true;
+  const equal = deepObjEquiv(a, b, mode, keys1, keys2, memos, iterationType);
+  set.delete(a); set.delete(b);
+  return equal;
+}
+function deepLooseMatchingPrimitive(prim) {
+  switch (typeof prim) {
+    case 'undefined': return null;
+    case 'object': return undefined;
+    case 'symbol': return false;
+    case 'string': prim = +prim; // falls through
+    case 'number': if (prim !== prim) return false;
+  }
+  return true;
+}
+function deepSetMightHaveLoosePrim(a, b, prim) { const alt = deepLooseMatchingPrimitive(prim); if (alt != null) return alt; return !b.has(alt) && a.has(alt); }
+function deepMapMightHaveLoosePrim(a, b, prim, item2, memo) {
+  const alt = deepLooseMatchingPrimitive(prim);
+  if (alt != null) return alt;
+  const item1 = a.get(alt);
+  if ((item1 === undefined && !a.has(alt)) || !deepInner(item1, item2, deepKLoose, memo)) return false;
+  return !b.has(alt) && deepInner(item1, item2, deepKLoose, memo);
+}
+function deepArrayHasEqualElement(array, val1, mode, memo, comparator, start, end) {
+  for (let i = end - 1; i >= start; i--) if (comparator(val1, array[i], mode, memo)) { array.splice(i, 1); return true; }
   return false;
 }
-const ASSERT=Object.assign(assertOk,{
-  AssertionError, ok:assertOk, fail:(message)=>{throw new AssertionError({message,operator:'fail'});},
-  equal:(a,b,m)=>{if(a!=b)throw new AssertionError({actual:a,expected:b,message:m,operator:'=='});},
-  notEqual:(a,b,m)=>{if(a==b)throw new AssertionError({actual:a,expected:'not '+fmt(b),message:m,operator:'!='});},
-  strictEqual:(a,b,m)=>{if(!Object.is(a,b))throw new AssertionError({actual:a,expected:b,message:m,operator:'strictEqual'});},
-  notStrictEqual:(a,b,m)=>{if(Object.is(a,b))throw new AssertionError({actual:a,expected:'not '+fmt(b),message:m,operator:'notStrictEqual'});},
-  deepEqual:(a,b,m)=>{if(!deepSame(a,b,false))throw new AssertionError({actual:a,expected:b,message:m,operator:'deepEqual'});},
-  deepStrictEqual:(a,b,m)=>{if(!deepSame(a,b,true))throw new AssertionError({actual:a,expected:b,message:m,operator:'deepStrictEqual'});},
-  notDeepEqual:(a,b,m)=>{if(deepSame(a,b,false))throw new AssertionError({actual:a,expected:'not '+fmt(b),message:m,operator:'notDeepEqual'});},
-  notDeepStrictEqual:(a,b,m)=>{if(deepSame(a,b,true))throw new AssertionError({actual:a,expected:'not '+fmt(b),message:m,operator:'notDeepStrictEqual'});},
-  throws:(fn,expected,message)=>{let caught;try{fn();}catch(e){caught=e;}if(!caught)throw new AssertionError({message:message||'Missing expected exception',operator:'throws'});if(!assertionMatches(caught,expected))throw new AssertionError({actual:caught,expected,message,operator:'throws'});return caught;},
-  doesNotThrow:(fn,expected,message)=>{try{return fn();}catch(e){if(expected&&assertionMatches(e,expected))throw new AssertionError({actual:e,expected,message,operator:'doesNotThrow'});throw e;}},
-  rejects:async(value,expected,message)=>{let caught;try{await(typeof value==='function'?value():value);}catch(e){caught=e;}if(!caught)throw new AssertionError({message:message||'Missing expected rejection',operator:'rejects'});if(!assertionMatches(caught,expected))throw new AssertionError({actual:caught,expected,message,operator:'rejects'});return caught;},
-  doesNotReject:async(value,message)=>{try{return await(typeof value==='function'?value():value);}catch(e){throw new AssertionError({actual:e,message:message||e.message,operator:'doesNotReject'});}},
-  ifError:e=>{if(e)throw e;}, match:(s,re,m)=>{if(!(re instanceof RegExp)||!re.test(s))throw new AssertionError({actual:s,expected:re,message,operator:'match'});},
-  doesNotMatch:(s,re,m)=>{if(re instanceof RegExp&&re.test(s))throw new AssertionError({actual:s,expected:re,message,operator:'doesNotMatch'});}
+function deepSetObjectEquiv(array, a, b, mode, memo) {
+  let direction = 1, start = 0, end = array.length - 1;
+  const comparator = mode !== deepKLoose ? deepObjectStart : deepInner;
+  const extraChecks = mode === deepKLoose || array.length !== a.size;
+  for (const val1 of a) {
+    if (extraChecks) {
+      if (typeof val1 === 'object') { if (b.has(val1)) continue; }
+      else if (b.has(val1)) continue;
+      else if (mode !== deepKLoose) return false;
+    }
+    let innerStart = start;
+    if (direction === 1) {
+      if (comparator(val1, array[start], mode, memo)) { start += 1; continue; }
+      if (start === end) return false;
+      direction = -1; innerStart += 1;
+    }
+    if (!comparator(val1, array[end], mode, memo)) {
+      direction = 1;
+      if (!deepArrayHasEqualElement(array, val1, mode, memo, comparator, innerStart, end)) return false;
+    }
+    end -= 1;
+  }
+  return true;
+}
+function deepCompareSmallSets(a, b, val, iteratorB, mode, memo) {
+  const iteratorA = a.values();
+  const firstA = iteratorA.next().value;
+  if (deepInner(firstA, val, mode, memo)) {
+    if (b.size === 1) return true;
+    const secondA = iteratorA.next().value;
+    return b.has(secondA) || deepInner(secondA, iteratorB.next().value, mode, memo);
+  }
+  return a.size !== 1 && deepInner(iteratorA.next().value, val, mode, memo) && (b.size === 1 || b.has(firstA) || deepInner(firstA, iteratorB.next().value, mode, memo));
+}
+function deepSetEquiv(a, b, mode, memo) {
+  let array;
+  const iteratorB = b.values();
+  for (const val of iteratorB) {
+    if (!a.has(val)) {
+      if ((typeof val !== 'object' || val === null) && (mode !== deepKLoose || !deepSetMightHaveLoosePrim(a, b, val))) return false;
+      if (array === undefined) { if (a.size < 3) return deepCompareSmallSets(a, b, val, iteratorB, mode, memo); array = []; }
+      array.push(val);
+    }
+  }
+  if (array === undefined) return true;
+  return deepSetObjectEquiv(array, a, b, mode, memo);
+}
+function deepArrayHasEqualMapElement(array, key1, item1, b, mode, memo, comparator, start, end) {
+  for (let i = end - 1; i >= start; i--) { const key2 = array[i]; if (comparator(key1, key2, mode, memo) && deepInner(item1, b.get(key2), mode, memo)) { array.splice(i, 1); return true; } }
+  return false;
+}
+function deepMapObjectEquiv(array, a, b, mode, memo) {
+  let direction = 1, start = 0, end = array.length - 1;
+  const comparator = mode !== deepKLoose ? deepObjectStart : deepInner;
+  const extraChecks = mode === deepKLoose || array.length !== a.size;
+  for (const [key1, item1] of a) {
+    if (extraChecks && (typeof key1 !== 'object' || key1 === null)) {
+      if (b.has(key1)) { if (mode !== deepKLoose || deepInner(item1, b.get(key1), mode, memo)) continue; }
+      else if (mode !== deepKLoose) return false;
+    }
+    let innerStart = start;
+    if (direction === 1) {
+      const key2 = array[start];
+      if (comparator(key1, key2, mode, memo) && deepInner(item1, b.get(key2), mode, memo)) { start += 1; continue; }
+      if (start === end) return false;
+      direction = -1; innerStart += 1;
+    }
+    const key2 = array[end];
+    if (!comparator(key1, key2, mode, memo) || !deepInner(item1, b.get(key2), mode, memo)) {
+      direction = 1;
+      if (!deepArrayHasEqualMapElement(array, key1, item1, b, mode, memo, comparator, innerStart, end)) return false;
+    }
+    end -= 1;
+  }
+  return true;
+}
+function deepMapEquiv(a, b, mode, memo) {
+  let array;
+  for (const [key2, item2] of b) {
+    if (typeof key2 === 'object' && key2 !== null) {
+      if (array === undefined) {
+        if (a.size === 1) { const [key1, item1] = a.entries().next().value; return deepInner(key1, key2, mode, memo) && deepInner(item1, item2, mode, memo); }
+        array = [];
+      }
+      array.push(key2);
+    } else {
+      const item1 = a.get(key2);
+      if ((item1 === undefined && !a.has(key2)) || !deepInner(item1, item2, mode, memo)) {
+        if (mode !== deepKLoose) return false;
+        if (!deepMapMightHaveLoosePrim(a, b, key2, item2, memo)) return false;
+        if (array === undefined) array = [];
+        array.push(key2);
+      }
+    }
+  }
+  if (array === undefined) return true;
+  return deepMapObjectEquiv(array, a, b, mode, memo);
+}
+function deepSparseArrayEquiv(a, b, mode, memos, i) {
+  const keysA = Object.keys(a), keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (; i < keysB.length; i++) { const key = keysB[i]; if ((a[key] === undefined && !deepHasOwn(a, key)) || !deepInner(a[key], b[key], mode, memos)) return false; }
+  return true;
+}
+function deepObjEquiv(a, b, mode, keys1, keys2, memos, iterationType) {
+  if (keys2.length > 0) {
+    let i = 0;
+    if (keys1 !== undefined) {
+      for (; i < keys2.length; i++) { const key = keys2[i]; if (keys1[i] !== key) break; if (!deepInner(a[key], b[key], mode, memos)) return false; }
+    }
+    for (; i < keys2.length; i++) {
+      const key = keys2[i];
+      const descriptor = Object.getOwnPropertyDescriptor(a, key);
+      if (!descriptor || !descriptor.enumerable || !deepInner(descriptor.value !== undefined ? descriptor.value : a[key], b[key], mode, memos)) return false;
+    }
+  }
+  if (iterationType === deepKIsArray) {
+    for (let i = 0; i < a.length; i++) {
+      if (b[i] === undefined) {
+        if (!deepHasOwn(b, i)) return deepSparseArrayEquiv(a, b, mode, memos, i);
+        if (a[i] !== undefined || !deepHasOwn(a, i)) return false;
+      } else if (a[i] === undefined || !deepInner(a[i], b[i], mode, memos)) return false;
+    }
+  } else if (iterationType === deepKIsSet) {
+    if (!deepSetEquiv(a, b, mode, memos)) return false;
+  } else if (iterationType === deepKIsMap) {
+    if (!deepMapEquiv(a, b, mode, memos)) return false;
+  }
+  return true;
+}
+let deepDetectCycles = function (a, b, mode) {
+  try { return deepInner(a, b, mode, null); }
+  catch { deepDetectCycles = deepInner; return deepInner(a, b, mode, undefined); }
+};
+/** Node's isDeepStrictEqual (strict = true) / isDeepEqual (strict = false). */
+function deepSame(a, b, strict = true) { return deepDetectCycles(a, b, strict ? deepKStrict : deepKLoose); }
+/* node:assert — messages, operators and diffs ported from Node 22's
+ * lib/assert.js, lib/internal/assert/assertion_error.js and myers_diff.js
+ * (MIT, Node.js contributors). Test runners and IDE problem matchers parse
+ * these exact strings ("Expected values to be strictly equal:", the
+ * "+ actual - expected" diff), so they are kept byte-compatible. */
+const ASSERT_READABLE_OPERATOR = {
+  deepStrictEqual: 'Expected values to be strictly deep-equal:',
+  partialDeepStrictEqual: 'Expected values to be partially and strictly deep-equal:',
+  strictEqual: 'Expected values to be strictly equal:',
+  strictEqualObject: 'Expected "actual" to be reference-equal to "expected":',
+  deepEqual: 'Expected values to be loosely deep-equal:',
+  notDeepStrictEqual: 'Expected "actual" not to be strictly deep-equal to:',
+  notStrictEqual: 'Expected "actual" to be strictly unequal to:',
+  notStrictEqualObject: 'Expected "actual" not to be reference-equal to "expected":',
+  notDeepEqual: 'Expected "actual" not to be loosely deep-equal to:',
+  notIdentical: 'Values have same structure but are not reference-equal:',
+  notDeepEqualUnequal: 'Expected values not to be loosely deep-equal:',
+};
+const ASSERT_CUSTOM_MESSAGE_DIFF = new Set(['deepStrictEqual', 'strictEqual', 'partialDeepStrictEqual']);
+function assertInspect(value) { return inspectValue(value, { compact: false, customInspect: false, depth: 1000, maxArrayLength: Infinity, showHidden: false, showProxy: false, sorted: true, getters: true }); }
+function assertMyersDiff(actual, expected, checkCommaDisparity) {
+  const linesEqual = (a, b) => a === b || (checkCommaDisparity && (a + ',' === b || a === b + ','));
+  const actualLength = actual.length, expectedLength = expected.length, max = actualLength + expectedLength;
+  const v = new Int32Array(2 * max + 1);
+  const trace = [];
+  for (let diffLevel = 0; diffLevel <= max; diffLevel++) {
+    trace.push(new Int32Array(v));
+    for (let diagonal = -diffLevel; diagonal <= diffLevel; diagonal += 2) {
+      const offset = diagonal + max;
+      let x = diagonal === -diffLevel || (diagonal !== diffLevel && v[offset - 1] < v[offset + 1]) ? v[offset + 1] : v[offset - 1] + 1;
+      let y = x - diagonal;
+      while (x < actualLength && y < expectedLength && linesEqual(actual[x], expected[y])) { x++; y++; }
+      v[offset] = x;
+      if (x >= actualLength && y >= expectedLength) return assertBacktrack(trace, actual, expected, checkCommaDisparity);
+    }
+  }
+  return [];
+}
+function assertBacktrack(trace, actual, expected, checkCommaDisparity) {
+  const max = actual.length + expected.length;
+  let x = actual.length, y = expected.length;
+  const result = [];
+  for (let diffLevel = trace.length - 1; diffLevel >= 0; diffLevel--) {
+    const v = trace[diffLevel];
+    const diagonal = x - y;
+    const offset = diagonal + max;
+    const prevDiagonal = diagonal === -diffLevel || (diagonal !== diffLevel && v[offset - 1] < v[offset + 1]) ? diagonal + 1 : diagonal - 1;
+    const prevX = v[prevDiagonal + max];
+    const prevY = prevX - prevDiagonal;
+    while (x > prevX && y > prevY) {
+      const actualItem = actual[x - 1];
+      result.push([0, checkCommaDisparity && !actualItem.endsWith(',') ? expected[y - 1] : actualItem]);
+      x--; y--;
+    }
+    if (diffLevel > 0) {
+      if (x > prevX) result.push([1, actual[--x]]);
+      else result.push([-1, expected[--y]]);
+    }
+  }
+  return result;
+}
+function assertPrintMyersDiff(diff) {
+  const collapse = 5;
+  let message = '', skipped = false, nopCount = 0;
+  for (let index = diff.length - 1; index >= 0; index--) {
+    const [operation, value] = diff[index];
+    const previous = index < diff.length - 1 ? diff[index + 1][0] : null;
+    if (previous === 0 && operation !== previous) {
+      if (nopCount === collapse + 1) message += '  ' + diff[index + 1][1] + '\n';
+      else if (nopCount === collapse + 2) { message += '  ' + diff[index + 2][1] + '\n'; message += '  ' + diff[index + 1][1] + '\n'; }
+      else if (nopCount >= collapse + 3) { message += '...\n'; message += '  ' + diff[index + 1][1] + '\n'; skipped = true; }
+      nopCount = 0;
+    }
+    if (operation === 1) message += '+ ' + value + '\n';
+    else if (operation === -1) message += '- ' + value + '\n';
+    else { if (nopCount < collapse) message += '  ' + value + '\n'; nopCount++; }
+  }
+  return { message: '\n' + message.trimEnd(), skipped };
+}
+function assertSimpleDiff(originalActual, actual, originalExpected, expected) {
+  let stringsLen = actual.length + expected.length;
+  if (typeof originalActual === 'string') stringsLen -= 2;
+  if (typeof originalExpected === 'string') stringsLen -= 2;
+  if (stringsLen <= 12 && (originalActual !== 0 || originalExpected !== 0)) return { message: actual + ' !== ' + expected, header: '' };
+  let message = '\n+ ' + actual + '\n- ' + expected;
+  if (typeof originalActual === 'string' && typeof originalExpected === 'string' && actual.length + expected.length <= 80) {
+    for (let i = 0; i < actual.length; i++) {
+      if (actual[i] !== expected[i]) { if (i >= 3) message += '\n' + ' '.repeat(i + 2) + '^'; break; }
+    }
+  }
+  return { message };
+}
+function assertCreateErrDiff(actual, expected, operator, customMessage) {
+  if (operator === 'strictEqual' && ((typeof actual === 'object' && actual !== null && typeof expected === 'object' && expected !== null) || (typeof actual === 'function' && typeof expected === 'function'))) operator = 'strictEqualObject';
+  let skipped = false, message = '';
+  const inspectedActual = assertInspect(actual), inspectedExpected = assertInspect(expected);
+  const splitActual = inspectedActual.split('\n'), splitExpected = inspectedExpected.split('\n');
+  let header = '+ actual - expected';
+  const simple = splitActual.length <= 1 && splitExpected.length <= 1 && (typeof actual !== 'object' || actual === null || typeof expected !== 'object' || expected === null);
+  if (simple) {
+    const result = assertSimpleDiff(actual, splitActual[0], expected, splitExpected[0]);
+    message = result.message;
+    if (result.header !== undefined) header = result.header;
+  } else if (inspectedActual === inspectedExpected) {
+    operator = 'notIdentical';
+    if (splitActual.length > 50) { message = splitActual.slice(0, 50).join('\n') + '\n...}'; skipped = true; }
+    else message = splitActual.join('\n');
+    header = '';
+  } else {
+    const printed = assertPrintMyersDiff(assertMyersDiff(splitActual, splitExpected, actual != null && typeof actual === 'object'));
+    message = printed.message;
+    if (printed.skipped) skipped = true;
+  }
+  return (customMessage || ASSERT_READABLE_OPERATOR[operator]) + '\n' + header + (skipped ? '\n... Skipped lines' : '') + '\n' + message + '\n';
+}
+/* Error operands are cloned without their stack so diffs show `[TypeError: x]`. */
+function assertCopyError(source) {
+  const target = Object.assign(Object.create(Object.getPrototypeOf(source)), source);
+  Object.defineProperty(target, 'message', { value: source.message });
+  if (Object.prototype.hasOwnProperty.call(source, 'cause')) {
+    let cause = source.cause;
+    if (cause instanceof Error) cause = assertCopyError(cause);
+    Object.defineProperty(target, 'cause', { value: cause });
+  }
+  return target;
+}
+class AssertionError extends Error {
+  constructor(options) {
+    if (options === null || typeof options !== 'object') throw nodeArgTypeError('options', 'of type object', options);
+    const { message, operator, stackStartFn, stackStartFunction, diff = 'simple' } = options;
+    let { actual, expected } = options;
+    let text;
+    if (message == null && actual instanceof Error && expected instanceof Error && 'stack' in actual && 'stack' in expected) {
+      actual = assertCopyError(actual);
+      expected = assertCopyError(expected);
+    }
+    if (message != null) {
+      text = ASSERT_CUSTOM_MESSAGE_DIFF.has(operator) ? assertCreateErrDiff(actual, expected, operator, message) : String(message);
+    } else if (ASSERT_CUSTOM_MESSAGE_DIFF.has(operator)) {
+      text = assertCreateErrDiff(actual, expected, operator, message);
+    } else if (operator === 'notDeepStrictEqual' || operator === 'notStrictEqual') {
+      let base = ASSERT_READABLE_OPERATOR[operator];
+      const res = assertInspect(actual).split('\n');
+      if (operator === 'notStrictEqual' && ((typeof actual === 'object' && actual !== null) || typeof actual === 'function')) base = ASSERT_READABLE_OPERATOR.notStrictEqualObject;
+      if (res.length > 50 && diff !== 'full') { res[46] = '...'; while (res.length > 47) res.pop(); }
+      text = res.length === 1 ? base + (res[0].length > 5 ? '\n\n' : ' ') + res[0] : base + '\n\n' + res.join('\n') + '\n';
+    } else {
+      let res = assertInspect(actual);
+      let other = assertInspect(expected);
+      const knownOperator = ASSERT_READABLE_OPERATOR[operator];
+      if (operator === 'notDeepEqual' && res === other) {
+        res = knownOperator + '\n\n' + res;
+        if (res.length > 1024 && diff !== 'full') res = res.slice(0, 1021) + '...';
+        text = res;
+      } else {
+        if (res.length > 512 && diff !== 'full') res = res.slice(0, 509) + '...';
+        if (other.length > 512 && diff !== 'full') other = other.slice(0, 509) + '...';
+        if (operator === 'deepEqual') res = knownOperator + '\n\n' + res + '\n\nshould loosely deep-equal\n\n';
+        else {
+          const newOp = ASSERT_READABLE_OPERATOR[operator + 'Unequal'];
+          if (newOp) res = newOp + '\n\n' + res + '\n\nshould not loosely deep-equal\n\n';
+          else other = ' ' + operator + ' ' + other;
+        }
+        text = res + other;
+      }
+    }
+    super(text);
+    this.generatedMessage = !message;
+    Object.defineProperty(this, 'name', { value: 'AssertionError [ERR_ASSERTION]', enumerable: false, writable: true, configurable: true });
+    this.code = 'ERR_ASSERTION';
+    this.actual = actual;
+    this.expected = expected;
+    this.operator = operator;
+    if (typeof Error.captureStackTrace === 'function') Error.captureStackTrace(this, stackStartFn || stackStartFunction);
+    void this.stack;
+    this.name = 'AssertionError';
+    this.diff = diff;
+  }
+  toString() { return this.name + ' [' + this.code + ']: ' + this.message; }
+  [INSPECT_CUSTOM](recurseTimes, ctx) {
+    const ellipsis = text => { const lines = text.split('\n', 11); if (lines.length > 10) { lines.length = 10; return lines.join('\n') + '\n...'; } return text.length > 512 ? text.slice(512) + '...' : text; };
+    const tmpActual = this.actual, tmpExpected = this.expected;
+    if (typeof this.actual === 'string') this.actual = ellipsis(this.actual);
+    if (typeof this.expected === 'string') this.expected = ellipsis(this.expected);
+    const result = inspectValue(this, { ...ctx, customInspect: false, depth: 0 });
+    this.actual = tmpActual; this.expected = tmpExpected;
+    return result;
+  }
+}
+/* assert.ok's generated message quotes the failing expression from the
+ * caller's source line, as Node does with V8 call-site positions. The first
+ * stack frame inside the virtual file system is the caller; the expression is
+ * found by a small tokenizer walk equivalent to Node's error_source.js. */
+function assertSourceTokens(code) {
+  const tokens = [];
+  const punct = ['?.', '...', '=>', '===', '!==', '==', '!=', '<=', '>=', '&&', '||', '??'];
+  for (let i = 0; i < code.length;) {
+    const ch = code[i];
+    if (/\s/.test(ch)) { i++; continue; }
+    if (ch === '/' && code[i + 1] === '/') break;
+    if (ch === '/' && code[i + 1] === '*') { const end = code.indexOf('*/', i + 2); if (end === -1) break; i = end + 2; continue; }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      let j = i + 1;
+      while (j < code.length && code[j] !== ch) j += code[j] === '\\' ? 2 : 1;
+      tokens.push({ label: 'string', start: i }); i = j + 1; continue;
+    }
+    if (/[0-9]/.test(ch)) { let j = i + 1; while (j < code.length && /[0-9a-zA-Z_.]/.test(code[j])) j++; tokens.push({ label: 'num', start: i }); i = j; continue; }
+    if (/[A-Za-z_$\u0080-\uffff]/.test(ch)) { let j = i + 1; while (j < code.length && /[A-Za-z0-9_$\u0080-\uffff]/.test(code[j])) j++; tokens.push({ label: 'name', start: i }); i = j; continue; }
+    const op = punct.find(candidate => code.startsWith(candidate, i));
+    if (op) { tokens.push({ label: op, start: i }); i += op.length; continue; }
+    tokens.push({ label: ch, start: i }); i++;
+  }
+  return tokens;
+}
+function assertFirstExpression(code, startColumn) {
+  const memberAccess = ['.', '?.', '[', ']'], memberName = ['name', 'string', 'num'];
+  let lastToken, firstMemberName, terminatingCol, parenLvl = 0;
+  for (const token of assertSourceTokens(code)) {
+    if (token.start < startColumn) {
+      if (token.label === ';') { firstMemberName = null; continue; }
+      if (memberAccess.includes(token.label) && lastToken && lastToken.label === 'name') { if (firstMemberName == null) firstMemberName = lastToken; }
+      else if (!memberAccess.includes(token.label) && !memberName.includes(token.label)) firstMemberName = null;
+      lastToken = token;
+      continue;
+    }
+    if (token.label === '(') { parenLvl++; continue; }
+    if (token.label === ')') { parenLvl--; if (parenLvl === 0) { terminatingCol = token.start + 1; break; } continue; }
+    if (token.label === ';') { terminatingCol = token.start; break; }
+  }
+  const start = firstMemberName ? firstMemberName.start : startColumn;
+  return code.slice(start, terminatingCol);
+}
+function assertOkSourceMessage() {
+  try {
+    const stack = String(new Error().stack || '');
+    for (const match of stack.matchAll(/(\/[^\s():@]*?):(\d+):(\d+)/g)) {
+      const file = match[1];
+      if (!FS[file] || FS[file].d) continue;
+      const lines = String(FSMOD.readFileSync(file, 'utf8')).split(/\r?\n/);
+      const lineNumber = Number(match[2]);
+      const sourceLine = lines[lineNumber - 1];
+      if (sourceLine === undefined) return undefined;
+      let column = Number(match[3]);
+      // Without the runtime's stack formatter (non-V8 hosts) line-1 columns still include the module wrapper.
+      if (lineNumber === 1 && !(Error.prepareStackTrace && Error.prepareStackTrace.name === 'prepareStackTrace' && v8StackColumnsCorrected)) column = mapLine1Column(file, column);
+      const source = assertFirstExpression(sourceLine, column - 1).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+      return source ? 'The expression evaluated to a falsy value:\n\n  ' + source + '\n' : undefined;
+    }
+  } catch { /* fall back to Node's "<value> == true" form */ }
+  return undefined;
+}
+function assertInnerOk(fn, argLen, value, message) {
+  if (value) return;
+  let generatedMessage = false;
+  if (argLen === 0) { generatedMessage = true; message = 'No value argument passed to `assert.ok()`'; }
+  else if (message == null) { generatedMessage = true; message = assertOkSourceMessage(); }
+  else if (message instanceof Error) throw message;
+  const err = new AssertionError({ actual: value, expected: true, message, operator: '==', stackStartFn: fn });
+  err.generatedMessage = generatedMessage;
+  throw err;
+}
+function assertInnerFail(options) { if (options.message instanceof Error) throw options.message; throw new AssertionError(options); }
+function assertRequireArgs(count) { if (count < 2) throw nodeCodedError(TypeError, 'ERR_MISSING_ARGS', 'The "actual" and "expected" arguments must be specified'); }
+const ASSERT_NO_EXCEPTION = {};
+const AssertComparison = class Comparison {
+  constructor(obj, keys, actual) {
+    for (const key of keys) {
+      if (key in obj) {
+        if (actual !== undefined && typeof actual[key] === 'string' && obj[key] instanceof RegExp && obj[key].exec(actual[key]) !== null) this[key] = actual[key];
+        else this[key] = obj[key];
+      }
+    }
+  }
+};
+function assertCompareExceptionKey(actual, expected, key, message, keys, fn) {
+  if (!(key in actual) || !deepSame(actual[key], expected[key], true)) {
+    if (!message) {
+      const err = new AssertionError({ actual: new AssertComparison(actual, keys), expected: new AssertComparison(expected, keys, actual), operator: 'deepStrictEqual', stackStartFn: fn });
+      err.actual = actual; err.expected = expected; err.operator = fn.name;
+      throw err;
+    }
+    assertInnerFail({ actual, expected, message, operator: fn.name, stackStartFn: fn });
+  }
+}
+function assertExpectedException(actual, expected, message, fn) {
+  let generatedMessage = false, throwError = false;
+  if (typeof expected !== 'function') {
+    if (expected instanceof RegExp) {
+      const str = String(actual);
+      if (expected.exec(str) !== null) return;
+      if (!message) { generatedMessage = true; message = 'The input did not match the regular expression ' + inspectValue(expected) + '. Input:\n\n' + inspectValue(str) + '\n'; }
+      throwError = true;
+    } else if (typeof actual !== 'object' || actual === null) {
+      const err = new AssertionError({ actual, expected, message, operator: 'deepStrictEqual', stackStartFn: fn });
+      err.operator = fn.name;
+      throw err;
+    } else {
+      const keys = Object.keys(expected);
+      if (expected instanceof Error) keys.push('name', 'message');
+      else if (keys.length === 0) throw nodeCodedError(TypeError, 'ERR_INVALID_ARG_VALUE', "The argument 'error' may not be an empty object. Received " + inspectValue(expected));
+      for (const key of keys) {
+        if (typeof actual[key] === 'string' && expected[key] instanceof RegExp && expected[key].exec(actual[key]) !== null) continue;
+        assertCompareExceptionKey(actual, expected, key, message, keys, fn);
+      }
+      return;
+    }
+  } else if (expected.prototype !== undefined && actual instanceof expected) {
+    return;
+  } else if (Object.prototype.isPrototypeOf.call(Error, expected)) {
+    if (!message) {
+      generatedMessage = true;
+      message = 'The error is expected to be an instance of "' + expected.name + '". Received ';
+      if (actual instanceof Error) {
+        const name = (actual.constructor && actual.constructor.name) || actual.name;
+        message += expected.name === name ? 'an error with identical name but a different prototype.' : '"' + name + '"';
+        if (actual.message) message += '\n\nError message:\n\n' + actual.message;
+      } else message += '"' + inspectValue(actual, { depth: -1 }) + '"';
+    }
+    throwError = true;
+  } else {
+    const res = Reflect.apply(expected, {}, [actual]);
+    if (res !== true) {
+      if (!message) {
+        generatedMessage = true;
+        message = 'The ' + (expected.name ? '"' + expected.name + '" ' : '') + 'validation function is expected to return "true". Received ' + inspectValue(res);
+        if (actual instanceof Error) message += '\n\nCaught error:\n\n' + actual;
+      }
+      throwError = true;
+    }
+  }
+  if (throwError) {
+    const err = new AssertionError({ actual, expected, message, operator: fn.name, stackStartFn: fn });
+    err.generatedMessage = generatedMessage;
+    throw err;
+  }
+}
+function assertGetActual(fn) {
+  if (typeof fn !== 'function') throw nodeArgTypeError('fn', 'of type function', fn);
+  try { fn(); } catch (error) { return error; }
+  return ASSERT_NO_EXCEPTION;
+}
+const assertIsThenable = value => value instanceof Promise || (value !== null && typeof value === 'object' && typeof value.then === 'function' && typeof value.catch === 'function');
+async function assertWaitForActual(promiseFn) {
+  let resultPromise;
+  if (typeof promiseFn === 'function') {
+    resultPromise = promiseFn();
+    if (!assertIsThenable(resultPromise)) throw nodeCodedError(TypeError, 'ERR_INVALID_RETURN_VALUE', 'Expected instance of Promise to be returned from the "promiseFn" function but got ' + nodeReceived(resultPromise) + '.');
+  } else if (assertIsThenable(promiseFn)) resultPromise = promiseFn;
+  else throw nodeArgTypeError('promiseFn', 'of type function or an instance of Promise', promiseFn);
+  try { await resultPromise; } catch (error) { return error; }
+  return ASSERT_NO_EXCEPTION;
+}
+function assertExpectsError(stackStartFn, actual, error, message, argCount) {
+  if (typeof error === 'string') {
+    if (argCount === 4) throw nodeArgTypeError('error', 'of type function or an instance of Error, RegExp, or Object', error);
+    if (typeof actual === 'object' && actual !== null) {
+      if (actual.message === error) throw nodeCodedError(TypeError, 'ERR_AMBIGUOUS_ARGUMENT', 'The "error/message" argument is ambiguous. The error message "' + actual.message + '" is identical to the message.');
+    } else if (actual === error) throw nodeCodedError(TypeError, 'ERR_AMBIGUOUS_ARGUMENT', 'The "error/message" argument is ambiguous. The error "' + actual + '" is identical to the message.');
+    message = error; error = undefined;
+  } else if (error != null && typeof error !== 'object' && typeof error !== 'function') {
+    throw nodeArgTypeError('error', 'of type function or an instance of Error, RegExp, or Object', error);
+  }
+  if (actual === ASSERT_NO_EXCEPTION) {
+    let details = '';
+    if (error && error.name) details += ' (' + error.name + ')';
+    details += message ? ': ' + message : '.';
+    const fnType = stackStartFn === ASSERT.rejects ? 'rejection' : 'exception';
+    assertInnerFail({ actual: undefined, expected: error, operator: stackStartFn.name, message: 'Missing expected ' + fnType + details, stackStartFn });
+  }
+  if (!error) return;
+  assertExpectedException(actual, error, message, stackStartFn);
+}
+function assertHasMatchingError(actual, expected) {
+  if (typeof expected !== 'function') {
+    if (expected instanceof RegExp) return expected.exec(String(actual)) !== null;
+    throw nodeArgTypeError('expected', 'of type function or an instance of RegExp', expected);
+  }
+  if (expected.prototype !== undefined && actual instanceof expected) return true;
+  if (Object.prototype.isPrototypeOf.call(Error, expected)) return false;
+  return Reflect.apply(expected, {}, [actual]) === true;
+}
+function assertExpectsNoError(stackStartFn, actual, error, message) {
+  if (actual === ASSERT_NO_EXCEPTION) return;
+  if (typeof error === 'string') { message = error; error = undefined; }
+  if (!error || assertHasMatchingError(actual, error)) {
+    const details = message ? ': ' + message : '.';
+    const fnType = stackStartFn === ASSERT.doesNotReject ? 'rejection' : 'exception';
+    assertInnerFail({ actual, expected: error, operator: stackStartFn.name, message: 'Got unwanted ' + fnType + details + '\nActual message: "' + (actual && actual.message) + '"', stackStartFn });
+  }
+  throw actual;
+}
+function assertInternalMatch(string, regexp, message, fn) {
+  if (!(regexp instanceof RegExp)) throw nodeArgTypeError('regexp', 'an instance of RegExp', regexp);
+  const match = fn === ASSERT.match;
+  if (typeof string !== 'string' || (regexp.exec(string) !== null) !== match) {
+    if (message instanceof Error) throw message;
+    const generatedMessage = !message;
+    message = message || (typeof string !== 'string'
+      ? 'The "string" argument must be of type string. Received type ' + typeof string + ' (' + inspectValue(string) + ')'
+      : (match ? 'The input did not match the regular expression ' : 'The input was expected to not match the regular expression ') + inspectValue(regexp) + '. Input:\n\n' + inspectValue(string) + '\n');
+    const err = new AssertionError({ actual: string, expected: regexp, message, operator: fn.name, stackStartFn: fn });
+    err.generatedMessage = generatedMessage;
+    throw err;
+  }
+}
+let assertFailWarned = false;
+const ASSERT = function ok(...args) { assertInnerOk(ok, args.length, ...args); };
+Object.assign(ASSERT, {
+  AssertionError,
+  ok: function ok(...args) { assertInnerOk(ok, args.length, ...args); },
+  fail: function fail(actual, expected, message, operator, stackStartFn) {
+    const argsLen = arguments.length;
+    let internalMessage = false;
+    if (actual == null && argsLen <= 1) { internalMessage = true; message = 'Failed'; }
+    else if (argsLen === 1) { message = actual; actual = undefined; }
+    else {
+      if (!assertFailWarned) { assertFailWarned = true; try { processObj.emitWarning('assert.fail() with more than one argument is deprecated. Please use assert.strictEqual() instead or only pass a message.', 'DeprecationWarning', 'DEP0094'); } catch { /* warnings are best effort */ } }
+      if (argsLen === 2) operator = '!=';
+    }
+    if (message instanceof Error) throw message;
+    const err = new AssertionError({ actual, expected, operator: operator === undefined ? 'fail' : operator, stackStartFn: stackStartFn || fail, message });
+    if (internalMessage) err.generatedMessage = true;
+    throw err;
+  },
+  equal: function equal(actual, expected, message) { assertRequireArgs(arguments.length); if (actual != expected && (!Number.isNaN(actual) || !Number.isNaN(expected))) assertInnerFail({ actual, expected, message, operator: '==', stackStartFn: equal }); },
+  notEqual: function notEqual(actual, expected, message) { assertRequireArgs(arguments.length); if (actual == expected || (Number.isNaN(actual) && Number.isNaN(expected))) assertInnerFail({ actual, expected, message, operator: '!=', stackStartFn: notEqual }); },
+  deepEqual: function deepEqual(actual, expected, message) { assertRequireArgs(arguments.length); if (!deepSame(actual, expected, false)) assertInnerFail({ actual, expected, message, operator: 'deepEqual', stackStartFn: deepEqual }); },
+  notDeepEqual: function notDeepEqual(actual, expected, message) { assertRequireArgs(arguments.length); if (deepSame(actual, expected, false)) assertInnerFail({ actual, expected, message, operator: 'notDeepEqual', stackStartFn: notDeepEqual }); },
+  deepStrictEqual: function deepStrictEqual(actual, expected, message) { assertRequireArgs(arguments.length); if (!deepSame(actual, expected, true)) assertInnerFail({ actual, expected, message, operator: 'deepStrictEqual', stackStartFn: deepStrictEqual }); },
+  notDeepStrictEqual: function notDeepStrictEqual(actual, expected, message) { assertRequireArgs(arguments.length); if (deepSame(actual, expected, true)) assertInnerFail({ actual, expected, message, operator: 'notDeepStrictEqual', stackStartFn: notDeepStrictEqual }); },
+  strictEqual: function strictEqual(actual, expected, message) { assertRequireArgs(arguments.length); if (!Object.is(actual, expected)) assertInnerFail({ actual, expected, message, operator: 'strictEqual', stackStartFn: strictEqual }); },
+  notStrictEqual: function notStrictEqual(actual, expected, message) { assertRequireArgs(arguments.length); if (Object.is(actual, expected)) assertInnerFail({ actual, expected, message, operator: 'notStrictEqual', stackStartFn: notStrictEqual }); },
+  throws: function throws(promiseFn, ...args) { assertExpectsError(throws, assertGetActual(promiseFn), args[0], args[1], args.length + 2); },
+  rejects: async function rejects(promiseFn, ...args) { assertExpectsError(rejects, await assertWaitForActual(promiseFn), args[0], args[1], args.length + 2); },
+  doesNotThrow: function doesNotThrow(fn, ...args) { assertExpectsNoError(doesNotThrow, assertGetActual(fn), ...args); },
+  doesNotReject: async function doesNotReject(fn, ...args) { assertExpectsNoError(doesNotReject, await assertWaitForActual(fn), ...args); },
+  ifError: function ifError(err) {
+    if (err === null || err === undefined) return;
+    let message = 'ifError got unwanted exception: ';
+    if (typeof err === 'object' && typeof err.message === 'string') message += err.message.length === 0 && err.constructor ? err.constructor.name : err.message;
+    else message += inspectValue(err);
+    const newErr = new AssertionError({ actual: err, expected: null, operator: 'ifError', message, stackStartFn: ifError });
+    const origStack = err.stack;
+    if (typeof origStack === 'string') {
+      const origStackStart = origStack.indexOf('\n    at');
+      if (origStackStart !== -1) {
+        const originalFrames = origStack.slice(origStackStart + 1).split('\n');
+        let newFrames = String(newErr.stack).split('\n');
+        for (const frame of originalFrames) { const pos = newFrames.indexOf(frame); if (pos !== -1) { newFrames = newFrames.slice(0, pos); break; } }
+        newErr.stack = newFrames.join('\n') + '\n' + originalFrames.join('\n');
+      }
+    }
+    throw newErr;
+  },
+  match: function match(string, regexp, message) { assertInternalMatch(string, regexp, message, match); },
+  doesNotMatch: function doesNotMatch(string, regexp, message) { assertInternalMatch(string, regexp, message, doesNotMatch); },
 });
+/* assert.strict / node:assert/strict: the legacy loose methods become their strict twins. */
+const ASSERT_STRICT = function strict(...args) { assertInnerOk(strict, args.length, ...args); };
+Object.assign(ASSERT_STRICT, ASSERT, { equal: ASSERT.strictEqual, deepEqual: ASSERT.deepStrictEqual, notEqual: ASSERT.notStrictEqual, notDeepEqual: ASSERT.notDeepStrictEqual });
+ASSERT.strict = ASSERT_STRICT;
+ASSERT_STRICT.strict = ASSERT_STRICT;
+/* END ported: node-assert */
 
 const NET_SERVERS=new Map();
 function netError(code,message){const e=new Error(message||code);e.code=code;return e;}
@@ -4771,6 +6162,7 @@ class NetServer extends EventEmitter {
       host = '127.0.0.1';
     }
     this._pipe = null;
+    if (port !== undefined && port !== null) nodeValidatePort(port);
     this.port = Number(port) || 0;
     if (!this.port) this.port = 30000 + Math.floor(Math.random() * 20000);
     if (NET_SERVERS.has(this.port) || SERVERS.has(this.port)) {
@@ -7006,7 +8398,7 @@ const CORE = {
   https:HTTPS,
   http2:HTTP2, net:NET, tls:TLS,
   dns:{lookup:(host,options,callback)=>{const cb=typeof options==='function'?options:callback;const opts=typeof options==='object'&&options||{};const target=String(host).toLowerCase();const family=opts.family;const results=[];if(target==='localhost'||target==='127.0.0.1'||target==='::1'){if(family===undefined||family===4||family===0){results.push({address:'127.0.0.1',family:4});}if(family===undefined||family===6||family===0){results.push({address:'::1',family:6});}}else if(target.startsWith('127.')||target.startsWith('192.168.')||target.startsWith('10.')||target.startsWith('172.')){results.push({address:target,family:4});}else if(target.startsWith('fe80')||target.startsWith('::')){results.push({address:target,family:6});}else{queueMicrotask(()=>{if(typeof cb==='function')cb(Object.assign(new Error('getaddrinfo ENOTSUP '+host+': no DNS in browser runtime'),{code:'ENOTSUP',syscall:'getaddrinfo'}));});return;}if(typeof cb==='function'){if(opts.all){cb(null,results);}else{cb(null,results[0]);}}},promises:{lookup:async(host,options)=>{const opts=typeof options==='object'&&options||{};const target=String(host).toLowerCase();if(target==='localhost'||target==='127.0.0.1'||target==='::1'){const out=[];if(opts.family===undefined||opts.family===4||opts.family===0)out.push({address:'127.0.0.1',family:4});if(opts.family===undefined||opts.family===6||opts.family===0)out.push({address:'::1',family:6});if(opts.all)return out;return out[0];}if(target.startsWith('127.')||target.startsWith('192.168.')||target.startsWith('10.')||target.startsWith('172.'))return{address:target,family:4};if(target.startsWith('::')||target.startsWith('fe80'))return{address:target,family:6};throw Object.assign(new Error('getaddrinfo ENOTSUP '+host+': no DNS in browser runtime'),{code:'ENOTSUP',syscall:'getaddrinfo'});}}},
-  url:URLMOD, querystring:lazyModule(loadNodeQuerystring), wasi:lazyModule(loadNodeWasi), crypto:CRYPTO, zlib:ZLIB, assert:ASSERT, 'assert/strict':ASSERT,
+  url:URLMOD, querystring:lazyModule(loadNodeQuerystring), wasi:lazyModule(loadNodeWasi), crypto:CRYPTO, zlib:ZLIB, assert:ASSERT, 'assert/strict':ASSERT_STRICT,
   string_decoder:{StringDecoder:NodeStringDecoder},
   timers:{setTimeout,setInterval,clearTimeout,clearInterval,setImmediate:(f,...a)=>setTimeout(f,0,...a)},
   'timers/promises':{ setTimeout:(ms,v)=>new Promise(r=>setTimeout(()=>r(v),ms)) },
@@ -7257,18 +8649,49 @@ let pendingQuestion = null;
 
   // assert: the pieces test runners call.
   const assertModule = CORE.assert;
-  assertModule.Assert = assertModule.Assert || class Assert {};
-  assertModule.partialDeepStrictEqual = assertModule.partialDeepStrictEqual || ((actual, expected, message) => {
-    const matches = (value, pattern) => {
-      if (pattern && typeof pattern === 'object') {
-        if (!value || typeof value !== 'object') return false;
-        return Object.keys(pattern).every(key => matches(value[key], pattern[key]));
+  /* assert.partialDeepStrictEqual (experimental in Node 22): `expected` must be
+   * a strict deep subset of `actual` — object keys, Set/Map entries and array
+   * elements as an ordered subsequence. Other types compare strictly. */
+  const partialMatch = (actual, expected, seen) => {
+    if (Object.is(actual, expected)) return true;
+    if (typeof expected !== 'object' || expected === null || typeof actual !== 'object' || actual === null) return false;
+    if (Object.prototype.toString.call(actual) !== Object.prototype.toString.call(expected)) return false;
+    if (seen.get(expected) === actual) return true;
+    seen.set(expected, actual);
+    if (Array.isArray(expected)) {
+      if (actual.length < expected.length) return false;
+      let position = 0;
+      for (const item of expected) {
+        while (position < actual.length && !partialMatch(actual[position], item, seen)) position++;
+        if (position++ >= actual.length) return false;
       }
-      return Object.is(value, pattern);
-    };
-    if (!matches(actual, expected)) throw new assertModule.AssertionError({ message: message || 'partialDeepStrictEqual failed', actual, expected });
-  });
-  assertModule.CallTracker = assertModule.CallTracker || class CallTracker { track() { return () => {}; } verify() {} reset() {} report() { return []; } };
+    } else if (expected instanceof Set) {
+      if (actual.size < expected.size) return false;
+      for (const item of expected) if (!actual.has(item) && ![...actual].some(candidate => typeof item === 'object' && item !== null && partialMatch(candidate, item, seen))) return false;
+    } else if (expected instanceof Map) {
+      if (actual.size < expected.size) return false;
+      for (const [key, value] of expected) if (!actual.has(key) || !partialMatch(actual.get(key), value, seen)) return false;
+    } else if (expected instanceof Error) {
+      if ((expected.message !== '' && actual.message !== expected.message) || actual.name !== expected.name) return false;
+    } else if (Object.prototype.toString.call(expected) !== '[object Object]') {
+      if (!deepSame(actual, expected, true)) return false;
+    }
+    for (const key of Reflect.ownKeys(expected)) {
+      if (!Object.prototype.propertyIsEnumerable.call(expected, key)) continue;
+      if (Array.isArray(expected) && typeof key === 'string' && String(key >>> 0) === key) continue;
+      if (!Object.prototype.propertyIsEnumerable.call(actual, key) || !partialMatch(actual[key], expected[key], seen)) return false;
+    }
+    return true;
+  };
+  const partialDeepStrictEqual = function partialDeepStrictEqual(actual, expected, message) {
+    assertRequireArgs(arguments.length);
+    if (!partialMatch(actual, expected, new Map())) assertInnerFail({ actual, expected, message, operator: 'partialDeepStrictEqual', stackStartFn: partialDeepStrictEqual });
+  };
+  /* CallTracker is deprecated (DEP0173) and unused by mainstream runners; it
+   * keeps the export surface but performs no call accounting. */
+  class CallTracker { calls(fn = () => {}) { return fn; } getCalls() { return []; } report() { return []; } reset() {} verify() {} }
+  class Assert { constructor(options = {}) { Object.assign(this, options.strict === false ? ASSERT : ASSERT_STRICT); } }
+  for (const target of [ASSERT, ASSERT_STRICT]) Object.assign(target, { partialDeepStrictEqual, CallTracker, Assert });
 
   // vm: constants, createScript & measureMemory; core evaluators are installed below.
   const vm = CORE.vm;
@@ -9208,29 +10631,8 @@ FsReadStream.prototype.close = function close(callback) {
   bufferModule.constants = { MAX_LENGTH: 0x7fffffff, MAX_STRING_LENGTH: 0x1fffffe8, ...(bufferModule.constants || {}) };
 
   /* util */
-  const deepEqual = (left, right, seen = new Set()) => {
-    if (Object.is(left, right)) return true;
-    if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) return false;
-    const key = left; if (seen.has(key)) return true; seen.add(key);
-    if (left instanceof Date && right instanceof Date) return left.getTime() === right.getTime();
-    if (left instanceof RegExp && right instanceof RegExp) return String(left) === String(right);
-    if (left.constructor !== right.constructor) return false;
-    if (left instanceof Map) {
-      if (left.size !== right.size) return false;
-      for (const [k, v] of left) if (!right.has(k) || !deepEqual(v, right.get(k), seen)) return false;
-      return true;
-    }
-    if (left instanceof Set) {
-      if (left.size !== right.size) return false;
-      for (const v of left) if (!right.has(v)) return false;
-      return true;
-    }
-    const leftKeys = Object.keys(left), rightKeys = Object.keys(right);
-    if (leftKeys.length !== rightKeys.length) return false;
-    return leftKeys.every(name => Object.prototype.hasOwnProperty.call(right, name) && deepEqual(left[name], right[name], seen));
-  };
-  define(UTIL, 'isDeepStrictEqual', (a, b) => deepEqual(a, b));
-  define(UTIL, 'isDeepEqual', (a, b) => deepEqual(a, b));
+  UTIL.isDeepStrictEqual = (a, b) => deepSame(a, b, true);
+  define(UTIL, 'isDeepEqual', (a, b) => deepSame(a, b, false));
   define(UTIL, 'stripVTControlCharacters', value => String(value).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, ''));
   define(UTIL, 'styleText', (format, text) => String(text));
   define(UTIL, 'debuglog', () => () => {});
@@ -9417,7 +10819,7 @@ FsReadStream.prototype.close = function close(callback) {
   // Node keeps the callback out of the wrapper's arity and keeps the name, so
   // libraries that inspect fn.length (commander, yargs) see the same numbers.
   UTIL.promisify = ((fn) => {
-    if (typeof fn !== 'function') { const error = new TypeError('The "original" argument must be of type function'); error.code = 'ERR_INVALID_ARG_TYPE'; throw error; }
+    if (typeof fn !== 'function') throw nodeArgTypeError('original', 'of type function', fn);
     if (fn[UTIL.promisify.custom]) return fn[UTIL.promisify.custom];
     const wrapped = function (...args) { return new Promise((resolve, reject) => fn(...args, (error, value) => error ? reject(error) : resolve(value))); };
     const length = Math.max(0, Number(fn.length) - (fn.length > 0 ? 1 : 0));
@@ -10323,6 +11725,7 @@ FsReadStream.prototype.close = function close(callback) {
       super();
       this.algorithm = String(algorithm || 'sha256').toLowerCase();
       this._options = options;
+      if (!digestSupported(this.algorithm)) throw new Error('Digest method not supported');
       validateHashOptions(this.algorithm, options);
       this._parts = [];
       this._finalized = false;
@@ -10341,6 +11744,7 @@ FsReadStream.prototype.close = function close(callback) {
     constructor(algorithm, key) {
       super();
       this.algorithm = String(algorithm || 'sha256').toLowerCase();
+      if (!digestSupported(this.algorithm)) throw nodeCodedError(TypeError, 'ERR_CRYPTO_INVALID_DIGEST', 'Invalid digest: ' + algorithm);
       this._key = symmetricKeyBytes(key);
       this._parts = [];
       this._finalized = false;
@@ -10757,7 +12161,7 @@ FsReadStream.prototype.close = function close(callback) {
       super();
       this.algorithm = String(algorithm).toLowerCase();
       const spec = cipherSpec(this.algorithm);
-      if (!spec) throw cipherError('Unknown cipher: ' + algorithm, 'ERR_CRYPTO_UNKNOWN_CIPHER');
+      if (!spec) throw cipherError('Unknown cipher', 'ERR_CRYPTO_UNKNOWN_CIPHER');
       this._spec = spec;
       this._decrypting = decrypting;
       this._key = symmetricKeyBytes(key);
@@ -14890,10 +16294,12 @@ function resolveModule(spec, fromFile){
   if (typescriptFallback) return { core: 'typescript' };
   // `node:` is the builtin namespace: nothing there is installable from npm, so
   // pointing the developer at the registry would be wrong.
-  const missing = "Cannot find module '"+requested+"' from '"+fromFile+"'"
-    + (requested.startsWith('node:') ? "\n  → '"+requested+"' is a Node builtin this browser runtime does not provide." : "\n  → try: npm install "+spec.split('/')[0]);
-  const e = new Error(missing);
-  e.code = 'MODULE_NOT_FOUND'; throw e;
+  // Node's exact message (first line and "Require stack"), then a WebNoder hint.
+  const bare = !/^(\.{1,2}(\/|$)|\/)/.test(requested) && !requested.startsWith('node:');
+  const hint = requested.startsWith('node:') ? "\n  → '"+requested+"' is a Node builtin this browser runtime does not provide."
+    : bare ? "\n  → try: npm install "+(spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]) : '';
+  const e = new Error("Cannot find module '"+requested+"'\nRequire stack:\n- "+fromFile+hint);
+  e.code = 'MODULE_NOT_FOUND'; e.requireStack = [fromFile]; throw e;
 }
 /** Materializes stdin as a runnable module, the way node labels a piped script. */
 function writeStdinModule(source) {
@@ -15867,9 +17273,26 @@ function exportStar(target, namespace) {
   if (watchEsmBinding(namespace)) watchEsmBinding(namespace, () => copyExportStar(target, namespace));
   watchEsmBinding(namespace, target, 2);
 }
+/* import / import(): Node's ESM resolver reports misses as ERR_MODULE_NOT_FOUND,
+   `Cannot find package 'x' imported from /from.mjs` for a bare name and
+   `Cannot find module '/abs/path' imported from /from.mjs` for a file. Only a miss
+   of `spec` itself is converted; errors from inside a found module pass through. */
+function resolveEsmModule(spec, fromFile) {
+  try { return resolveModule(spec, fromFile); }
+  catch (error) {
+    if (!error || error.code !== 'MODULE_NOT_FOUND' || !String(error.message).startsWith("Cannot find module '" + spec + "'")) throw error;
+    const relative = /^(\.{1,2}(\/|$)|\/)/.test(spec);
+    const hint = String(error.message).split('\n').filter(line => line.startsWith('  →')).join('\n');
+    const target = relative ? resolve(dirname(fromFile), spec) : spec;
+    const converted = new Error((relative ? "Cannot find module '" + target + "'" : "Cannot find package '" + spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/') + "'") + ' imported from ' + fromFile + (hint ? '\n' + hint : ''));
+    converted.code = 'ERR_MODULE_NOT_FOUND';
+    if (relative) converted.url = 'file://' + target;
+    throw converted;
+  }
+}
 function importModule(spec, fromFile, ownerCache = activeModuleCache()) {
   const cacheToUse = ownerCache || activeModuleCache();
-  const resolved = resolveModule(spec, fromFile);
+  const resolved = resolveEsmModule(spec, fromFile);
   if (resolved.core) {
     const coreMod = (resolved.core === 'worker_threads' && cacheToUse.__webnoderWorkerThreads)
       ? cacheToUse.__webnoderWorkerThreads
@@ -15891,7 +17314,7 @@ function importModule(spec, fromFile, ownerCache = activeModuleCache()) {
 function importEsm(spec, fromFile, ownerCache = activeModuleCache()) { return importModule(spec, fromFile, ownerCache); }
 async function importEsmAsync(spec, fromFile, ownerCache = activeModuleCache()) {
   const cacheToUse = ownerCache || activeModuleCache();
-  const resolved = resolveModule(spec, fromFile);
+  const resolved = resolveEsmModule(spec, fromFile);
   if (resolved.core) {
     const coreMod = (resolved.core === 'worker_threads' && cacheToUse.__webnoderWorkerThreads)
       ? cacheToUse.__webnoderWorkerThreads
@@ -15952,17 +17375,23 @@ function loadEsmFile(file) {
   const namespace = mod.exports;
   Object.defineProperty(namespace, '__esModule', { value: true });
   Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' });
-  let source = readFileSync(file, 'utf8').replace(/^#![^\n]*(?:\n|$)/, '');
+  let source = readFileSync(file, 'utf8');
   const prepared = preparedModules.get(file);
+  const compiled = Boolean(prepared && prepared.source === source && prepared.code !== source);
   if (prepared && prepared.source === source) source = prepared.code;
+  // A hashbang becomes a comment of the same length so stack positions match the file.
+  source = source.replace(/^#!/, '//');
   let code = transformEsm(source, file);
   let wrapper = '(function(__webnoderExports, __webnoderRequire, __webnoderModule, __webnoderImport, __webnoderExportStar, __webnoderDynamicImport, __webnoderImportMeta, __webnoderWatch){' + code + '\n})';
+  const registerPositions = () => registerLine1Columns(file, wrapper.length - code.length - 3, compiled ? code : source, code);
+  registerPositions();
   let fn;
   try { fn = (0, eval)(wrapper + '\n//# sourceURL=' + file); }
   catch (liveError) {
     // the live-binding rewrite is best-effort: retry without it
     code = transformEsm(source, file, false, false);
     wrapper = '(function(__webnoderExports, __webnoderRequire, __webnoderModule, __webnoderImport, __webnoderExportStar, __webnoderDynamicImport, __webnoderImportMeta, __webnoderWatch){' + code + '\n})';
+    registerPositions();
   }
   if (!fn) try { fn = (0, eval)(wrapper + '\n//# sourceURL=' + file); }
   catch (error) {
@@ -16012,10 +17441,17 @@ async function loadEsmFileAsync(file) {
   const namespace = mod.exports;
   Object.defineProperty(namespace, '__esModule', { value: true });
   Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' });
-  let source = readFileSync(file, 'utf8').replace(/^#![^\n]*(?:\n|$)/, '');
+  let source = readFileSync(file, 'utf8');
   const prepared = preparedModules.get(file);
+  const compiled = Boolean(prepared && prepared.source === source && prepared.code !== source);
   if (prepared && prepared.source === source) source = prepared.code;
-  const wrap = code => '(async function(__webnoderExports, __webnoderRequire, __webnoderModule, __webnoderImport, __webnoderExportStar, __webnoderDynamicImport, __webnoderImportMeta, __webnoderWatch){' + code + '\n})';
+  // A hashbang becomes a comment of the same length so stack positions match the file.
+  source = source.replace(/^#!/, '//');
+  const wrap = code => {
+    const wrapped = '(async function(__webnoderExports, __webnoderRequire, __webnoderModule, __webnoderImport, __webnoderExportStar, __webnoderDynamicImport, __webnoderImportMeta, __webnoderWatch){' + code + '\n})';
+    registerLine1Columns(file, wrapped.length - code.length - 3, compiled ? code : source, code);
+    return wrapped;
+  };
   let fn;
   try { fn = (0, eval)(wrap(transformEsm(source, file, true)) + '\n//# sourceURL=' + file); }
   catch { /* the live-binding rewrite is best-effort: retry without it */ }
@@ -16051,6 +17487,63 @@ function setMainModule(file) {
 }
 // The CommonJS wrapper prefix. It shifts every column reported for line 1, so
 // stack reconstruction (and the caret in an uncaught-error report) subtracts it.
+/* Line-1 column mapping for evaluated modules. V8 counts the wrapper prefix
+ * (and, for ES modules, any rewritten import/export text) in line-1 columns;
+ * other lines are untouched because wrappers and transforms keep line breaks. */
+const MODULE_LINE1_OFFSETS = new Map();
+/** Records how line 1 of `file` was evaluated: `prefixLength` wrapper characters, then `evaluatedBody`. */
+function registerLine1Columns(file, prefixLength, originalSource, evaluatedBody) {
+  const original = String(originalSource).split('\n', 1)[0], evaluated = String(evaluatedBody).split('\n', 1)[0];
+  let suffix = 0;
+  const max = Math.min(original.length, evaluated.length);
+  while (suffix < max && original[original.length - 1 - suffix] === evaluated[evaluated.length - 1 - suffix]) suffix++;
+  MODULE_LINE1_OFFSETS.set(file, { prefix: prefixLength, delta: evaluated.length - original.length, exactFrom: evaluated.length - suffix });
+}
+/** Maps a 1-based V8 column on line 1 of `file` to the file's own column. */
+function mapLine1Column(file, column) {
+  const info = MODULE_LINE1_OFFSETS.get(file);
+  if (!info) return column;
+  const inBody = column - info.prefix;
+  if (inBody < 1) return column;
+  // Inside text the transform rewrote there is no exact original column; report the evaluated one.
+  return inBody - 1 >= info.exactFrom ? inBody - info.delta : inBody;
+}
+/* V8 counts the module wrapper in line-1 columns. Where V8 formats stacks
+ * (Chromium; Error.captureStackTrace exists), the default formatter below is
+ * V8's own format (header as Error.prototype.toString, then each CallSite's
+ * toString()) with only those columns corrected, so stack traces and IDE links
+ * point at the real file position. Code that installs its own
+ * Error.prepareStackTrace (source-map-support, callsites) replaces it as usual. */
+let v8StackColumnsCorrected = false;
+function v8StackHeader(error) {
+  try {
+    if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return String(error);
+    const name = error.name === undefined ? 'Error' : String(error.name);
+    const message = error.message === undefined ? '' : String(error.message);
+    return name === '' ? message : message === '' ? name : name + ': ' + message;
+  } catch { return '<error>'; }
+}
+if (typeof Error.captureStackTrace === 'function' && Error.prepareStackTrace === undefined) {
+  Error.prepareStackTrace = function prepareStackTrace(error, frames) {
+    v8StackColumnsCorrected = true;
+    let text = v8StackHeader(error);
+    for (const frame of frames) {
+      let line;
+      try {
+        line = String(frame);
+        if (frame.getLineNumber() === 1) {
+          const file = (typeof frame.getScriptNameOrSourceURL === 'function' && frame.getScriptNameOrSourceURL()) || frame.getFileName(), column = frame.getColumnNumber();
+          const mapped = file ? mapLine1Column(file, column) : column;
+          if (mapped !== column) line = line.replace(file + ':1:' + column, file + ':1:' + mapped);
+        }
+      } catch { line = '<error>'; }
+      text += '\n    at ' + line;
+    }
+    return text;
+  };
+  // Hosts that ignore Error.prepareStackTrace keep raw columns; assert.ok's source lookup compensates there.
+  void new Error('probe').stack;
+}
 const MODULE_WRAPPER = '(function(exports, require, module, __filename, __dirname, __h, __Fragment, __webnoderDynamicImport, __webnoderImportMeta){';
 function loadFile(file, parent){
   // Rollup's native.js picks a per-platform binary; the WASM build serves the same API here.
@@ -16076,10 +17569,13 @@ function loadFile(file, parent){
   if (parent && Array.isArray(parent.children)) parent.children.push(mod);
   if (isMain) MAIN_MODULE = mod;
   if (file.endsWith('.json')){ mod.exports = JSON.parse(src); mod.loaded=true; return mod.exports; }
-  if(preparedModules.has(file)&&preparedModules.get(file).source===src)src=preparedModules.get(file).code;
-  src=src.replace(/^#![^\n]*(?:\n|$)/,'');
+  const compiled = preparedModules.has(file) && preparedModules.get(file).source === src && preparedModules.get(file).code !== src;
+  if(compiled)src=preparedModules.get(file).code;
+  src=src.replace(/^#!/,'//'); // keep line/column positions identical to the file
+  const positionSource = src;
   src=transformCjsDynamicImport(src);
   const wrapper = MODULE_WRAPPER + src + '\n})';
+  registerLine1Columns(file, MODULE_WRAPPER.length, compiled ? src : positionSource, src);
   let fn;
   try { fn = (0,eval)(wrapper + '\n//# sourceURL=' + file); }
   catch(e){ delete activeModuleCache()[file]; throw new SyntaxError(file+': '+e.message); }
@@ -16670,7 +18166,7 @@ function mkConsole(){
    * everything else, and console.group() indentation on every line. */
   let groupIndent = '';
   const render = a => {
-    const text = typeof a[0] === 'string' && a[0].includes('%') ? UTIL.format(...a) : a.map(x=>typeof x==='string'?x:fmt(x)).join(' ');
+    const text = UTIL.format(...a);
     return groupIndent ? groupIndent + text.split('\n').join('\n' + groupIndent) : text;
   };
   const mk = (lvl) => (...a)=>{ const s = render(a);
@@ -23064,7 +24560,7 @@ function makeTimerHandle(id, track) {
 }
 function timerFunction(fn, repeating) {
   return function(callback, delay = 0, ...args) {
-    if (typeof callback !== 'function') throw new TypeError('Timer callback must be a function.');
+    if (typeof callback !== 'function') throw nodeArgTypeError('callback', 'of type function', callback);
     // Inside the IDE shell (pid 1) there is no child process to kill, but an
     // exception in a timer still belongs in the terminal instead of escaping to
     // the page's error handler (it used to abort the whole worker).
@@ -23182,14 +24678,40 @@ function kernelFsTask(fn, mutates = true) {
   kernelFsQueue = task.catch(() => {});
   return task.finally(() => { fsJobs--; kernelMaybeIdle(); });
 }
+/* Node validates fs arguments before touching the disk: a wrong-typed path throws
+   ERR_INVALID_ARG_TYPE instead of being coerced into a file named "123.5" or
+   "[object Object]", and write data must be a string or an ArrayBufferView.
+   The callback and promise forms below are derived from these sync functions,
+   so all three share the validation (callback forms throw synchronously, as in Node). */
+const FS_PATH_TYPES='of type string or an instance of Buffer or URL';
+function validateFsPath(value,name,allowFd){
+  if(typeof value==='string'){if(value.includes('\u0000'))throw nodeCodedError(TypeError,'ERR_INVALID_ARG_VALUE',"The argument '"+name+"' must be a string, Uint8Array, or URL without null bytes. Received "+(typeof UTIL!=='undefined'?UTIL.inspect(value):JSON.stringify(value)));return;}
+  if(allowFd&&Number.isInteger(value)&&value>=0)return;
+  if(value instanceof Uint8Array)return;
+  if(value instanceof URL||(value&&typeof value==='object'&&typeof value.href==='string'&&typeof value.protocol==='string'))return;
+  throw nodeArgTypeError(name,FS_PATH_TYPES,value);
+}
+const FS_ARGUMENTS={readFileSync:[['path',true]],writeFileSync:[['path',true]],appendFileSync:[['path',true]],readdirSync:[['path']],mkdirSync:[['path']],statSync:[['path']],lstatSync:[['path']],unlinkSync:[['path']],rmSync:[['path']],rmdirSync:[['path']],accessSync:[['path']],realpathSync:[['path']],openSync:[['path']],readlinkSync:[['path']],chmodSync:[['path']],truncateSync:[['path',true]],utimesSync:[['path']],opendirSync:[['path']],copyFileSync:[['src'],['dest']],renameSync:[['oldPath'],['newPath']],linkSync:[['existingPath'],['newPath']],symlinkSync:[['target'],['path']]};
+for(const [name,params] of Object.entries(FS_ARGUMENTS)){
+  const inner=FSMOD[name];if(typeof inner!=='function'||inner._webnoderValidated)continue;
+  const writesData=name==='writeFileSync'||name==='appendFileSync';
+  const validated=function(...args){
+    for(let i=0;i<params.length;i++)validateFsPath(args[i],params[i][0],params[i][1]);
+    if(writesData&&typeof args[1]!=='string'&&!ArrayBuffer.isView(args[1]))throw nodeArgTypeError('data','of type string or an instance of Buffer, TypedArray, or DataView',args[1]);
+    return inner.apply(this,args);
+  };
+  Object.assign(validated,inner);validated._webnoderValidated=true;FSMOD[name]=validated;
+}
 const KERNEL_FS_READONLY = new Set(['readFile', 'readdir', 'stat', 'lstat', 'access', 'realpath', 'close', 'fstat']);
 const openFlagsMutate = flags => typeof flags === 'number' ? !!(flags & (1 | 2 | 64 | 512 | 1024)) : (typeof flags === 'string' && /[wa+]/.test(flags));
 for (const name of ['readFile', 'writeFile', 'readdir', 'mkdir', 'stat', 'lstat', 'unlink', 'rm', 'rmdir', 'appendFile', 'copyFile', 'rename', 'access', 'realpath', 'open', 'close', 'fstat', 'ftruncate']) {
   const sync = FSMOD[name + 'Sync'];
   const fixedMutates = name === 'open' ? null : !KERNEL_FS_READONLY.has(name);
+  const params = FS_ARGUMENTS[name + 'Sync'];
   FSMOD[name] = (...args) => {
     const callback = typeof args[args.length - 1] === 'function' ? args.pop() : null;
     if (!callback) return sync(...args);
+    if (params) for (let i = 0; i < params.length; i++) validateFsPath(args[i], params[i][0], params[i][1]);
     const mutates = fixedMutates === null ? openFlagsMutate(args[1]) : fixedMutates;
     kernelFsTask(() => sync(...args), mutates).then(result => callback(null, result), failure => callback(failure));
   };
@@ -23634,7 +25156,7 @@ async function runWorkerThreadEntry() {
   let code = 0, failure = null;
   try {
     if (kernelInfo.isEval) {
-      const source = String(kernelInfo.filename || '').replace(/^#![^\n]*(?:\n|$)/, '');
+      const source = String(kernelInfo.filename || '').replace(/^#!/, '//');
       const evalPath = resolve(CWD, '__worker_eval__.js');
       processObj.argv = [processObj.execPath || 'node', '[worker eval]', ...(kernelInfo.argv || [])];
       if (ESM_STATEMENT.test(source)) {

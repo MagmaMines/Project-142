@@ -8,7 +8,7 @@
  *   - the `licenseText` block of o/site/index.html (the IDE's Settings -> Licenses panel)
  *
  * and, with --check, audits the shipped artifacts so the notices cannot silently drift:
- *   1. every IDE <script id> block and every `BEGIN generated` runtime region has an owner
+ *   1. every IDE <script id> block and every `BEGIN generated`/`BEGIN ported` runtime region has an owner
  *      (a listed component, or WebNoder's own code);
  *   2. every component's markers are present in each artifact it is listed as shipping in;
  *   3. every license banner found in the artifacts (@license, Copyright (c), (c) YEAR,
@@ -178,7 +178,7 @@ export function audit(inventory, base = root) {
     facts.blocks[id] = blockOwners.get(id) || null;
   }
   for (const id of blockOwners.keys()) if (!blocks.has(id)) problems.push(`components.json lists IDE block "${id}" but o/site/index.html has none`);
-  const regions = [...runtime.matchAll(/\/\* BEGIN generated: ([\w-]+) /g)].map(m => m[1]);
+  const regions = [...runtime.matchAll(/\/\* BEGIN (?:generated|ported): ([\w-]+) /g)].map(m => m[1]);
   for (const id of regions) {
     if (!regionOwners.has(id)) problems.push(`runtime region "${id}" is not attributed to any component or to WebNoder (add it to third_party/components.json)`);
     facts.regions[id] = regionOwners.get(id) || null;

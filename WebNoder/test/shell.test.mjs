@@ -419,7 +419,7 @@ test('a failing command in a ; / && / || list reports, sets $? and the list goes
   // An unknown command in a list exits 127, as in sh.
   assert.equal((await run('definitely-not-a-command; echo "status=$?"')).stdout, 'status=127\n');
   // Captured stderr is plain text, and 2>&1 keeps the write order.
-  assert.equal((await run('M=$(cat /project/scratch/nope 2>&1); echo "[$M]"')).stdout, '[✖ ENOENT: no such file or directory, open "/project/scratch/nope"]\n');
+  assert.equal((await run('M=$(cat /project/scratch/nope 2>&1); echo "[$M]"')).stdout, "[✖ ENOENT: no such file or directory, open '/project/scratch/nope']\n");
   assert.equal((await run('node -e "console.log(1); console.error(2); console.log(3)" 2>&1 | cat')).stdout, '1\n2\n3\n');
   // set -e stops the list at the failure.
   await assert.rejects(run('set -e; cat /project/scratch/nope; echo unreachable'), /ENOENT/);

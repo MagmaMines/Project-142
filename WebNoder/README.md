@@ -38,8 +38,6 @@ groups, not a subjective quality rating.
 | Engine | Tested version | Verified groups | Result |
 | --- | --- | --- | --- |
 | <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★ | 11/11 acceptance suites passed |
-| <img src="docs/browser-logos/firefox.png" width="40" height="40" alt="Firefox logo"> | **Firefox** 159.0 | ★★★★★★ | 11/11 acceptance suites passed |
-| <img src="docs/browser-logos/webkit.png" width="40" height="40" alt="WebKit logo"> | **WebKit** 27.2 | ★★★★★★ | 11/11 acceptance suites passed |
 
 The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL
 persistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;
@@ -104,6 +102,7 @@ npm run check     # static checks on the single file (scripts, ids, browser floo
 npm run sync      # re-inline runtime sources + SW into o/site/index.html
 npm run verify    # sync --check, static checks, artifact --check, compat floor and the whole test suite
 npm run differential # behaviours compared snippet-by-snippet with the running Node
+npm run fidelity    # util.inspect/console/assert output, stack positions and error shapes vs pinned Node 22 output
 npm run build     # full rebuild: notices, embedded sources, SDK, standalone artifact, IDE
 npm run build:check # fail when any generated artifact is stale
 npm run build:standalone # build webnoder-standalone.html only
@@ -391,6 +390,18 @@ checks, `toLegacyObject()`), `crypto.Certificate` (SPKAC `verifySpkac`,
 with compressed/hybrid point codecs and `ECDH.convertKey`), and `crypto.scrypt`
 — compared against OpenSSL in `test/crypto.test.mjs` and
 `test/crypto-asymmetric.test.mjs`.
+
+Export coverage says a name exists; it does not say the output looks right.
+`npm run fidelity` checks what a developer actually reads in the terminal against
+output pinned from Node 22.22.3, byte for byte: `util.inspect` across two value
+corpora and 14 option sets, `console.log`, every `node:assert` message and diff
+(including the quoted source of a failing `assert.ok(...)`), deep-equality
+results, stack line/column positions (hashbang files and line 1 included) and
+the error shape of 78 common failures (`code`, `errno`, `syscall`, `path`,
+message). 86/86 checks and 1483/1483 output lines currently match; the known
+differences are listed in [NODE_COMPATIBILITY_REPORT.md](NODE_COMPATIBILITY_REPORT.md).
+`util.inspect`, deep equality and `node:assert` are adapted ports of Node's own
+`lib/` sources (MIT, attributed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 The deprecated `_`-prefixed internals (`_http_agent`, `_stream_readable`, …) are
 Node's own implementation details, not API. The runtime does not ship them and
