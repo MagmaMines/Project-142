@@ -27,7 +27,7 @@ Round 3 asked for an "enterprise grade" check: install the latest releases of th
 | Heavy real-dependency stress | `npm run heavy-deps -- --group=<g>` ×6 | **45/45** (table below) |
 | Framework matrix | `npm run matrix:check` | **43/43**, no regression vs `o/compat/framework-matrix.json` |
 | Real-browser acceptance (13 suites) | `npm run e2e:acceptance` | **50 PASS, 0 FAIL**, including `next build` + rebuild for both Next templates and `nuxt dev` |
-| Browser matrix evidence | `npm run e2e:browser-matrix -- --browser chromium --report BROWSER_TEST_RESULTS.json` | **11/11 suites in 6 groups** on Chromium 158.0.8127.0 (local), Firefox 159.0 and WebKit 27.2 (CI 49519715146), for one SDK bundle; checksums in `BROWSER_TEST_RESULTS.json` |
+| Browser matrix evidence | `npm run e2e:browser-matrix -- --browser chromium --report BROWSER_TEST_RESULTS.json` | **11/11 suites in 6 groups** on Chromium 158.0.8127.0 (local), Firefox 159.0 and WebKit 27.2 (CI 49536193971), for one SDK bundle; checksums in `BROWSER_TEST_RESULTS.json` |
 | Embed suite | `npm run embed:e2e` | **19/19** |
 | Browser HMR e2e | `npm run e2e:browser` | **PASS** |
 | Worker-threads e2e | `npm run e2e:threads` | **7/7** |
