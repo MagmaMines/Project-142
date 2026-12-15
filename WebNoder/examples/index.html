@@ -129,7 +129,7 @@ $('launch').onclick=()=>action(launch); $('stop').onclick=()=>action(stop); $('r
 $('mount').onclick=()=>action(openPreview); $('files').onchange=showFile;
 $('save').onclick=()=>action(async()=>{ await kernel.writeFile($('files').value,$('editor').value); notice('Saved '+$('files').value+'. Frontend changes use Vite HMR; restart for server changes.'); });
 $('shell').onsubmit=e=>{e.preventDefault();action(()=>command($('command').value));};
-$('input').onclick=()=>{kernel.sendInput($('command').value+'\n');}; $('clear').onclick=()=>{$('terminal').textContent='';};
+$('input').onclick=()=>{try{kernel.sendInput($('command').value+'\n');}catch(error){$('terminal').textContent+=error.message+'\n';}}; $('clear').onclick=()=>{$('terminal').textContent='';};
 $('request').onclick=()=>action(async()=>{const method=$('method').value; const options={method}; if(method==='POST'){JSON.parse($('body').value); options.headers={'content-type':'application/json'};options.body=$('body').value;} const response=await kernel.http($('url').value,options); $('response').textContent='HTTP '+response.status+'\n'+JSON.stringify(response.headers,null,2)+'\n\n'+response.body;});
 $('download').onclick=()=>action(async()=>{const bytes=kernel.readFileBytes('data.sqlite');if(!bytes)throw new Error('Start the SQL backend first');const url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.sqlite3'}));const link=document.createElement('a');link.href=url;link.download='runtime-lab.sqlite';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 for(const name of Object.keys(demoFiles)){const option=document.createElement('option');option.value=name;option.textContent=name;$('files').appendChild(option);} $('files').value='src/App.jsx';showFile();

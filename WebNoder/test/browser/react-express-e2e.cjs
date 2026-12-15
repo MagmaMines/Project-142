@@ -51,7 +51,10 @@ const { launchBrowser, waitForIdeReady, visibilityReport, visible, typeInFrame }
         }; } };
       });
     }
-    await page.evaluate(async () => {
+    /* A real-npm lockfile pins the transitive tree so upstream publishes cannot
+     * break this suite; WEBNODER_E2E_FRESH_DEPS=1 resolves everything fresh. */
+    const lockfile = process.env.WEBNODER_E2E_FRESH_DEPS === '1' ? null : fs.readFileSync(path.join(__dirname, '../fixtures/lockfiles/react-express.package-lock.json'), 'utf8');
+    await page.evaluate(async lockfile => {
       const kernel = window.kernel = WebNoderKernel.create({ storageNamespace: 'react-api-e2e' });
       kernel.on('stderr', e => console.error(e.data));
       await kernel.whenReady();
@@ -98,6 +101,7 @@ app.post('/api/value', (req, res) => { fs.writeFileSync('/project/value.txt', re
 const wss = new (require('ws').WebSocketServer)({ server: app.listen(5000) });
 wss.on('connection', socket => socket.on('message', data => socket.send('echo:' + data)));`,
       });
+      if (lockfile) await kernel.writeFile('package-lock.json', lockfile);
       const installed = await kernel.run('npm install', { timeoutMs: 180000 });
       if (installed.code) throw new Error('npm: ' + installed.stderr);
       window.backend = kernel.run('node api.cjs').catch(e => console.error(e.message));
@@ -106,7 +110,7 @@ wss.on('connection', socket => socket.on('message', data => socket.send('echo:' 
       window.frontend = kernel.run('npx vite --host 0.0.0.0 --port 5173').catch(e => console.error(e.message));
       await kernel.waitForServer(5173, { timeoutMs: 30000 });
       window.mainMount = await kernel.mountPreview(document.querySelector('#preview'), { port: 5173 });
-    });
+    }, lockfile);
     assert.equal(await page.evaluate(() => Boolean(navigator.serviceWorker?.controller)), false, 'no service-worker routing in this test');
     const frame = page.frameLocator('#preview');
     try { await frame.locator('#write').click({ timeout: 30000 }); }

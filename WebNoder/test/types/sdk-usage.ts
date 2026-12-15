@@ -6,6 +6,8 @@ import {
   validateBackup,
   type WorkspaceBackup,
   type WorkspaceCheckpoint,
+  type WebNoderError,
+  type WebNoderErrorCode,
 } from '../../o/embed/webnoder-kernel.js';
 
 export async function exerciseSDKTypes(input: WorkspaceBackup | string) {
@@ -43,6 +45,16 @@ export async function exerciseSDKTypes(input: WorkspaceBackup | string) {
   const removed = await store.remove('project', { expectedRevision: saved.revision });
   const list = await store.list();
   const portable = await createBackup({ '/project': { d: true } });
+  // The documented error-handling pattern: branch on a typed, stable code.
+  const restartCodes: WebNoderErrorCode[] = ['ERR_KERNEL_STOPPED', 'ERR_KERNEL_DESTROYED'];
+  try { kernel.sendInput('y\n'); await kernel.run('npm test', { timeoutMs: 60_000 }); }
+  catch (caught) {
+    const error = caught as WebNoderError;
+    if (error.code === 'ETIMEDOUT') console.warn('timed out');
+    else if (restartCodes.includes(error.code)) await kernel.start();
+    else if (error.code === 'ERR_HTTP_STATUS') console.warn(error.status?.toFixed());
+    else throw error;
+  }
   offOutput(); offPorts(); offProcesses();
   kernel.destroy();
   return { truncated, previous, report, info, removed, list, portable };

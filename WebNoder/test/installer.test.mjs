@@ -550,3 +550,59 @@ test('dependency checkpoints keep symlinks (.bin links, linked dirs, dangling) a
   assert.equal(ran.code, 0);
   assert.equal(ran.stdout.trim(), 'tool: lib-ok /project/node_modules/tool/bin/cli.js');
 });
+
+test('npm install keeps versions pinned by an existing package-lock.json, like npm; update, --no-package-lock and named packages resolve fresh', { skip: !tarAvailable }, async () => {
+  const http = await import('node:http');
+  const pack = (name, version, deps = {}) => {
+    const tgz = makeTarball({ 'package.json': JSON.stringify({ name, version, dependencies: deps }), 'index.js': 'module.exports = 1;\n' });
+    return { version, dependencies: deps, tarball: `/tar/${name}/${version}.tgz`, bytes: tgz, integrity: integrityOf(tgz) };
+  };
+  const packuments = new Map([
+    ['lib', { name: 'lib', 'dist-tags': { latest: '1.1.0' }, versions: { '1.0.0': pack('lib', '1.0.0', { dep: '^1.0.0' }), '1.1.0': pack('lib', '1.1.0', { dep: '^1.2.0' }) } }],
+    ['dep', { name: 'dep', 'dist-tags': { latest: '1.2.0' }, versions: { '1.0.0': pack('dep', '1.0.0'), '1.2.0': pack('dep', '1.2.0') } }],
+  ]);
+  const srv = http.createServer((req, res) => {
+    const p = decodeURIComponent(req.url.split('?')[0]);
+    for (const meta of packuments.values()) for (const info of Object.values(meta.versions)) if (info.tarball === p) { res.writeHead(200, { 'content-type': 'application/octet-stream' }); res.end(info.bytes); return; }
+    const meta = packuments.get(p.replace(/^\//, ''));
+    if (!meta) { res.writeHead(404).end('{}'); return; }
+    const origin = 'http://' + req.headers.host;
+    const versions = Object.fromEntries(Object.entries(meta.versions).map(([v, info]) => [v, { name: meta.name, version: v, dependencies: info.dependencies, dist: { tarball: origin + info.tarball, integrity: info.integrity } }]));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ name: meta.name, 'dist-tags': meta['dist-tags'], versions }));
+  });
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+  const origin = 'http://127.0.0.1:' + srv.address().port;
+  try {
+    const { source } = installerSource({ registry: origin });
+    const { sandbox, vfs } = createInstallerSandbox();
+    vfs.mkdirp('/project');
+    const manifest = { name: 'lock-test', version: '1.0.0', dependencies: { lib: '^1.0.0' } };
+    const entry = (name, version) => { const info = packuments.get(name).versions[version]; return { version, resolved: origin + info.tarball, integrity: info.integrity, dependencies: info.dependencies }; };
+    const oldLock = JSON.stringify({ name: 'lock-test', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'lock-test', version: '1.0.0', dependencies: { lib: '^1.0.0' } }, 'node_modules/lib': entry('lib', '1.0.0'), 'node_modules/dep': entry('dep', '1.0.0') } }, null, 2);
+    const reset = (lock = oldLock, pkg = manifest) => { vfs.writeFileSync('/project/package.json', JSON.stringify(pkg, null, 2)); vfs.writeFileSync('/project/package-lock.json', lock); };
+    const versions = () => ['lib', 'dep'].map(n => n + '@' + JSON.parse(vfs.readFileSync('/project/node_modules/' + n + '/package.json', 'utf8')).version).join(' ');
+    const installer = loadInstaller(sandbox, source);
+
+    reset(); await installer.npmInstall([]);
+    assert.equal(versions(), 'lib@1.0.0 dep@1.0.0', 'locked versions are kept even though newer ones match');
+    assert.match(vfs.readFileSync('/project/package-lock.json', 'utf8'), /"version": "1\.0\.0"/);
+
+    reset(); await installer.npmInstall([], { update: true });
+    assert.equal(versions(), 'lib@1.1.0 dep@1.2.0', 'npm update resolves fresh');
+
+    reset(); await installer.npmInstall(['--no-package-lock']);
+    assert.equal(versions(), 'lib@1.1.0 dep@1.2.0', '--no-package-lock resolves fresh');
+
+    reset(); await installer.npmInstall(['lib']);
+    assert.equal(versions(), 'lib@1.1.0 dep@1.2.0', 'a named package updates, and its new range moves dep past the lock');
+
+    reset(oldLock, { ...manifest, dependencies: { lib: '1.1.0' } }); await installer.npmInstall([]);
+    assert.equal(versions(), 'lib@1.1.0 dep@1.2.0', 'a lock entry that no longer satisfies package.json is ignored');
+
+    reset('{ not json'); await installer.npmInstall([]);
+    assert.equal(versions(), 'lib@1.1.0 dep@1.2.0', 'an unreadable lockfile falls back to a fresh resolve');
+  } finally {
+    await new Promise(resolve => srv.close(resolve));
+  }
+});

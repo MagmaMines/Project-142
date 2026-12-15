@@ -759,7 +759,10 @@
     /** Sends stdin to the running command (used by prompts and REPLs). */
     sendInput(data) {
       if (typeof data !== 'string') throw codedTypeError('ERR_INVALID_ARG_TYPE', 'sendInput requires a string.');
-      this._channel?.postMessage({ type: 'stdin', data, raw: true });
+      /* Input for a kernel that is not running would vanish; fail loudly like run(). */
+      if (this._destroyed) throw codedError('ERR_KERNEL_DESTROYED', 'This kernel instance was destroyed.');
+      if (!this._channel || this._state === 'idle' || this._state === 'stopped') throw codedError('ERR_KERNEL_STOPPED', 'The kernel is not running, so input cannot be delivered. Call start() first.');
+      this._channel.postMessage({ type: 'stdin', data, raw: true });
     }
 
     /** Kills a process by pid, or every virtual process when `all` is true.

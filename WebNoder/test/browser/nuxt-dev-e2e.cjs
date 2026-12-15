@@ -28,7 +28,10 @@ const timeout = Number(process.env.NUXT_E2E_TIMEOUT_MS || 600000);
     page.on('console', message => { if (message.type() === 'error') console.error('[nuxt console]', message.text().slice(0, 1200)); });
     await page.exposeFunction('devLog', log);
     await page.goto('http://127.0.0.1:' + server.address().port);
-    await page.evaluate(async ({ timeout }) => {
+    /* A real-npm lockfile pins Nuxt's ~750-package tree so upstream publishes
+     * cannot break this suite; WEBNODER_E2E_FRESH_DEPS=1 resolves fresh. */
+    const lockfile = process.env.WEBNODER_E2E_FRESH_DEPS === '1' ? null : fs.readFileSync(path.join(__dirname, '../fixtures/lockfiles/nuxt.package-lock.json'), 'utf8');
+    await page.evaluate(async ({ timeout, lockfile }) => {
       window.terminal = '';
       const kernel = window.kernel = WebNoderKernel.create({ storageNamespace: 'nuxt-dev-e2e', limits: { bytes: 1024 ** 3, perFile: 64 * 1024 ** 2, entries: 60000 } });
       kernel.on('stdout', e => { window.terminal += e.data; if (window.devStarted) devLog(e.data); });
@@ -66,6 +69,7 @@ function save() { localStorage.setItem('nuxt-note', 'NUXT_LOCAL_SAVED'); stored.
 })().catch(error => { console.error(error.stack || error); process.exitCode = 1; });`,
       });
       await devLog('Installing Nuxt 4.4.8 with the runtime npm installer');
+      if (lockfile) await kernel.writeFile('package-lock.json', lockfile);
       const installed = await kernel.run('npm install', { timeoutMs: timeout });
       if (installed.code) throw new Error('Nuxt install failed: ' + installed.stderr);
       await devLog('Installed; starting Nuxt dev builder and Nitro in the runtime');
@@ -84,7 +88,7 @@ function save() { localStorage.setItem('nuxt-note', 'NUXT_LOCAL_SAVED'); stored.
       if (html.status !== 200 || !html.body.includes('NUXT_REAL_DEV')) throw new Error('Nuxt SSR failed: ' + html.status + ' ' + html.body.slice(0, 500));
       await devLog('Real Nuxt SSR returned HTTP 200; mounting and checking hydration');
       window.mount = await kernel.mountPreview(document.querySelector('#preview'), { port: 3000 });
-    }, { timeout });
+    }, { timeout, lockfile });
     const frame = page.frameLocator('#preview');
     await frame.locator('html[data-runtime-hydrated="true"]').waitFor({ timeout: 60000 });
     await frame.locator('#count').click();

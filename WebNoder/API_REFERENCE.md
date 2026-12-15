@@ -147,7 +147,14 @@ not also print the same chunks from stdout/stderr events unless desired.
 - `run('npm run dev &')` / `run('node server.cjs &')` starts a supported
   background command and returns control. A foreground server command may
   never resolve while serving normally.
-- `sendInput(text)` forwards stdin byte for byte; send a newline when submitting a line. Like Node, a command reading stdin (a readline prompt, or `'data'` listeners on `process.stdin`) keeps running until it gets its input, closes the reader or exits, so `run()` resolves after the answer. Piped input (`echo x | node app.js`) ends with EOF.
+- `sendInput(text)` forwards stdin byte for byte; send a newline when submitting a line. It throws `ERR_KERNEL_STOPPED` (or `ERR_KERNEL_DESTROYED`) when the kernel is not running instead of dropping the input. Like Node, a command reading stdin (a readline prompt, or `'data'` listeners on `process.stdin`) keeps running until it gets its input, closes the reader or exits, so `run()` resolves after the answer. Piped input (`echo x | node app.js`) ends with EOF.
+- `npm install` keeps the versions an existing `package-lock.json` (v2/v3)
+  pins while they still satisfy `package.json`, as npm does, so a project with
+  a lockfile installs the same tree every time and is unaffected by new
+  upstream publishes. Packages named on the command line, `npm update` and
+  `--no-package-lock` resolve fresh; a lock entry outside the declared range,
+  an unreadable lockfile or a v1 lockfile is ignored. `npm ci` installs the
+  lockfile exactly and fails if it disagrees with `package.json`.
 - `kill(pid, signal = 'SIGTERM', { all? })` resolves a boolean acknowledging
   submission, not confirmed process exit. For all child processes use
   `kill(0, 'SIGKILL', { all: true })` and wait for relevant ports to close.

@@ -324,6 +324,7 @@ export class WebNoderKernel {
   createWorkspaceBackup(options?: { paths?: string[]; includeDependencies?: boolean }): Promise<WorkspaceBackup>;
   restoreWorkspace(backup: WorkspaceBackup | string): Promise<{ files: number; checksum: string }>;
   diagnostics(): { version: string; state: string; ports: number[]; pendingCommands: number; pendingRequests: number; capabilities: Record<string, boolean>; support: Record<string, string | boolean>; warnings: string[] };
+  /** Writes raw stdin (no newline added). Throws ERR_KERNEL_STOPPED / ERR_KERNEL_DESTROYED when the kernel is not running. */
   sendInput(data: string): void;
   kill(pid: number, signal?: string, options?: { all?: boolean }): Promise<boolean>;
   http(input: string, init?: WebNoderHttpOptions): Promise<WebNoderHttpResponse>;

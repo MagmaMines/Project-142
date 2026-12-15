@@ -459,7 +459,9 @@ test('calls on a never-started, stopped or destroyed kernel reject at once inste
   ];
   assert.equal(kernel.state, 'idle');
   for (const call of calls()) await settlesWith(call, 'ERR_KERNEL_STOPPED');
+  assert.throws(() => kernel.sendInput('lost\n'), { code: 'ERR_KERNEL_STOPPED' }, 'stdin for a kernel that is not running is not silently dropped');
   kernel.destroy();
   for (const call of calls()) await settlesWith(call, 'ERR_KERNEL_DESTROYED');
+  assert.throws(() => kernel.sendInput('lost\n'), { code: 'ERR_KERNEL_DESTROYED' });
   await settlesWith(kernel.restoreWorkspace('{}'), 'ERR_KERNEL_DESTROYED');
 });

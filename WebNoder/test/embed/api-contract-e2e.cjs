@@ -382,10 +382,13 @@ const PAGE = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
   });
 
   // ---- Teardown --------------------------------------------------------------------
-  await step('stop() then calls -> ERR_KERNEL_STOPPED; destroy() then start -> ERR_KERNEL_DESTROYED', async () => {
+  await step('stop() then calls (incl. sendInput) -> ERR_KERNEL_STOPPED; destroy() then start -> ERR_KERNEL_DESTROYED', async () => {
     K.stop();
     must(K.ready === false, 'not ready after stop');
     const stopped = await rejectsWith(K.run('echo hi'), 'ERR_KERNEL_STOPPED', 'run after stop');
+    let inputCode = 'none';
+    try { K.sendInput('lost\n'); } catch (error) { inputCode = error.code; }
+    must(inputCode === 'ERR_KERNEL_STOPPED', 'sendInput after stop throws ERR_KERNEL_STOPPED, got ' + inputCode);
     K.destroy();
     const destroyed = await rejectsWith(K.start(), 'ERR_KERNEL_DESTROYED', 'start after destroy');
     must(!document.querySelector('#host iframe'), 'runtime frame removed');

@@ -19877,7 +19877,8 @@ function nestDepthOf(dir) {
   const matches = dir.match(/node_modules/g);
   return matches ? matches.length - 1 : 0;
 }
-async function resolveInstallPlan(roots, rootPkg, { noWasmFallback = false } = {}) {
+async function resolveInstallPlan(roots, rootPkg, { noWasmFallback = false, locked = new Map() } = {}) {
+  const lockedKeptNames = new Set();
   const overrides = flattenOverrideMap(rootPkg);
   const hoisted = new Map();
   const nested = new Map();
@@ -19937,7 +19938,16 @@ async function resolveInstallPlan(roots, rootPkg, { noWasmFallback = false } = {
         }
         if (!validPackageName(realName)) throw new Error('Invalid package name: ' + realName);
         const meta = await fetchMeta(realName);
-        const version = pickVersion(meta, realRange);
+        let version = null;
+        const pinned = !substitutedFrom && locked.get(realName);
+        if (pinned) {
+          const candidates = [...pinned].filter(v => meta.versions && meta.versions[v]);
+          const isTag = meta['dist-tags'] && Object.prototype.hasOwnProperty.call(meta['dist-tags'], realRange);
+          version = isTag ? WebNoderSemver.maxSatisfying(candidates, '*', { includePrerelease: true })
+            : (WebNoderSemver.validRange(realRange) ? WebNoderSemver.maxSatisfying(candidates, realRange) : null);
+          if (version) lockedKeptNames.add(realName);
+        }
+        if (!version) version = pickVersion(meta, realRange);
         const rec = meta.versions[version];
         if (!rec || !rec.dist) throw new Error('Package version metadata incomplete: ' + realName + '@' + version);
         return { kind: 'registry', installName, realName, version, rec, substitutedFrom };
@@ -20078,7 +20088,7 @@ async function resolveInstallPlan(roots, rootPkg, { noWasmFallback = false } = {
   });
 
   const nodes = [...hoisted.values(), ...nested.values()];
-  return { nodes, localNodes, substitutions };
+  return { nodes, localNodes, substitutions, lockedKept: lockedKeptNames.size };
 }
 async function executeParallelPackageInstalls(jobs, { verifyVersion = true } = {}) {
   const planMap = new Map();
@@ -20296,7 +20306,28 @@ async function installTransaction(task) {
   finally { holdSync--; syncBack(); }
 }
 const IGNORED_INSTALL_FLAGS = new Set(['-D', '--save-dev', '-d', '--dev', '--save', '--save-exact', '-E', '--exact', '--ignore-scripts', '--ignore-engines', '--non-interactive', '--no-lockfile', '--no-save', '--no-audit', '--no-fund', '--no-package-lock', '--legacy-peer-deps', '--force', '--prefer-offline', '--omit=dev', '--production', '--progress=false', '--frozen-lockfile', '--no-frozen-lockfile', '--prefer-frozen-lockfile', '--shamefully-hoist', '--offline', '--silent', '-s', '--reporter=silent', '--no-wasm-fallback']);
-async function npmInstall(args = []) {
+/* Versions an existing package-lock.json pins, by real package name. Like npm,
+ * `npm install` keeps a locked version while it still satisfies the range, so
+ * an imported project installs what its team tested instead of whatever was
+ * published since. `npm update`, --no-package-lock and packages named on the
+ * command line resolve fresh. */
+function readLockedVersions(exclude) {
+  const locked = new Map();
+  if (!FS['/project/package-lock.json']) return locked;
+  let lock;
+  try { lock = JSON.parse(readFileSync('/project/package-lock.json', 'utf8')); } catch { return locked; }
+  if (!lock || ![2, 3].includes(lock.lockfileVersion) || !lock.packages || typeof lock.packages !== 'object') return locked;
+  for (const [lockPath, rec] of Object.entries(lock.packages)) {
+    if (!lockPath || !rec || rec.link || typeof rec.version !== 'string' || !WebNoderSemver.valid(rec.version)) continue;
+    const tail = lockPath.lastIndexOf('node_modules/');
+    const name = typeof rec.name === 'string' && rec.name ? rec.name : (tail >= 0 ? lockPath.slice(tail + 'node_modules/'.length) : '');
+    if (!validPackageName(name) || exclude.has(name)) continue;
+    if (!locked.has(name)) locked.set(name, new Set());
+    locked.get(name).add(rec.version);
+  }
+  return locked;
+}
+async function npmInstall(args = [], { update = false } = {}) {
   const __prof = typeof profilerBegin === 'function' ? profilerBegin('npm.install', 'packages', { args: args.slice(0, 6).join(' ') }) : null;
   try {
     return await installTransaction(async () => {
@@ -20335,10 +20366,13 @@ async function npmInstall(args = []) {
       for (const [name, range] of Object.entries(pkg.dependencies || {})) roots.push({ name, range, dev: false });
       if (!omitDev) for (const [name, range] of Object.entries(pkg.devDependencies || {})) roots.push({ name, range, dev: true });
       reservedRoots = new Set(roots.map(r => r.name));
+      const useLock = !update && !args.includes('--no-package-lock') && !args.includes('--no-lockfile');
+      const locked = useLock ? readLockedVersions(new Set(explicit.map(spec => splitPackageSpec(spec).name))) : new Map();
       installCount = 0; installBytes = 0; installReused = 0; installRangeFallbacks = 0;
       const start = performance.now();
       out(PRESENT.info('Registry install · parallel BFS & workers · SHA-512 verified · install hooks disabled'));
-      const plan = await resolveInstallPlan(roots, pkg, { noWasmFallback });
+      const plan = await resolveInstallPlan(roots, pkg, { noWasmFallback, locked });
+      if (plan.lockedKept) out(PRESENT.hint('Kept ' + plan.lockedKept + ' version(s) pinned by package-lock.json (npm update resolves fresh).'));
       await executeParallelPackageInstalls(plan.nodes, { verifyVersion: true });
       for (const loc of plan.localNodes) {
         if (typeof rmrf === 'function') rmrf(loc.base);
@@ -23704,6 +23738,7 @@ function npmHelpText() {
       heading: 'Usage',
       items: [
         { text: 'npm install [name@range] [-D] [--save-exact] [--no-wasm-fallback], or npm i / npm add, to install packages' },
+        { text: 'npm install keeps versions pinned by package-lock.json; npm update [--no-package-lock] resolves the newest matching versions' },
         { text: 'npm ci [--omit=dev], to restore an integrity-checked v2/v3 lockfile' },
         { text: 'npm run <script> [args…], to run a package.json script with node_modules/.bin on PATH' },
         { text: 'npm start | dev | build | test, shorthands for the matching script' },
@@ -23841,7 +23876,7 @@ async function runNpmWithRegistryFlag(args, optionEnd) {
   }
   try {
     const sub = args[0];
-    if (['install', 'i', 'add', 'update'].includes(sub)) { await npmInstall(args.slice(1)); return 0; }
+    if (['install', 'i', 'add', 'update'].includes(sub)) { await npmInstall(args.slice(1), { update: sub === 'update' }); return 0; }
     if (sub === 'ci') { await npmCi(args.slice(1)); return 0; }
     if (sub === 'whoami') return await npmWhoamiCommand(args.slice(1));
     if (sub === 'ping') return await npmPingCommand(args.slice(1));
