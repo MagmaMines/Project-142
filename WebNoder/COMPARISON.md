@@ -1,6 +1,6 @@
 # WebNoder vs WebContainers vs NodePod
 
-**Date:** 2026-11-28 · **Versions:** WebNoder 3.0.0-rc.6 (artifact `7ded89b5…7e75`), NodePod `@r1ck404/nodepod` 1.11.2, WebContainers (StackBlitz, current public docs).
+**Date:** 2026-11-28 · **Versions:** WebNoder 3.0.0-rc.6 (exact artifact checksums in `BROWSER_TEST_RESULTS.json`), NodePod `@r1ck404/nodepod` 1.11.2, WebContainers (StackBlitz, current public docs).
 
 **How to read this table**
 
@@ -34,9 +34,9 @@
 | **Source / licence** | Proprietary, owned by you | Closed runtime; **paid licence required** for commercial production use (prototypes free) [D] | Source-available: MIT + **Commons Clause** (restricts selling it) [D] |
 | **Self-hosting / offline** | Yes: one static HTML file; runs from disk; offline shell | Only on the Enterprise tier (on-prem/VPC) [D] | Yes: npm package; static hosting supported [D] |
 | **Required headers** | None (works everywhere); COOP/COEP unlocks threads, sync `child_process` and the native profile | COOP/COEP + SharedArrayBuffer required [D] | Optional; without them, sync `child_process` and threaded WASI are unavailable [D] |
-| **Chrome / Edge** | **Verified**: 6/6 browser groups, 50 acceptance checks [M] | Full support [D] | "Evergreen browsers", no published matrix [D] |
-| **Firefox** | **Verified**: 11/11 suites in CI (Firefox 159; seven of eight runs green, one since-fixed test race), recorded evidence [M] | Beta; preview frames limited [D] | Not stated [D] |
-| **Safari** | **Verified**: 11/11 suites in CI (WebKit 27.2; four consecutive green runs), including sync `child_process` [M] | Beta since 16.4; preview frames limited [D] | Not stated [D] |
+| **Chrome / Edge** | **Verified**: 11/11 acceptance suites in headless Chromium 158, plus the Chromium acceptance job (with Chromium 159's sandboxed-iframe process isolation forced) on every push [M] | Full support [D] | "Evergreen browsers", no published matrix [D] |
+| **Firefox** | **Verified**: 11/11 suites in CI (Firefox 159; green in every run since one test race was fixed; [run history](BROWSER_SUPPORT.md#current-evidence)), recorded evidence [M] | Beta; preview frames limited [D] | Not stated [D] |
+| **Safari** | **Verified**: 11/11 suites in CI (WebKit 27.2; green in every run since the isolation fixes; [run history](BROWSER_SUPPORT.md#current-evidence)), including sync `child_process` [M] | Beta since 16.4; preview frames limited [D] | Not stated [D] |
 | **Embedding in another site** | Supported; embed suite 19/19 on a third-party page [M] | Chromium only [D] | Supported [D] |
 | **npm** | Built-in streamed installer; 45/45 heavy real-dependency checks (latest versions) [M] | Real npm, pnpm and yarn [D] | Built-in installer with browser cache [D] |
 | **Frameworks** | 43/43 in the framework matrix; Vite, Next.js (dev + `next build --webpack` in Chromium), Nuxt 4.4, Express, React [M] | Vite, Next.js, Astro, SvelteKit, … (used by those projects' tutorials) [D] | Express, Hono, Elysia, esbuild; Vite "may run, heavier" [3P] |

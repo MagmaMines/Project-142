@@ -38,6 +38,8 @@ groups, not a subjective quality rating.
 | Engine | Tested version | Verified groups | Result |
 | --- | --- | --- | --- |
 | <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★ | 11/11 acceptance suites passed |
+| <img src="docs/browser-logos/firefox.png" width="40" height="40" alt="Firefox logo"> | **Firefox** 159.0 | ★★★★★★ | 11/11 acceptance suites passed |
+| <img src="docs/browser-logos/webkit.png" width="40" height="40" alt="WebKit logo"> | **WebKit** 27.2 | ★★★★★★ | 11/11 acceptance suites passed |
 
 The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL
 persistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;
@@ -102,13 +104,18 @@ npm run check     # static checks on the single file (scripts, ids, browser floo
 npm run sync      # re-inline runtime sources + SW into o/site/index.html
 npm run verify    # sync --check, static checks, artifact --check, compat floor and the whole test suite
 npm run differential # behaviours compared snippet-by-snippet with the running Node
-npm run build:standalone # build webnoder-standalone.html
+npm run build     # full rebuild: notices, embedded sources, SDK, standalone artifact, IDE
+npm run build:check # fail when any generated artifact is stale
+npm run build:standalone # build webnoder-standalone.html only
 npm run standalone:check # fail when the committed artifact is stale or tampered
 npm run standalone:smoke # boot the artifact on its own and run real commands
 npm run reports   # regenerate the five reports from measurements
 npm run release:candidate # build an integrity-checked internal bundle under dist/webnoder-candidate
 npm run deploy:headers # verify o/site/_headers matches netlify.toml (Cloudflare reads it)
 npm run serve:static # serve the deploy artifact with the Netlify headers on :8080
+npm run consumer:smoke # npm pack, install as a customer, import every entry point, tsc NodeNext + Bundler
+npm run version:check # package.json and every shipped version string agree (tools/version.mjs --set bumps all)
+npm run docs:check # every relative Markdown link and #anchor resolves
 ```
 
 Requires Node 18.17+ for the test suite and build tooling (Node 22 LTS recommended).
@@ -134,9 +141,9 @@ Chromium with sandboxed iframes forced into their own process (the Chromium
 159 default). **Firefox 159** and **WebKit 27.2** (Safari's engine) pass all
 eleven acceptance suites in CI for the current bundle; their results in the table
 above are the CI reports, merged only because they match this exact SDK
-bundle and suite list. WebKit has passed four consecutive CI runs (the latest
-11/11 on this bundle). Firefox has passed seven of eight; the one failure was a
-test race that is now fixed. Safari's kernel frame cannot carry shared memory,
+bundle and suite list. WebKit has been green in every CI run since its
+isolation fixes; Firefox in every run since one test race was fixed (run
+history in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md#current-evidence)). Safari's kernel frame cannot carry shared memory,
 so on COOP+COEP pages synchronous child processes (`execSync`, `spawnSync`,
 `execFileSync`) go through a relay worker. The `sync-process` suite proves that
 path in real WebKit. These are headless Linux engines, not branded Chrome/Edge
