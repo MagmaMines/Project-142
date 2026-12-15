@@ -27,7 +27,7 @@ Round 3 asked for an "enterprise grade" check: install the latest releases of th
 | Heavy real-dependency stress | `npm run heavy-deps -- --group=<g>` ×6 | **45/45** (table below) |
 | Framework matrix | `npm run matrix:check` | **43/43**, no regression vs `o/compat/framework-matrix.json` |
 | Real-browser acceptance (14 suites) | `npm run e2e:acceptance` | **50 PASS, 0 FAIL** on the 13 suites of the last full run, including `next build` + rebuild for both Next templates and `nuxt dev`. The new `ide-accessibility` suite (8 PASS) has run in the browser matrix but not yet in a full acceptance run (the Next builds need about 3.5 GB) |
-| Browser matrix evidence | `npm run e2e:browser-matrix -- --browser chromium --report BROWSER_TEST_RESULTS.json` | **12/12 suites in 7 groups** on Chromium 158.0.8127.0 (local); Firefox and WebKit from CI for the same bundle and suite list (see `BROWSER_SUPPORT.md`); checksums in `BROWSER_TEST_RESULTS.json` |
+| Browser matrix evidence | `npm run e2e:browser-matrix -- --browser chromium --report BROWSER_TEST_RESULTS.json` | **12/12 suites in 7 groups** on Chromium 158.0.8127.0 (local), Firefox 159.0 and WebKit 27.2 (CI 49555196219), for one SDK bundle; checksums in `BROWSER_TEST_RESULTS.json` |
 | Embed suite | `npm run embed:e2e` | **19/19** |
 | Browser HMR e2e | `npm run e2e:browser` | **PASS** |
 | Worker-threads e2e | `npm run e2e:threads` | **7/7** |
@@ -166,7 +166,7 @@ Leaked fs watchers wedged command settle; `npm start` wiped the environment; IDE
 - **Shell:** POSIX control flow works (round 4). Bash-only syntax is not implemented: `for ((…))`, `(( ))`, arrays, `select` and job control fail with an explicit error; brace expansion and `$'…'` stay literal as in POSIX `sh`.
 - **Background programs:** a program that leaves a server listening keeps running after its command returns, so it gets no `exit` event until it is stopped.
 - **Memory.** A full Next production build peaks at about 3.5 GB in the tab.
-- **Browsers.** Recorded evidence is Chromium (with sandboxed-iframe isolation also gated). Firefox 159 and WebKit 27.2 pass 11/11 in CI on the current bundle, merged into the evidence. WebKit has four consecutive green runs; Firefox has seven of eight, and its one failure was a since-fixed test race. Sync `child_process` works on Safari through a relay worker, proven by the `sync-process` suite in real WebKit. None of this covers branded Chrome/Edge or real macOS/iOS Safari. Details: `BROWSER_SUPPORT.md`.
+- **Browsers.** Recorded evidence is Chromium (with sandboxed-iframe isolation also gated). Firefox 159 and WebKit 27.2 pass 12/12 in CI on the current bundle (including the IDE accessibility suite), merged into the evidence. Run-by-run history, including the two test-harness failures and their fixes, is in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md#current-evidence). Sync `child_process` works on Safari through a relay worker, proven by the `sync-process` suite in real WebKit. None of this covers branded Chrome/Edge or real macOS/iOS Safari. Details: `BROWSER_SUPPORT.md`.
 - **Test harness, not product:** the Node-based template sweep cannot finish `next build` (Next's page-data worker pool runs in the parent's realm without real IPC there). It reports those steps as `LIMIT`; `e2e:acceptance` covers them in a real browser.
 
 ## Environment

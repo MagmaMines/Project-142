@@ -32,7 +32,7 @@ HTTP cancellation releases waiting/routing state; it does not roll back server-s
 
 ## Final validation
 
-> **Current results (2026-11-28, commit after `7626057`):** 618/618 tests, 137/137 Node parity checks, 86/86 Node output-fidelity checks (1483/1483 lines byte-identical to Node 22.22.3), 43/43 frameworks, 12/12 browser acceptance suites in 7 groups on Chromium 158 (local), including the new IDE accessibility suite (axe-core WCAG 2.2 A/AA, real-key ARIA patterns); Firefox and WebKit are re-proven in CI for each bundle, consumer package smoke (NodeNext + Bundler) green. The 45/45 heavy real-dependency result is from the battle-test run and was not repeated. See `BATTLE_TEST_REPORT.md`. The table below is the snapshot this audit was written against.
+> **Current results (2026-11-28, commit after `7626057`):** 618/618 tests, 137/137 Node parity checks, 86/86 Node output-fidelity checks (1483/1483 lines byte-identical to Node 22.22.3), 43/43 frameworks, 12/12 browser acceptance suites in 7 groups on Chromium 158 (local), Firefox 159 and WebKit 27.2 (CI 49555196219), including the new IDE accessibility suite (axe-core WCAG 2.2 A/AA, real-key ARIA patterns), consumer package smoke (NodeNext + Bundler) green. The 45/45 heavy real-dependency result is from the battle-test run and was not repeated. See `BATTLE_TEST_REPORT.md`. The table below is the snapshot this audit was written against.
 
 These results are from the final rebuilt sources, after the promise-timer fixes:
 

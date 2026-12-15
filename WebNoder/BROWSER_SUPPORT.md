@@ -18,20 +18,28 @@ the README drifts from a recorded run.
 This section is the single record of CI run history; other documents link
 here instead of repeating counts.
 
-- **Firefox 159: 11 of 12 CI runs green.** Green: 49225667631 (`6abf41d`),
+- **Firefox 159: 14 of 15 CI runs green.** Green: 49225667631 (`6abf41d`),
   49228005460 (`98b00e2`), 49232157352 (`99e1063`), 49242517394 (`72a8224`),
   49245096126 (`fe06a42`), 49247126518 (`d316e60`), 49307796783 (`1a48dec`),
   49310310196 (`1f6e2e8`), 49519715146 (`5b8902a`, 11/11), 49522880633
-  (`b88b26b`, 11/11), 49536193971 (`3f3f5eb`, 11/11).
+  (`b88b26b`, 11/11), 49536193971 (`3f3f5eb`, 11/11), 49538109109 (`7626057`,
+  11/11), 49551914985 (`7a3de7d`, 12/12 with the new `ide-accessibility` suite),
+  49555196219 (`7abe55a`, 12/12).
   The one failure (49302906235 at `12a9e47`, loading suite) was a test
   race, not a runtime fault. The IDE's static markup already said "Ready" before
   boot had defined `window.WebNoder`. The IDE now says "Starting…" until the
   runtime is ready, and the test waits for the API. Every run since is green.
-- **WebKit 27.2 (Safari's engine): green in all 8 CI runs since the
-  cross-origin-isolation fixes below.** 49245096126 (`fe06a42`), 49247126518
+- **WebKit 27.2 (Safari's engine): 10 of 11 CI runs green since the
+  cross-origin-isolation fixes below; every runtime suite passed in all 11.** 49245096126 (`fe06a42`), 49247126518
   (`d316e60`) and 49302906235 (`12a9e47`): 10/10 each; 49307796783 (`1a48dec`),
   49310310196 (`1f6e2e8`), 49519715146 (`5b8902a`), 49522880633 (`b88b26b`) and
-  49536193971 (`3f3f5eb`): 11/11 including `sync-process`.
+  49536193971 (`3f3f5eb`): 11/11 including `sync-process`; 49538109109
+  (`7626057`): 11/11; 49555196219 (`7abe55a`): 12/12 including
+  `ide-accessibility`. The one failure, 49551914985 (`7a3de7d`), was the new
+  `ide-accessibility` suite's own harness: it served `coi-sw.js` without
+  COOP/COEP, so the IDE's designed one-time isolation reload destroyed the page
+  during the first axe pass. All 11 runtime suites passed in that run. The suite
+  now serves the deployment headers and asserts `crossOriginIsolated`.
 - **Synchronous child processes on Safari (new at `1a48dec`):** WebKit's kernel
   frame cannot carry a SharedArrayBuffer (see below). But the workers it
   creates share memory with each other: the engine probe's `workerShare.direct`
