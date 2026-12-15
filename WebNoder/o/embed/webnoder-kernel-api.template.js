@@ -759,7 +759,7 @@
     /** Sends stdin to the running command (used by prompts and REPLs). */
     sendInput(data) {
       if (typeof data !== 'string') throw codedTypeError('ERR_INVALID_ARG_TYPE', 'sendInput requires a string.');
-      this._channel?.postMessage({ type: 'stdin', data });
+      this._channel?.postMessage({ type: 'stdin', data, raw: true });
     }
 
     /** Kills a process by pid, or every virtual process when `all` is true.

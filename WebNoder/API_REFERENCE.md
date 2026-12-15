@@ -147,7 +147,7 @@ not also print the same chunks from stdout/stderr events unless desired.
 - `run('npm run dev &')` / `run('node server.cjs &')` starts a supported
   background command and returns control. A foreground server command may
   never resolve while serving normally.
-- `sendInput(text)` forwards stdin. Send a newline when submitting a line.
+- `sendInput(text)` forwards stdin byte for byte; send a newline when submitting a line. Like Node, a command reading stdin (a readline prompt, or `'data'` listeners on `process.stdin`) keeps running until it gets its input, closes the reader or exits, so `run()` resolves after the answer. Piped input (`echo x | node app.js`) ends with EOF.
 - `kill(pid, signal = 'SIGTERM', { all? })` resolves a boolean acknowledging
   submission, not confirmed process exit. For all child processes use
   `kill(0, 'SIGKILL', { all: true })` and wait for relevant ports to close.

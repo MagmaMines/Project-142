@@ -179,15 +179,32 @@ const PAGE = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
     must(big.outputTruncated === true && big.stdout.length <= 1000, 'truncation ' + big.stdout.length);
     return 'ok';
   });
-  await step('sendInput() answers a readline prompt (question event)', async () => {
+  await step('sendInput(): a prompt waits for a late answer; raw bytes; piped stdin reaches EOF', async () => {
     await K.writeFile('ask.cjs', "const rl=require('readline').createInterface({input:process.stdin,output:process.stdout});rl.question('name? ',a=>{console.log('HI '+a);rl.close();});");
     const asked = new Promise(resolve => { const off = K.on('question', () => { off(); resolve(); }); });
-    const running = K.run('node ask.cjs');
+    let settled = false;
+    const running = K.run('node ask.cjs').finally(() => { settled = true; });
     await asked;
+    // Like Node, the program stays alive while it waits for input: answer late,
+    // as a person (or a slow CI machine) would.
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    must(!settled, 'command finished while its prompt was still waiting');
     K.sendInput('Ada\n');
     const r = await running;
-    must(r.stdout.includes('HI Ada'), 'stdout ' + r.stdout);
-    return 'ok';
+    must(r.stdout === 'name? HI Ada\n', 'prompt stdout ' + JSON.stringify(r.stdout));
+    // sendInput is raw: partial chunks arrive exactly, with no injected newline.
+    const chunks = K.run(`node -e "let b='';process.stdin.on('data',d=>{b+=d;if(b.includes('!')){console.log(JSON.stringify(b));process.exit(0)}})"`);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    K.sendInput('ab'); K.sendInput('c!');
+    const raw = await chunks;
+    must(raw.stdout.trim() === '"abc!"', 'raw input ' + JSON.stringify(raw.stdout));
+    // Piped stdin is finite: the reader sees EOF and the command ends.
+    const piped = await K.run(`printf 'a\\nb\\n' | node -e "require('readline').createInterface({input:process.stdin}).on('line',l=>console.log('L',l)).on('close',()=>console.log('EOF'))"`);
+    must(piped.stdout === 'L a\nL b\nEOF\n', 'piped ' + JSON.stringify(piped.stdout));
+    // The next command is not affected by the earlier readers.
+    const next = await K.run('echo next');
+    must(next.stdout === 'next\n', 'next ' + JSON.stringify(next.stdout));
+    return 'late answer, raw chunks, piped EOF';
   });
   await step('npm install of a real package, then require it', async () => {
     const r = await K.run('npm install ms@2.1.3');

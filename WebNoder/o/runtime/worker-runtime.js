@@ -2005,6 +2005,16 @@ const dirty = new Set(),fsWatchers=new Set(),fsWatchFile=new Map(),FS_FDS=new Ma
  * command — `svelte-kit sync` used to hang forever behind watchers left by
  * earlier matrix rows. */
 let entrySeq = 0;
+/* Readline interfaces reading process.stdin, and the stdin listeners that
+ * existed before the current entry (see stdinReadPending). */
+const STDIN_READLINES = new Set();
+let STDIN_BASELINE = new Set();
+function stdinListenerSnapshot() {
+  try {
+    const stdin = processObj.stdin;
+    return new Set(['data', 'readable', 'end', 'keypress'].flatMap(type => stdin.rawListeners(type)));
+  } catch { return new Set(); }
+}
 /* Which shell line owns a long-lived handle (worker thread, message port,
  * child process) created right now? PID 1 runs successive commands in one
  * realm, so a dev server started by an earlier line (`nuxt dev`) keeps
@@ -10077,6 +10087,7 @@ FsReadStream.prototype.close = function close(callback) {
       this._pending = [];
       this._onData = chunk => this._consume(chunk);
       this._onEnd = () => { this._flush(); this.close(); };
+      if (this.input === processObj.stdin) { this.entrySeq = entrySeq; STDIN_READLINES.add(this); }
       if (this.input && typeof this.input.on === 'function') {
         this.input.on('data', this._onData);
         this.input.once('end', this._onEnd);
@@ -10126,6 +10137,7 @@ FsReadStream.prototype.close = function close(callback) {
       }
       for (const resolve of this._pending.splice(0)) resolve({ value: undefined, done: true });
       this._questions.length = 0;
+      STDIN_READLINES.delete(this);
       this.emit('close');
     }
     [Symbol.dispose]() { this.close(); }
@@ -20688,7 +20700,8 @@ self.onmessage=async ev=>{
       if(m.asset==='module'){post({type:'httpres',id:m.id,status:404,headers:{'content-type':'text/plain'},body:te.encode('Module not found: '+m.url)});return;}
       handleHttp(m);return;
     }
-    if(m.type==='stdin'){if(pendingQuestion){const callback=pendingQuestion;pendingQuestion=null;callback(m.data);post({type:'questionend'});}else processObj.stdin.push(Buffer.from(String(m.data)+'\n'));return;}
+    /* The IDE terminal sends one line without its newline; SDK sendInput() sends raw text (raw: true) and must arrive byte for byte. */
+    if(m.type==='stdin'){const text=String(m.data??'');if(pendingQuestion){const callback=pendingQuestion;pendingQuestion=null;callback(m.raw===true?text.replace(/\r?\n$/,''):text);post({type:'questionend'});}else processObj.stdin.push(Buffer.from(m.raw===true?text:text+'\n'));return;}
     if(m.type==='ping'){post({type:'pong'});return;}
   }catch(e){const text=e?.stack||String(e);if(m.type==='http')post({type:'httpres',id:m.id,status:500,headers:{'content-type':'text/plain'},body:te.encode(text)});else{errOut(PRESENT.error(text));post({type:'fatal',message:text,id:m.id});}}
 };
@@ -21459,6 +21472,7 @@ function writeRedirect(entry, data) {
 
 async function executeLine(line) {
   entrySeq += 1;
+  STDIN_BASELINE = stdinListenerSnapshot();
   const raw = String(line ?? '').slice(0, 16384);
   if (raw.trim()) SHELL.history.push(raw.trim());
   return runShellSource(raw);
@@ -23367,8 +23381,42 @@ function entryWorkPending() {
     [...KERNEL_THREADS.values()].some(thread => thread._referenced && !thread._exited && ownedByLine(thread)) ||
     [...VIRTUAL_THREADS.values()].some(thread => thread._referenced && !thread._exited && ownedByLine(thread)) ||
     [...ACTIVE_MESSAGE_PORTS].some(p => ownedByLine(p) && portKeepsAlive(p)) ||
+    stdinReadPending() ||
     (!pid1Server && ([...fsWatchers].some(watcher => !watcher.closed && watcher._webnoderRef !== false && watcher.entrySeq === entrySeq) ||
     [...fsWatchFile.values()].some(set => [...set].some(watcher => watcher._webnoderRef !== false && watcher.entrySeq === entrySeq))));
+}
+/* Node keeps a process alive while it reads stdin: a readline prompt waiting
+ * for an answer, or 'data'/'readable' listeners on a flowing process.stdin.
+ * PID 1 reuses one realm for every command, so only readers created by the
+ * current entry count (STDIN_BASELINE is taken when the entry starts). Without
+ * this, run('node ask.js') finished at the prompt and a late answer reached an
+ * orphaned callback whose output was credited to the next command. */
+function stdinReadPending() {
+  if (kernelInfo.isThread) return false;
+  const stdin = processObj.stdin;
+  if (!stdin || stdin.readableEnded || stdin._ended || stdin.destroyed) return false;
+  for (const rl of STDIN_READLINES) {
+    if (!rl.closed && rl.entrySeq === entrySeq && (rl._questions.length || rl._pending.length)) return true;
+  }
+  if (typeof stdin.isPaused === 'function' && stdin.isPaused()) return false;
+  const readlineHandlers = new Set([...STDIN_READLINES].map(rl => rl._onData));
+  for (const type of ['data', 'readable']) {
+    for (const listener of stdin.rawListeners(type)) {
+      if (!STDIN_BASELINE.has(listener) && !readlineHandlers.has(listener)) return true;
+    }
+  }
+  return false;
+}
+/* The program is over: drop the stdin readers it left behind, as a Node
+ * process's would die with it, so they cannot take a later command's input. */
+function releaseEntryStdin(seq) {
+  const stdin = processObj.stdin;
+  for (const rl of [...STDIN_READLINES]) if (rl.entrySeq === seq) { try { rl.close(); } catch { /* already closed */ } }
+  if (!stdin || typeof stdin.rawListeners !== 'function') return;
+  for (const type of ['data', 'readable', 'end', 'keypress']) {
+    for (const listener of stdin.rawListeners(type)) if (!STDIN_BASELINE.has(listener)) stdin.removeListener(type, listener);
+  }
+  if (typeof stdin.pause === 'function' && !stdin.listenerCount('data') && !stdin.listenerCount('readable')) stdin.pause();
 }
 async function settleEntryWork() {
   for (;;) {
@@ -23424,6 +23472,7 @@ async function runNodeWithExitLifecycle(args) {
   finally { RUN_NODE_ACTIVE.delete(run); }
   if (run.overlapped) return code;
   if ([...SERVERS.keys(), ...NET_SERVERS.keys()].some(port => !portsBefore.has(port))) return code; // still running
+  releaseEntryStdin(entrySeq);
   try { return await runExitLifecycle(code, before); }
   finally {
     /* The program is over, so are its workers. Only unreferenced ones can be
@@ -23489,6 +23538,7 @@ async function runNodeEntry(args) {
     EVAL_SOURCE = String(args[1]);
     processObj.argv = [processObj.execPath || 'node', '-e', ...args.slice(2)];
     kernelReadyForInput();
+    usePipedStdin();   // `echo x | node -e "process.stdin.on('data', …)"`
     try {
       const value = await (0, eval)(args[1]);
       if (args[0] === '-p') out(fmt(value) + '\n');
@@ -23538,17 +23588,7 @@ async function runNodeEntry(args) {
    * program reads a finite stream on process.stdin (data events, readline,
    * async iteration) that ends with EOF, and stdin is not a TTY. The terminal
    * stream is swapped back once the entry settles. */
-  if (SHELL.stdinPiped && !stdinSource) {
-    pipedStdinRestore = processObj.stdin;
-    const piped = new Readable({ read() {} });
-    piped.fd = 0;
-    piped.isTTY = undefined;
-    piped.setRawMode = function () { return this; };
-    const text = stdinText();
-    if (text) piped.push(Buffer.from(text));
-    piped.push(null);
-    processObj.stdin = piped;
-  }
+  if (!stdinSource) usePipedStdin();
   try { loadFile(file); }
   catch (error) {
     // process.exit(n) unwinds by throwing a sentinel; it is a requested exit,
@@ -23597,6 +23637,21 @@ async function runNodeEntry(args) {
   }
 }
 let pipedStdinRestore = null;
+/* `echo x | node …`, `node … < in.txt`, `node … <<< x`: the program reads a
+ * finite, non-TTY stream that ends with EOF. runNodeEntry's finally swaps the
+ * terminal stream back. */
+function usePipedStdin() {
+  if (!SHELL.stdinPiped || pipedStdinRestore) return;
+  pipedStdinRestore = processObj.stdin;
+  const piped = new Readable({ read() {} });
+  piped.fd = 0;
+  piped.isTTY = undefined;
+  piped.setRawMode = function () { return this; };
+  const text = stdinText();
+  if (text) piped.push(Buffer.from(text));
+  piped.push(null);
+  processObj.stdin = piped;
+}
 /* Node prints `<file>:<line>`, the source line, a caret and the stack. */
 function reportUncaught(error, file) {
   const text = String((error && error.stack) || error);
