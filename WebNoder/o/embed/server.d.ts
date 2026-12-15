@@ -1,10 +1,20 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+/* Structural Node types: node:http IncomingMessage/ServerResponse, Express and
+   Connect objects all satisfy them, and consumers need no @types/node. */
+export interface IsolationRequest {
+  method?: string;
+  url?: string;
+}
+export interface IsolationResponse {
+  statusCode: number;
+  setHeader(name: string, value: string | number | readonly string[]): unknown;
+  end(chunk?: string | Uint8Array): unknown;
+}
 import type { WebNoderIntegrationOptions } from './vite.js';
 
 export function getCrossOriginIsolationHeaders(options?: WebNoderIntegrationOptions): Record<string, string>;
 export function resolveEmbedAssets(): { embedDir: string; siteDir: string; kernelPath: string; swPath: string };
-export function applyIsolationHeaders(res: ServerResponse, options?: WebNoderIntegrationOptions): void;
-export function createWebNoderMiddleware(options?: WebNoderIntegrationOptions): (req: IncomingMessage, res: ServerResponse, next?: () => void) => void;
+export function applyIsolationHeaders(res: Pick<IsolationResponse, 'setHeader'>, options?: WebNoderIntegrationOptions): void;
+export function createWebNoderMiddleware(options?: WebNoderIntegrationOptions): (req: IsolationRequest, res: IsolationResponse, next?: () => void) => void;
 export function createWebAssetResponse(request: Request, options?: WebNoderIntegrationOptions): Response | null;
 
 export { createRegistryProxy } from './registry-proxy.js';

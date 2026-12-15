@@ -44,7 +44,10 @@
   const BINARY_PREFIX = '__WEBNODER_WASM64__:';
   const SANDBOX_POLICY = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src https://registry.npmjs.org; img-src data: blob:; style-src 'unsafe-inline'; base-uri 'none'; object-src 'none'; form-action 'none'";
 
-  const codedError = (code, message) => Object.assign(new Error(message), { code });
+  /* Every error the SDK throws or rejects with carries a stable `code` (listed in
+   * API_REFERENCE.md "Error codes"). Branch on `error.code`, never on the message. */
+  const codedError = (code, message, extra) => Object.assign(new Error(message), { code }, extra);
+  const codedTypeError = (code, message) => Object.assign(new TypeError(message), { code });
   function checkedPort(value) {
     const port = Number(value);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw codedError('ERR_INVALID_PORT', 'Virtual port must be an integer between 1 and 65535.');
@@ -277,7 +280,7 @@
   /* Node-style path rules for the virtual filesystem. The kernel only accepts
    * /project and /tmp, so every helper normalises to those two roots. */
   function normalisePath(input, { relativeTo = '/project' } = {}) {
-    if (typeof input !== 'string' || !input.trim()) throw new TypeError('A path string is required.');
+    if (typeof input !== 'string' || !input.trim()) throw codedTypeError('ERR_INVALID_ARG_TYPE', 'A path string is required.');
     let path = input.trim().replace(/\\/g, '/');
     if (!path.startsWith('/')) path = (relativeTo.replace(/\/$/, '') || '') + '/' + path;
     const out = [];
@@ -303,7 +306,7 @@
   /** Builds the {path: entry} map the kernel's init/setfiles messages expect. */
   function toFileMap(files) {
     if (files === undefined || files === null) return {};
-    if (typeof files !== 'object') throw new TypeError('files must be an object mapping absolute paths to strings or {content} records.');
+    if (typeof files !== 'object') throw codedTypeError('ERR_INVALID_ARG_TYPE', 'files must be an object mapping absolute paths to strings or {content} records.');
     const map = {};
     for (const [rawPath, value] of Object.entries(files)) {
       const path = assertWritablePath(normalisePath(rawPath));
@@ -314,7 +317,7 @@
         if (typeof value.content === 'string') { map[path] = { c: value.content }; continue; }
         if (typeof value.c === 'string') { map[path] = { c: value.c }; continue; }
       }
-      throw new TypeError('Unsupported file record for ' + path + ': expected a string, {content} or {directory: true}.');
+      throw codedTypeError('ERR_INVALID_ARG_VALUE', 'Unsupported file record for ' + path + ': expected a string, {content} or {directory: true}.');
     }
     return withParents(map);
   }
@@ -346,13 +349,13 @@
       state = { local: new Map(Object.entries(local)), session: new Map() }; cache.set(key, state);
     }
     if (change) {
-      if (!['local', 'session'].includes(change.area) || !['set', 'remove', 'clear'].includes(change.op)) throw new Error('Invalid preview storage operation.');
+      if (!['local', 'session'].includes(change.area) || !['set', 'remove', 'clear'].includes(change.op)) throw Object.assign(new Error('Invalid preview storage operation.'), { code: 'ERR_INVALID_ARG_VALUE' });
       const map = state[change.area], next = new Map(map);
       if (change.op === 'set') next.set(String(change.key), String(change.value));
       else if (change.op === 'remove') next.delete(String(change.key));
       else next.clear();
       const serialized = JSON.stringify(Object.fromEntries(next));
-      if (serialized.length > 2 * 1024 * 1024) throw new Error('Preview storage quota exceeded.');
+      if (serialized.length > 2 * 1024 * 1024) throw Object.assign(new Error('Preview storage quota exceeded.'), { code: 'ERR_PREVIEW_STORAGE_QUOTA' });
       if (change.area === 'local') {
         // No host storage is available in some embeddings. The in-memory copy
         // still survives preview reloads within this host page.
@@ -442,7 +445,7 @@
      *  Synchronous setup failures (a missing container, a blocked iframe) are
      *  funnelled through _fail so callers can always .catch() the result. */
     start() {
-      if (this._destroyed) return Promise.reject(new Error('This kernel instance was destroyed.'));
+      if (this._destroyed) return Promise.reject(codedError('ERR_KERNEL_DESTROYED', 'This kernel instance was destroyed.'));
       if (this._frame) return this._booted.promise;
       try {
         this._bootPerfStart = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
@@ -462,7 +465,7 @@
         const policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"" + policyText + "\">";
         frame.srcdoc = '<!doctype html><meta charset="utf-8">' + policy + '<script>' + BUILD.kernel.replace(/<\/script/gi, '<\\/script') + '<\/script>';
         this._bootTimer = setTimeout(() => {
-          this._fail(new Error('The kernel frame did not report back within ' + Math.round(this._bootTimeoutMs / 1000) + ' s. Sandboxed iframes or blob workers may be blocked on this page, or a strict host Content-Security-Policy blocks the kernel bootstrap: srcdoc frames inherit the host page CSP.'));
+          this._fail(codedError('ERR_KERNEL_BOOT_TIMEOUT', 'The kernel frame did not report back within ' + Math.round(this._bootTimeoutMs / 1000) + ' s. Sandboxed iframes or blob workers may be blocked on this page, or a strict host Content-Security-Policy blocks the kernel bootstrap: srcdoc frames inherit the host page CSP.'));
         }, this._bootTimeoutMs);
         /* Handshake: the kernel script announces itself with a hello as soon as
          * it runs, and the init (with the channel port) answers that message
@@ -493,7 +496,7 @@
         this._frame = frame;
         container.appendChild(frame);
       } catch (error) {
-        this._fail(error instanceof Error ? error : new Error(String(error)));
+        this._fail(error instanceof Error ? error : codedError('ERR_KERNEL_BOOT', String(error)));
       }
       return this._booted.promise;
     }
@@ -503,7 +506,7 @@
       if (target && typeof target === 'object' && target.appendChild) return target;
       if (typeof target === 'string') {
         const found = document.querySelector(target);
-        if (!found) throw new Error('container not found: ' + target);
+        if (!found) throw codedError('ERR_CONTAINER_NOT_FOUND', 'container not found: ' + target);
         return found;
       }
       return document.body || document.documentElement;
@@ -517,7 +520,7 @@
       try { this._channel?.postMessage({ type: 'terminate' }); } catch {}
       try { this._channel?.close(); } catch {}
       try { this._frame?.remove(); } catch {}
-      const err = new Error(reason);
+      const err = codedError(state === 'destroyed' ? 'ERR_KERNEL_DESTROYED' : 'ERR_KERNEL_STOPPED', reason);
       this._rejectHostRequests(err);
       for (const pending of this._commands.values()) {
         clearTimeout(pending.timer); pending.cleanup?.();
@@ -565,7 +568,7 @@
 
     /** on('stdout'|'stderr'|'server'|'exit'|'files'|'state'|'error', handler) */
     on(type, handler) {
-      if (typeof handler !== 'function') throw new TypeError('A handler function is required.');
+      if (typeof handler !== 'function') throw codedTypeError('ERR_INVALID_ARG_TYPE', 'A handler function is required.');
       if (!this._listeners.has(type)) this._listeners.set(type, new Set());
       this._listeners.get(type).add(handler);
       return () => this.off(type, handler);
@@ -593,7 +596,8 @@
       this._bootTimer = null;
       if (this._helloListener) { try { window.removeEventListener('message', this._helloListener); } catch {} this._helloListener = null; }
       this._setState('failed');
-      const wrapped = error instanceof Error ? error : new Error(String(error));
+      const wrapped = error instanceof Error ? error : codedError('ERR_KERNEL_FAILED', String(error));
+      if (!wrapped.code) wrapped.code = 'ERR_KERNEL_FAILED';
       this._rejectHostRequests(wrapped);
       for (const pending of this._commands.values()) {
         clearTimeout(pending.timer); pending.cleanup?.();
@@ -637,7 +641,7 @@
 
     /** Writes one file, creating parent directories. */
     async writeFile(path, content) {
-      if (typeof content !== 'string') throw new TypeError('writeFile requires a string. Use writeFileBytes for binary content.');
+      if (typeof content !== 'string') throw codedTypeError('ERR_INVALID_ARG_TYPE', 'writeFile requires a string. Use writeFileBytes for binary content.');
       const target = assertWritablePath(normalisePath(path));
       const map = withParents({ [target]: { c: content } });
       const pStart = this._profiler.enabled ? (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()) : 0;
@@ -713,8 +717,8 @@
      * `npx serve`, …). Resolves with the exit code and the captured output.
      */
     async run(command, { timeoutMs = 0, onData, signal, maxOutputChars = 1024 * 1024 } = {}) {
-      if (typeof command !== 'string' || !command.trim()) throw new TypeError('run() needs a command string.');
-      if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647 || !Number.isInteger(maxOutputChars) || maxOutputChars < 0 || maxOutputChars > 16 * 1024 * 1024) throw new TypeError('Invalid timeoutMs or maxOutputChars (0–16 Mi characters).');
+      if (typeof command !== 'string' || !command.trim()) throw codedTypeError('ERR_INVALID_ARG_TYPE', 'run() needs a command string.');
+      if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647 || !Number.isInteger(maxOutputChars) || maxOutputChars < 0 || maxOutputChars > 16 * 1024 * 1024) throw codedTypeError('ERR_OUT_OF_RANGE', 'Invalid timeoutMs or maxOutputChars (0–16 Mi characters).');
       const aborted = () => Object.assign(new Error('Command aborted; the kernel is stopped to prevent orphan execution.', { cause: signal?.reason }), { name: 'AbortError', code: 'ABORT_ERR' });
       if (signal?.aborted) throw aborted();
       // A signal can cancel a caller waiting for boot without stopping a kernel
@@ -728,7 +732,7 @@
         });
       } else await this._ready.promise;
       if (signal?.aborted) throw aborted();
-      if (!this._channel || this._destroyed || this._state === 'stopped') throw new Error('Kernel was stopped before command started.');
+      if (!this._channel || this._destroyed || this._state === 'stopped') throw codedError('ERR_KERNEL_STOPPED', 'Kernel was stopped before command started.');
       const id = 'cmd-' + (++this._commandSeq);
       const pending = this._deferred();
       const cancel = error => { if (!this._commands.has(id)) return; pending.reject(error); this.stop(); };
@@ -745,7 +749,7 @@
 
     /** Sends stdin to the running command (used by prompts and REPLs). */
     sendInput(data) {
-      if (typeof data !== 'string') throw new TypeError('sendInput requires a string.');
+      if (typeof data !== 'string') throw codedTypeError('ERR_INVALID_ARG_TYPE', 'sendInput requires a string.');
       this._channel?.postMessage({ type: 'stdin', data });
     }
 
@@ -753,7 +757,7 @@
      *  PID 1 (the shell) is never killed; use stop()/destroy() for that. */
     async kill(pid, signal = 'SIGTERM', options = {}) {
       await this._ready.promise;
-      if (!this._channel || this._destroyed || this._state === 'stopped') throw new Error('Kernel is not running.');
+      if (!this._channel || this._destroyed || this._state === 'stopped') throw codedError('ERR_KERNEL_STOPPED', 'Kernel is not running.');
       const all = options && options.all === true;
       this._channel.postMessage({ type: 'kill-process', pid: all ? 0 : pid, signal, tree: true, all });
       return true;
@@ -767,8 +771,8 @@
      */
     async http(input, init = {}) {
       const timeoutMs = init.timeoutMs ?? 30000, signal = init.signal;
-      if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647) throw new TypeError('HTTP timeoutMs must be between 0 and 2147483647.');
-      if (signal && (typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) throw new TypeError('HTTP signal must be an AbortSignal.');
+      if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647) throw codedTypeError('ERR_OUT_OF_RANGE', 'HTTP timeoutMs must be between 0 and 2147483647.');
+      if (signal && (typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) throw codedTypeError('ERR_INVALID_ARG_TYPE', 'HTTP signal must be an AbortSignal.');
       const deadline = timeoutMs ? Date.now() + timeoutMs : null;
       const remaining = () => deadline === null ? 0 : Math.max(1, deadline - Date.now());
       const rawInput = String(input).trim();
@@ -780,8 +784,8 @@
       const port = checkedPort(url.port || (url.protocol === 'https:' ? 443 : 80));
       const reqPath = checkedPreviewPath(url.pathname + url.search);
       const method = String(init.method || 'GET').toUpperCase();
-      if (!/^[!#$%&'*+.^_`|~0-9A-Z-]+$/.test(method)) throw new TypeError('Invalid HTTP method.');
-      if (init.body != null && ['GET', 'HEAD'].includes(method)) throw new TypeError('GET/HEAD requests cannot have a body.');
+      if (!/^[!#$%&'*+.^_`|~0-9A-Z-]+$/.test(method)) throw codedTypeError('ERR_INVALID_ARG_VALUE', 'Invalid HTTP method.');
+      if (init.body != null && ['GET', 'HEAD'].includes(method)) throw codedTypeError('ERR_INVALID_ARG_VALUE', 'GET/HEAD requests cannot have a body.');
       await controlledWait(this._ready.promise, remaining(), signal);
       const channel = this._channel;
       if (!channel || this._destroyed || this._state === 'stopped') throw codedError('ERR_KERNEL_STOPPED', 'Kernel was stopped.');
@@ -961,11 +965,11 @@
     /** Convenience: parsed JSON from the virtual server. */
     async httpJson(input, init) {
       const response = await this.http(input, init);
-      if (response.status >= 400) throw new Error('HTTP ' + response.status + ' from ' + String(input));
+      if (response.status >= 400) throw codedError('ERR_HTTP_STATUS', 'HTTP ' + response.status + ' from ' + String(input), { status: response.status, response });
       try {
         return JSON.parse(response.body);
       } catch (error) {
-        throw new Error('Response from ' + String(input) + ' was not valid JSON: ' + error.message);
+        throw codedError('ERR_INVALID_JSON', 'Response from ' + String(input) + ' was not valid JSON: ' + error.message, { cause: error });
       }
     }
 
@@ -975,12 +979,12 @@
      */
     async waitForServer(port, { path = '/', timeoutMs = 600000, intervalMs = 250, signal } = {}) {
       port = checkedPort(port); path = checkedPreviewPath(path);
-      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647 || !Number.isFinite(intervalMs) || intervalMs <= 0 || intervalMs > 2147483647) throw new TypeError('waitForServer timeoutMs and intervalMs must be positive finite delays.');
+      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647 || !Number.isFinite(intervalMs) || intervalMs <= 0 || intervalMs > 2147483647) throw codedTypeError('ERR_OUT_OF_RANGE', 'waitForServer timeoutMs and intervalMs must be positive finite delays.');
       const deadline = Date.now() + timeoutMs;
       let lastError = null;
       while (Date.now() < deadline) {
         if (this._state === 'stopped' || this._state === 'destroyed' || this._state === 'failed') {
-          throw new Error('Kernel stopped while waiting for port ' + port);
+          throw codedError('ERR_KERNEL_STOPPED', 'Kernel stopped while waiting for port ' + port);
         }
         // The worker can serve workspace files as a static fallback even when
         // no process owns this port. A 200 from that fallback is not evidence
@@ -1004,7 +1008,7 @@
 
     async _buildPreviewSrcdoc(port, reqPath, token) {
       const response = await this.http('http://localhost:' + port + reqPath);
-      if (response.status >= 400) throw new Error('Preview server returned HTTP ' + response.status + ' for ' + reqPath);
+      if (response.status >= 400) throw codedError('ERR_HTTP_STATUS', 'Preview server returned HTTP ' + response.status + ' for ' + reqPath, { status: response.status });
       const rawHtml = response.body;
       const configJson = JSON.stringify({
         port: Number(port),
@@ -1075,7 +1079,7 @@
     }
 
     async mountPreview(iframe, { port = 3000, path = '/', inspector } = {}) {
-      if (!iframe || typeof iframe.setAttribute !== 'function') throw new TypeError('mountPreview requires a target iframe element.');
+      if (!iframe || typeof iframe.setAttribute !== 'function') throw codedTypeError('ERR_INVALID_ARG_TYPE', 'mountPreview requires a target iframe element.');
       const targetPort = checkedPort(port);
       let currentPath = checkedPreviewPath(path);
       const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
@@ -1139,9 +1143,9 @@
           if (msg.type === 'request') {
             try {
               const requestPort = msg.port === undefined ? targetPort : Number(msg.port);
-              if (!Number.isInteger(requestPort) || requestPort < 1 || requestPort > 65535) throw new Error('Invalid preview backend port.');
+              if (!Number.isInteger(requestPort) || requestPort < 1 || requestPort > 65535) throw codedError('ERR_INVALID_ARG_VALUE', 'Invalid preview backend port.');
               const requestPath = String(msg.path || '/');
-              if (!requestPath.startsWith('/') || requestPath.startsWith('//') || /[\\\r\n]/.test(requestPath)) throw new Error('Invalid preview request path.');
+              if (!requestPath.startsWith('/') || requestPath.startsWith('//') || /[\\\r\n]/.test(requestPath)) throw codedError('ERR_INVALID_ARG_VALUE', 'Invalid preview request path.');
               const res = await this.http('http://localhost:' + requestPort + requestPath, {
                 method: msg.method || 'GET',
                 headers: msg.headers || {},
@@ -1166,7 +1170,7 @@
       };
 
       const load = async (nextPath = currentPath) => {
-        if (disposed) throw new Error('Mounted preview was destroyed.');
+        if (disposed) throw codedError('ERR_PREVIEW_DESTROYED', 'Mounted preview was destroyed.');
         const sequence = ++loadSequence;
         cancelLoad?.();
         currentPath = checkedPreviewPath(nextPath);
@@ -1177,7 +1181,7 @@
           await this._ready.promise;
           const srcdoc = await this._buildPreviewSrcdoc(targetPort, currentPath, token);
           await previewLoading?.ready;
-          if (disposed || sequence !== loadSequence) throw new Error('Preview load was cancelled.');
+          if (disposed || sequence !== loadSequence) throw codedError('ERR_PREVIEW_CANCELLED', 'Preview load was cancelled.');
           previewLoading?.update(75, 'Loading app document…');
           // Permit JS submit events; CSP form-action 'none' still blocks native
           // form navigation/exfiltration. No same-origin privilege is granted.
@@ -1185,8 +1189,8 @@
           const loaded = new Promise((resolve, reject) => {
             const cleanup = () => { clearTimeout(timer); iframe.removeEventListener('load', onLoad); cancelLoad = null; };
             const onLoad = () => { cleanup(); try { attachFrame(); resolve(); } catch (error) { reject(error); } };
-            const timer = setTimeout(() => { cleanup(); reject(new Error('Preview document did not load within 60 seconds. Check iframe/CSP permissions.')); }, 60000);
-            cancelLoad = () => { cleanup(); reject(new Error('Preview load was cancelled.')); };
+            const timer = setTimeout(() => { cleanup(); reject(codedError('ERR_PREVIEW_LOAD_TIMEOUT', 'Preview document did not load within 60 seconds. Check iframe/CSP permissions.')); }, 60000);
+            cancelLoad = () => { cleanup(); reject(codedError('ERR_PREVIEW_CANCELLED', 'Preview load was cancelled.')); };
             iframe.addEventListener('load', onLoad, { once: true });
           });
           iframe.srcdoc = this._options.loading === false ? srcdoc : global.WebNoderBootScreen.decoratePreview(srcdoc);
@@ -1491,7 +1495,7 @@
           }
           break;
         case 'fatal':
-          this._fail(new Error(message.message || 'The kernel stopped unexpectedly.'));
+          this._fail(codedError(message.code || 'ERR_KERNEL_CRASHED', message.message || 'The kernel stopped unexpectedly.'));
           break;
         case 'kernel-stopped':
           if (!this._destroyed && this._state !== 'stopped') {
@@ -1523,7 +1527,7 @@
   function gunzipInSandbox(bytes) {
     return new Promise((resolve, reject) => {
       const host = document.body || document.documentElement;
-      if (!host) { reject(new Error('The document has no body to host the decompressor in.')); return; }
+      if (!host) { reject(codedError('ERR_NO_DOCUMENT_BODY', 'The document has no body to host the decompressor in.')); return; }
       const frame = document.createElement('iframe');
       frame.title = 'WebNoder asset decompressor';
       frame.setAttribute('sandbox', 'allow-scripts');
@@ -1533,16 +1537,16 @@
       const policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; base-uri 'none'; object-src 'none'; form-action 'none'\">";
       const bridge = "window.onmessage=function(event){var port=event.ports[0];if(!port)return;port.onmessage=function(message){try{var out=pako.ungzip(message.data);port.postMessage(out,[out.buffer]);}catch(failure){port.postMessage({error:String(failure&&failure.message||failure)});}};port.start();};";
       frame.srcdoc = '<!doctype html><meta charset="utf-8">' + policy + '<script>' + BUILD.pako.replace(/<\/script/gi, '<\\/script') + '<\/script><script>' + bridge + '<\/script>';
-      const timer = setTimeout(() => { cleanup(); reject(new Error('The bundled decompressor did not answer within 600 s.')); }, 600000);
+      const timer = setTimeout(() => { cleanup(); reject(codedError('ERR_ASSET_DECOMPRESS', 'The bundled decompressor did not answer within 600 s.')); }, 600000);
       const cleanup = () => { clearTimeout(timer); try { frame.remove(); } catch {} };
       frame.addEventListener('load', () => {
         const pair = new MessageChannel();
         pair.port1.onmessage = event => {
           const data = event.data;
           cleanup();
-          if (data && data.error) reject(new Error('The bundled decompressor failed: ' + data.error));
+          if (data && data.error) reject(codedError('ERR_ASSET_DECOMPRESS', 'The bundled decompressor failed: ' + data.error));
           else if (data instanceof Uint8Array && data.length) resolve(data);
-          else reject(new Error('The bundled decompressor returned no bytes.'));
+          else reject(codedError('ERR_ASSET_DECOMPRESS', 'The bundled decompressor returned no bytes.'));
         };
         pair.port1.start();
         frame.contentWindow.postMessage('webnoder-gunzip', '*', [pair.port2]);
@@ -1606,10 +1610,10 @@
     }
 
     attach(port, iframe, options = {}) {
-      if (this._destroyed) throw new Error('PreviewInspector was destroyed.');
+      if (this._destroyed) throw codedError('ERR_INSPECTOR_DESTROYED', 'PreviewInspector was destroyed.');
       const p = Number(port);
-      if (!Number.isInteger(p) || p <= 0) throw new TypeError('attach(port, iframe) requires a valid positive port.');
-      if (!iframe || typeof iframe !== 'object') throw new TypeError('attach(port, iframe) requires an iframe reference.');
+      if (!Number.isInteger(p) || p <= 0) throw codedTypeError('ERR_INVALID_ARG_VALUE', 'attach(port, iframe) requires a valid positive port.');
+      if (!iframe || typeof iframe !== 'object') throw codedTypeError('ERR_INVALID_ARG_TYPE', 'attach(port, iframe) requires an iframe reference.');
       this._targets.set(p, { port: p, iframe, token: options.token || null });
       return this;
     }
@@ -1637,7 +1641,7 @@
           if (!d || d.type !== 'webnoder-inspect-response' || d.id !== id) return;
           cleanup();
           if (d.ok) resolve(d.data);
-          else reject(new Error((d.error && d.error.message) || 'Preview inspection error'));
+          else reject(codedError((d.error && d.error.code) || 'ERR_PREVIEW_INSPECTION', (d.error && d.error.message) || 'Preview inspection error'));
         };
         const cleanup = () => {
           if (settled) return;
@@ -1660,7 +1664,7 @@
               if (!d || d.type !== 'webnoder-inspect-response' || d.id !== id) return;
               cleanup();
               if (d.ok) resolve(d.data);
-              else reject(new Error((d.error && d.error.message) || 'Preview inspection error'));
+              else reject(codedError((d.error && d.error.code) || 'ERR_PREVIEW_INSPECTION', (d.error && d.error.message) || 'Preview inspection error'));
             };
             mc.port1.start();
             win.postMessage(payload, '*', [mc.port2]);
@@ -1675,7 +1679,7 @@
     }
 
     async _send(port, op, params = {}, options = {}) {
-      if (this._destroyed) throw new Error('PreviewInspector was destroyed.');
+      if (this._destroyed) throw codedError('ERR_INSPECTOR_DESTROYED', 'PreviewInspector was destroyed.');
       const p = Number(port);
       const target = this._targets.get(p);
       if (!target) throw new PreviewNotAttachedError(p);

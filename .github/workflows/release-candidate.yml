@@ -1,4 +1,4 @@
-name: release-candidate
+name: Release candidate
 
 # Creates an integrity-checked internal bundle on demand. This does not publish
 # to npm, GitHub Releases, or a marketplace; licensing and native-runtime gates
@@ -13,6 +13,10 @@ concurrency:
   group: release-candidate-${{ github.ref }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    working-directory: WebNoder
+
 jobs:
   verify-and-package:
     runs-on: ubuntu-latest
@@ -22,6 +26,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: WebNoder/package-lock.json
+      - run: npm ci
       - name: Verify generated sources, artifact, compatibility floor and tests
         run: npm run verify
       - name: Run the differential Node behavior suite
@@ -36,6 +43,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: webnoder-${{ github.sha }}-candidate
-          path: dist/webnoder-candidate/
+          path: WebNoder/dist/webnoder-candidate/
           if-no-files-found: error
           retention-days: 30

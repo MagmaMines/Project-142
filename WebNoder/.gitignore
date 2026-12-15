@@ -8,7 +8,7 @@ dist/
 out/
 .webnoder/
 
-# Vendored SDK source is stored under o/native/vendor/wasmer-sdk/ so it is
-# retained by snapshots and tooling while being packed at its upstream URL.
+# Local diagnostics written by tools/run-all-commands.mjs
+test/.run-all-failures/
 
 .cache/

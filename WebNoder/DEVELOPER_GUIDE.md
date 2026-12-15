@@ -58,10 +58,19 @@ export WEBNODER_CHROMIUM="$(node -e 'console.log(require("playwright-core").chro
 npm run e2e:acceptance
 ```
 
-The actual Git-root `.github/workflows/runtime-verify.yml` runs verification
-and browser acceptance. Nested `WebNoder/.github/` workflows are legacy
-files, not GitHub's active workflow location. CI configuration is not proof of
-a completed remote run; inspect the checks for the pushed commit.
+Workflows live at the Git root, the only place GitHub runs them:
+
+- `.github/workflows/runtime-verify.yml` (every push and pull request):
+  typecheck, `npm run verify`, differential suite, staged-site header smoke,
+  Chromium acceptance, and the Firefox/WebKit browser matrix.
+- `.github/workflows/release-candidate.yml` (manual dispatch): verify,
+  differential, framework matrix, standalone smoke, then uploads the
+  integrity-checked internal candidate as an artifact. It publishes nothing.
+
+Netlify deploys from the committed root `netlify.toml` (see
+[DEPLOYMENT.md](DEPLOYMENT.md)); there is no second, CLI-driven deploy path.
+CI configuration is not proof of a completed remote run; inspect the checks for
+the pushed commit.
 
 ## Terminal workflow
 

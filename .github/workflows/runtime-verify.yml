@@ -29,10 +29,23 @@ jobs:
           cache-dependency-path: WebNoder/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - name: Install the packed tarball as a consumer and type-check it
+        run: npm run consumer:smoke
       - run: npm run verify
       - run: npm run doctor -- --json
       - run: npm run differential
       - run: npm run deploy:stage
+      - name: Staged site serves the isolation headers
+        run: |
+          node tools/serve-static.mjs 8099 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8099/ && break; sleep 0.5; done
+          curl -fsSI http://127.0.0.1:8099/ | grep -qi "cross-origin-opener-policy: same-origin"
+          curl -fsSI http://127.0.0.1:8099/ | grep -qi "cross-origin-embedder-policy: require-corp"
+          curl -fsSI http://127.0.0.1:8099/coi-sw.js | grep -qi "service-worker-allowed: /"
+          curl -fsS -o "$RUNNER_TEMP/sdk.js" http://127.0.0.1:8099/o/embed/webnoder-kernel.js
+          grep -q "WebNoderKernel" "$RUNNER_TEMP/sdk.js"
 
   browser-acceptance:
     runs-on: ubuntu-latest

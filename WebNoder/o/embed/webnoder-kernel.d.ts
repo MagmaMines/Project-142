@@ -84,6 +84,65 @@ export interface PreviewActionSpec {
   key?: string;
 }
 
+/** Stable codes on every error the SDK throws or rejects with (see API_REFERENCE.md "Error codes"). */
+export type WebNoderErrorCode =
+  'ERR_INVALID_ARG_TYPE' |
+  'ERR_INVALID_ARG_VALUE' |
+  'ERR_OUT_OF_RANGE' |
+  'ERR_INVALID_PORT' |
+  'EINVAL' |
+  'ERR_KERNEL_BOOT_TIMEOUT' |
+  'ERR_KERNEL_BOOT' |
+  'ERR_KERNEL_FAILED' |
+  'ERR_KERNEL_CRASHED' |
+  'ERR_KERNEL_STOPPED' |
+  'ERR_KERNEL_DESTROYED' |
+  'ERR_KERNEL_TIMEOUT' |
+  'ERR_KERNEL_REQUEST' |
+  'ERR_CONTAINER_NOT_FOUND' |
+  'ERR_NO_DOCUMENT_BODY' |
+  'ERR_ASSET_DECOMPRESS' |
+  'ABORT_ERR' |
+  'ETIMEDOUT' |
+  'EPERM' |
+  'EFBIG' |
+  'ENOTCAPABLE' |
+  'ENETUNREACH' |
+  'ERR_HTTP_STATUS' |
+  'ERR_INVALID_JSON' |
+  'ERR_HTTP_ORIGIN' |
+  'ERR_HTTP_REQUEST' |
+  'ERR_PREVIEW_ORIGIN' |
+  'ERR_PREVIEW_PATH' |
+  'ERR_PREVIEW_LOAD_TIMEOUT' |
+  'ERR_PREVIEW_CANCELLED' |
+  'ERR_PREVIEW_DESTROYED' |
+  'ERR_PREVIEW_STORAGE_QUOTA' |
+  'PREVIEW_NOT_ATTACHED' |
+  'PREVIEW_TIMEOUT' |
+  'PREVIEW_AGENT_UNAVAILABLE' |
+  'ERR_PREVIEW_INSPECTION' |
+  'ERR_INSPECTOR_DESTROYED' |
+  'ERR_WORKSPACE_BUSY' |
+  'ERR_WORKSPACE_CONFLICT' |
+  'ERR_WORKSPACE_REVISION' |
+  'ERR_WORKSPACE_INTEGRITY' |
+  'ERR_WORKSPACE_FORMAT' |
+  'ERR_WORKSPACE_LIMIT' |
+  'ERR_WORKSPACE_PATH' |
+  'ERR_WORKSPACE_KEY' |
+  'ERR_WORKSPACE_UNAVAILABLE' |
+  'ERR_WORKSPACE_BLOCKED' |
+  'ERR_WORKSPACE_TRANSACTION';
+
+/** Shape of SDK errors. Branch on `code`; `message` is human-readable and may change. */
+export interface WebNoderError extends Error {
+  readonly code: WebNoderErrorCode;
+  /** HTTP status, for `ERR_HTTP_STATUS`. */
+  readonly status?: number;
+  readonly cause?: unknown;
+}
+
 export class PreviewNotAttachedError extends Error {
   readonly code: 'PREVIEW_NOT_ATTACHED';
   readonly port: number;

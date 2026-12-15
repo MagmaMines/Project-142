@@ -42,7 +42,7 @@ for (const event of ['stdout','stderr']) unsubscribe.push(kernel.on(event, ({dat
 unsubscribe.push(kernel.on('state', ({state}) => { $('status').textContent = 'Runtime: ' + state; controls(); }));
 unsubscribe.push(kernel.on('question', ({data}) => output(data)));
 unsubscribe.push(kernel.on('error', ({error}) => output('\nRuntime error: ' + error.message + '\n')));
-async function action(fn) { if (busy) return; busy = true; controls(); try { await fn(); } catch(error) { $('status').textContent = 'Error: ' + error.message; output('\n' + error.message + '\n'); } finally { busy = false; controls(); } }
+async function action(fn) { if (busy) return; busy = true; controls(); try { await fn(); } catch(error) { /* SDK errors carry a stable error.code; branch on it, show the message. */ const text = (error.code ? '[' + error.code + '] ' : '') + error.message; $('status').textContent = 'Error: ' + text; output('\n' + text + '\n'); } finally { busy = false; controls(); } }
 async function boot() { if (!kernel.ready) { await kernel.start(); await kernel.whenReady(); } }
 async function run(command) { output('\n$ ' + command + '\n'); controller = new AbortController(); try { const result = await kernel.run(command, { signal: controller.signal, timeoutMs: 60000 }); if(result.code!==0)throw new Error('Command exited '+result.code+': '+result.stderr); return result; } finally { controller = null; } }
 async function open() { mounted?.destroy(); mounted = await kernel.mountPreview($('preview'), { port: 3000 }); }

@@ -357,6 +357,99 @@ app.use(registry.middleware);    // /__webnoder__/registry/*
 app.use(createWebNoderMiddleware());
 ```
 
+## Error codes
+
+Every error the SDK throws or rejects with has a stable `code`. Branch on
+`error.code`; messages are for people and may be reworded between releases.
+Argument errors are `TypeError`s; the rest are `Error`s. In TypeScript, use
+`WebNoderError` and `WebNoderErrorCode` from `webnoder`.
+
+```js
+try { await kernel.run(cmd, { timeoutMs: 60_000 }); }
+catch (error) {
+  if (error.code === 'ETIMEDOUT') showTimeout();
+  else if (error.code === 'ERR_KERNEL_STOPPED') offerRestart();
+  else throw error;
+}
+```
+
+### Arguments (TypeError for wrong types)
+
+| Code | Meaning |
+| --- | --- |
+| `ERR_INVALID_ARG_TYPE` | A required argument has the wrong type (path, handler, command, iframe, files object, signal). |
+| `ERR_INVALID_ARG_VALUE` | An argument has the right type but an unusable value (file record, HTTP method, GET/HEAD body, preview port/path, inspector port). |
+| `ERR_OUT_OF_RANGE` | A numeric option is outside its range (`timeoutMs`, `maxOutputChars`, `intervalMs`). |
+| `ERR_INVALID_PORT` | A virtual port is not an integer between 1 and 65535. |
+| `EINVAL` | Invalid network or registry configuration (URL, scope, credentials). |
+
+### Kernel lifecycle
+
+| Code | Meaning |
+| --- | --- |
+| `ERR_KERNEL_BOOT_TIMEOUT` | The kernel frame did not report back in time: blocked sandboxed iframes or blob workers, or a strict host CSP. |
+| `ERR_KERNEL_BOOT` | Starting the kernel failed before it was ready. |
+| `ERR_KERNEL_FAILED` | The kernel entered the `failed` state; pending commands and requests reject with it. |
+| `ERR_KERNEL_CRASHED` | The kernel's interactive process exited unexpectedly. |
+| `ERR_KERNEL_STOPPED` | The call needs a running kernel, or the kernel was stopped while the call was pending. |
+| `ERR_KERNEL_DESTROYED` | The instance was destroyed; create a new one. |
+| `ERR_KERNEL_TIMEOUT` | An internal kernel request got no answer within 30 s. |
+| `ERR_KERNEL_REQUEST` | The kernel rejected a request without a more specific code. |
+| `ERR_CONTAINER_NOT_FOUND` | The `container` selector matched no element. |
+| `ERR_NO_DOCUMENT_BODY` | The page has no `<body>` to host the kernel's asset decompressor. |
+| `ERR_ASSET_DECOMPRESS` | The bundled asset decompressor failed or timed out. |
+
+### Commands and filesystem
+
+| Code | Meaning |
+| --- | --- |
+| `ABORT_ERR` | Cancelled through an `AbortSignal` (`name` is `AbortError`). For `run()`, the kernel is stopped so no orphan keeps running. |
+| `ETIMEDOUT` | `run()` exceeded `timeoutMs` (the kernel is stopped). |
+| `EPERM` | Writing outside `/project` and `/tmp`, or removing either root. |
+| `EFBIG` | A request body or file exceeds its budget. |
+| `ENOTCAPABLE` | Blocked by the host network policy (relay disabled, blocked target, blocked domain). |
+| `ENETUNREACH` | The network policy does not allow this destination. |
+
+### Virtual HTTP and preview
+
+| Code | Meaning |
+| --- | --- |
+| `ERR_HTTP_STATUS` | `httpJson()` or the preview loader got HTTP >= 400; the error has `status` (and `response` for `httpJson`). |
+| `ERR_INVALID_JSON` | `httpJson()` got a body that is not JSON; `cause` holds the parse error. |
+| `ERR_HTTP_ORIGIN` | `http()` was given a URL that is not a loopback `http(s)` URL. |
+| `ERR_HTTP_REQUEST` | The virtual HTTP request failed inside the kernel. |
+| `ERR_PREVIEW_ORIGIN` | The preview origin is not a credential-free `http(s)` origin. |
+| `ERR_PREVIEW_PATH` | A preview path tries to leave the virtual origin. |
+| `ERR_PREVIEW_LOAD_TIMEOUT` | The preview document did not load within 60 s (iframe or CSP permissions). |
+| `ERR_PREVIEW_CANCELLED` | A newer `reload()` or `destroy()` replaced this preview load. |
+| `ERR_PREVIEW_DESTROYED` | The mounted preview was destroyed. |
+| `ERR_PREVIEW_STORAGE_QUOTA` | Preview `localStorage`/`sessionStorage` exceeded 2 MiB. |
+| `PREVIEW_NOT_ATTACHED` | `PreviewNotAttachedError`: no iframe is attached for that port. |
+| `PREVIEW_TIMEOUT` | `PreviewInspectionTimeoutError`: the preview agent did not answer in time. |
+| `PREVIEW_AGENT_UNAVAILABLE` | `PreviewAgentUnavailableError`: the preview document has no inspection agent. |
+| `ERR_PREVIEW_INSPECTION` | The preview agent reported an inspection failure without a more specific code. |
+| `ERR_INSPECTOR_DESTROYED` | The `PreviewInspector` was destroyed. |
+
+### Workspace checkpoints (`WorkspaceStore`, backups)
+
+| Code | Meaning |
+| --- | --- |
+| `ERR_WORKSPACE_BUSY` | Checkpoint or restore attempted while commands are running or the kernel is active. |
+| `ERR_WORKSPACE_CONFLICT` | `expectedRevision` is stale: another tab saved first. Prompt; do not silently overwrite. |
+| `ERR_WORKSPACE_REVISION` | `expectedRevision` is missing or invalid. |
+| `ERR_WORKSPACE_INTEGRITY` | A stored checkpoint failed its checksum. Offer the previous generation explicitly. |
+| `ERR_WORKSPACE_FORMAT` | A backup is not a valid WebNoder workspace backup. |
+| `ERR_WORKSPACE_LIMIT` | A backup exceeds the file-count or size limits. |
+| `ERR_WORKSPACE_PATH` | A backup contains a path outside the workspace. |
+| `ERR_WORKSPACE_KEY` | Invalid checkpoint key. |
+| `ERR_WORKSPACE_UNAVAILABLE` | IndexedDB is unavailable (private mode, policy, opaque origin). |
+| `ERR_WORKSPACE_BLOCKED` | Another tab holds an older database version open. |
+| `ERR_WORKSPACE_TRANSACTION` | The IndexedDB transaction aborted. |
+
+Errors from commands *inside* the runtime (`fs`, `child_process`, …) follow
+Node's own codes (`ENOENT`, `EACCES`, `ERR_NOT_SUPPORTED`, …) and reach you as
+output and exit codes of `run()`, not as SDK exceptions.
+
 ## Error handling checklist
 
 - `ABORT_ERR` / `ETIMEDOUT`: distinguish HTTP cancellation from whole-kernel

@@ -1,4 +1,5 @@
 import type { FetchHandler, NodeMiddleware } from './http-adapter.js';
+export type { FetchHandler, NodeMiddleware } from './http-adapter.js';
 
 export interface SsoUser {
   sub: string;

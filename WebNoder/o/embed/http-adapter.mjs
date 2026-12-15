@@ -1,6 +1,10 @@
 /* Bridges web-standard `Request -> Response` handlers to Node / Express /
  * Connect middleware. Used by the SSO and registry-proxy helpers so each is
- * written once and works in both worlds. */
+ * written once and works in both worlds.
+ *
+ * Internal module: it ships because webnoder/sso and webnoder/registry-proxy
+ * import it, but it is not a package entry point and may change in any release.
+ * The FetchHandler and NodeMiddleware types are re-exported from those entry points. */
 
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'trailer']);
 
