@@ -21,6 +21,7 @@ export const suites = [
   { id: 'http-socket', group: 'http-preview-input', file: 'http-socket-e2e.cjs', args: [] },
   { id: 'nuxt', group: 'frameworks', file: 'nuxt-dev-e2e.cjs', args: [] },
   { id: 'host-portability', group: 'host-portability', file: 'host-portability-e2e.cjs', args: [] },
+  { id: 'ide-accessibility', group: 'ide-accessibility', file: 'ide-accessibility-e2e.cjs', args: [] },
 ];
 const engines = ['chromium', 'firefox', 'webkit'];
 export function parseArgs(args) {

@@ -203,8 +203,20 @@
  *
  * It deliberately does not touch the npm registry: package downloads are the
  * installer's business and must never be served from a stale cache.
+ *
+ * Cache policy. The worker can end up controlling a host application (the
+ * framework adapters serve it with `Service-Worker-Allowed: /`), so it caches
+ * only what is safe to replay: GET navigations and static subresources
+ * (script, style, image, font, manifest, worker) inside its own scope, without
+ * an Authorization header, from a `basic` 2xx response that does not say
+ * `no-store`. API calls (`fetch()`/XHR), non-GET requests, range requests and
+ * everything cross-origin go straight to the network. Navigations are network
+ * first; subresources are stale-while-revalidate keyed by their full URL, so
+ * `?v=` cache busting still works. The cache is capped at MAX_CACHE_ENTRIES.
  */
-const SHELL_CACHE = 'webnoder-shell-v5';
+const SHELL_CACHE = 'webnoder-shell-v6'; // v6: scoped cache policy; install purges v5 entries cached under the old rules
+const STATE_CACHE = 'webnoder-preview-state-v1';
+const MAX_CACHE_ENTRIES = 96;
 const SCOPE_PATH = (() => {
   try {
     const raw = (self.registration && self.registration.scope) || (self.location.origin + '/');
@@ -234,10 +246,32 @@ const ISOLATION = {
   'Origin-Agent-Cluster': '?1',
 };
 
-const cacheable = url =>
-  url.origin === self.location.origin &&
-  !url.pathname.startsWith('/healthz') &&
-  !url.pathname.endsWith('.map');
+const STATIC_DESTINATIONS = new Set(['script', 'style', 'image', 'font', 'manifest', 'worker', 'sharedworker']);
+const sameOrigin = url => url.origin === self.location.origin;
+const inScope = url => sameOrigin(url) && url.pathname.startsWith(SCOPE_PATH);
+const SHELL_PATHS = new Set([SCOPE_PATH, SCOPE_PATH + 'index.html']);
+/** A subresource the worker may serve stale-while-revalidate. */
+const cacheableAsset = (request, url) =>
+  request.method === 'GET' && inScope(url) && STATIC_DESTINATIONS.has(request.destination) &&
+  !url.pathname.endsWith('.map') && !request.headers.has('authorization');
+/** A response that is safe to store and replay later. */
+const storable = (request, response) => Boolean(response) && response.ok && (response.type === 'basic' || response.type === 'default') &&
+  request.method === 'GET' && !request.headers.has('authorization') &&
+  !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(response.headers.get('cache-control') || '');
+/** event.waitUntil when the event still accepts it (tests and late calls do not). */
+const keepAlive = (event, promise) => { try { if (event && typeof event.waitUntil === 'function') event.waitUntil(promise); } catch { /* event already settled */ } return promise; };
+async function trimCache(cache) {
+  const keys = await cache.keys();
+  if (keys.length <= MAX_CACHE_ENTRIES) return;
+  // Oldest first (Cache keys keep insertion order); the shell entries stay.
+  const evictable = keys.filter(key => !SHELL_PATHS.has(new URL(key.url).pathname));
+  await Promise.all(evictable.slice(0, keys.length - MAX_CACHE_ENTRIES).map(key => cache.delete(key)));
+}
+function store(event, request, response) {
+  if (!storable(request, response)) return;
+  const copy = response.clone();
+  keepAlive(event, caches.open(SHELL_CACHE).then(async cache => { await cache.put(request, copy); await trimCache(cache); }).catch(() => {}));
+}
 
 const isolated = response => {
   if (!response || response.status === 0 || response.type === 'opaque') return response;
@@ -247,40 +281,39 @@ const isolated = response => {
 };
 
 /** Network first for documents (so an update lands immediately), cache second. */
-async function navigation(request) {
+async function navigation(event) {
+  const request = event.request;
   try {
     const response = await fetch(request);
-    if (response.ok) {
-      const copy = response.clone();
-      caches.open(SHELL_CACHE).then(cache => cache.put(request, copy)).catch(() => {});
-    }
+    if (inScope(new URL(request.url))) store(event, request, response);
     return response;
   } catch (error) {
-    let cached = await caches.match(request, { ignoreSearch: true });
-    if (!cached) {
+    // Only this worker's own cache: never another application's caches on a shared origin.
+    let cached;
+    try {
       const cache = await caches.open(SHELL_CACHE);
+      cached = await cache.match(request, { ignoreSearch: true });
       // Cache.match is async: chaining promises with || never tries the next URL.
-      for (const key of [SCOPE_PATH + 'index.html', SCOPE_PATH, '/index.html', '/']) {
-        cached = await cache.match(key);
+      for (const key of [SCOPE_PATH + 'index.html', SCOPE_PATH]) {
         if (cached) break;
+        cached = await cache.match(key);
       }
-    }
+    } catch { /* storage unavailable */ }
     if (cached) return cached;
     return new Response(WebNoderBootScreen.offlineDocument(), { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   }
 }
 
-/** Stale-while-revalidate for same-origin assets: instant, then refreshed. */
-async function asset(request) {
+/** Stale-while-revalidate for in-scope static assets: instant, then refreshed. */
+async function asset(event) {
+  const request = event.request;
   const cache = await caches.open(SHELL_CACHE);
-  const cached = await cache.match(request, { ignoreSearch: true });
+  // Exact URL match: `app.js?v=2` must never be answered with a cached `app.js?v=1`.
+  const cached = await cache.match(request);
   const network = fetch(request)
-    .then(response => {
-      if (response && response.ok && response.type === 'basic') cache.put(request, response.clone()).catch(() => {});
-      return response;
-    })
+    .then(response => { store(event, request, response); return response; })
     .catch(() => null);
-  if (cached) return cached;
+  if (cached) { keepAlive(event, network); return cached; }
   const response = await network;
   if (response) return response;
   throw new Error('offline and not cached: ' + request.url);
@@ -320,6 +353,14 @@ self.addEventListener('message', event => {
   }
   if (data.type === 'deregister') { event.waitUntil(self.registration.unregister()); return; }
   if (data.type === 'skip-waiting') { event.waitUntil(self.skipWaiting()); return; }
+  if (data.type === 'clear-preview-cookies') {
+    event.waitUntil(loadCookieState().then(() => {
+      const port = Number(data.port);
+      if (Number.isInteger(port) && port > 0) swCookieJars.delete(port); else swCookieJars.clear();
+      return saveCookieState();
+    }).then(() => reply({ type: 'preview-cookies-cleared' })));
+    return;
+  }
   if (data.type === 'clear-cache') {
     event.waitUntil((async () => {
       await caches.delete(SHELL_CACHE);
@@ -351,6 +392,38 @@ self.addEventListener('message', event => {
  * decides which mode to use; this worker just serves both faithfully. */
 const PREVIEW_TIMEOUT_MS = 600000;
 const swCookieJars = new Map();
+/* Browsers stop an idle worker after about 30 seconds, which would silently log
+ * the user out of the app in a preview tab. The jars are mirrored to Cache
+ * Storage and reloaded once per worker start. Expired cookies are dropped on
+ * load; `clear-preview-cookies` (optionally with a port) clears them. */
+const COOKIE_STATE_URL = new URL(SCOPE_PATH + '__webnoder_state__/preview-cookies', self.location.origin).href;
+let cookieStateLoad = null;
+function loadCookieState() {
+  if (!cookieStateLoad) cookieStateLoad = (async () => {
+    try {
+      const hit = await (await caches.open(STATE_CACHE)).match(COOKIE_STATE_URL);
+      if (!hit) return;
+      const data = await hit.json(), now = Date.now();
+      for (const [port, items] of Object.entries((data && data.ports) || {})) {
+        const jar = swPortJar(Number(port));
+        for (const item of Array.isArray(items) ? items : []) {
+          if (!item || typeof item.name !== 'string' || typeof item.path !== 'string') continue;
+          if (item.expiresAt !== null && item.expiresAt <= now) continue;
+          const key = item.name + '\0' + item.path;
+          if (!jar.has(key)) jar.set(key, item); // a cookie set since this worker started wins
+        }
+      }
+    } catch { /* storage unavailable: cookies stay in memory for this worker's lifetime */ }
+  })();
+  return cookieStateLoad;
+}
+async function saveCookieState() {
+  const ports = {};
+  for (const [port, jar] of swCookieJars) if (jar.size) ports[port] = [...jar.values()];
+  try {
+    await (await caches.open(STATE_CACHE)).put(COOKIE_STATE_URL, new Response(JSON.stringify({ version: 1, ports }), { headers: { 'content-type': 'application/json' } }));
+  } catch { /* storage unavailable */ }
+}
 function swPortJar(port) {
   let jar = swCookieJars.get(port);
   if (!jar) { jar = new Map(); swCookieJars.set(port, jar); }
@@ -781,6 +854,10 @@ function isPreviewWindowClient(client) {
   return false;
 }
 
+function clientInScope(client) {
+  try { return inScope(new URL(client.url)); } catch { return false; }
+}
+
 function probeKernelClient(client, port, timeoutMs = 200) {
   return new Promise(resolve => {
     let settled = false;
@@ -807,7 +884,9 @@ function probeKernelClient(client, port, timeoutMs = 200) {
 
 async function kernelClient(port, preferredKernelId) {
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  const candidates = windows.filter(client => !isPreviewWindowClient(client));
+  // includeUncontrolled also returns same-origin windows of other applications;
+  // only a window inside this worker's scope can be the IDE/SDK kernel.
+  const candidates = windows.filter(client => !isPreviewWindowClient(client) && clientInScope(client));
   if (!candidates.length) return null;
   if (candidates.length === 1) return candidates[0];
   const pref = preferredKernelByPort.get(port);
@@ -865,6 +944,7 @@ async function previewResponse(request, port, path, options = {}) {
   if (options.claimId) claimPreviewClient(options.claimId, port, client.id || null);
   const body = ['GET', 'HEAD'].includes(request.method) ? undefined : new Uint8Array(await request.arrayBuffer());
   const reqHeaders = Object.fromEntries(request.headers);
+  await loadCookieState();
   const jarCookies = swGetCookieHeader(port, path);
   if (jarCookies) reqHeaders.cookie = reqHeaders.cookie ? reqHeaders.cookie + '; ' + jarCookies : jarCookies;
   const channel = new MessageChannel();
@@ -888,10 +968,12 @@ async function previewResponse(request, port, path, options = {}) {
   }, [channel.port2]);
   const result = await reply;
   const respHeaders = new Headers();
+  let cookiesChanged = false;
   if (result.headers && typeof result.headers === 'object') {
     for (const [k, v] of Object.entries(result.headers)) {
       if (k.toLowerCase() === 'set-cookie') {
         swSetCookies(port, v, path);
+        cookiesChanged = true;
         continue;
       }
       if (k.toLowerCase() === 'location' && !options.isSubdomain && result.status >= 300 && result.status < 400) {
@@ -903,6 +985,7 @@ async function previewResponse(request, port, path, options = {}) {
       else if (v !== undefined && v !== null) respHeaders.set(k, String(v));
     }
   }
+  if (cookiesChanged) await saveCookieState();
   const noBody = [101, 204, 205, 304].includes(result.status) || request.method === 'HEAD';
   return new Response(noBody ? null : result.body, {
     status: result.status, statusText: result.statusMessage || '', headers: respHeaders,
@@ -960,23 +1043,17 @@ self.addEventListener('fetch', event => {
     }
   }
 
-  // Cross-origin traffic (the npm registry) is never cached or rewritten beyond
-  // the isolation headers the page needs to keep its own guarantees.
-  if (!cacheable(url)) {
-    event.respondWith(fetch(request).then(isolated).catch(() => Response.error()));
-    return;
-  }
-
-  // Range requests belong to the streaming installer: never intercept them.
-  if (request.headers.get('range')) {
-    event.respondWith(fetch(request).then(isolated).catch(() => Response.error()));
-    return;
-  }
+  // Network only, isolation headers added: cross-origin traffic (the npm
+  // registry), range requests (the streaming installer), and every same-origin
+  // request that is not a cacheable asset (API calls, non-GET, out of scope).
+  const network = () => event.respondWith(fetch(request).then(isolated).catch(() => Response.error()));
+  if (!sameOrigin(url) || request.headers.get('range')) return network();
 
   if (request.mode === 'navigate') {
-    event.respondWith(navigation(request).then(isolated));
+    event.respondWith(navigation(event).then(isolated));
     return;
   }
 
-  event.respondWith(asset(request).then(isolated).catch(() => fetch(request).then(isolated)));
+  if (!cacheableAsset(request, url)) return network();
+  event.respondWith(asset(event).then(isolated).catch(() => fetch(request).then(isolated)));
 });

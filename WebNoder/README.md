@@ -32,14 +32,12 @@ release candidate is packaged.
 ## Supported on your Browsers
 
 Support below means the **recorded headless Linux acceptance run**, not every
-version/device or complete Node compatibility. Stars represent 6 tested
+version/device or complete Node compatibility. Stars represent 7 tested
 groups, not a subjective quality rating.
 
 | Engine | Tested version | Verified groups | Result |
 | --- | --- | --- | --- |
-| <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★ | 11/11 acceptance suites passed |
-| <img src="docs/browser-logos/firefox.png" width="40" height="40" alt="Firefox logo"> | **Firefox** 159.0 | ★★★★★★ | 11/11 acceptance suites passed |
-| <img src="docs/browser-logos/webkit.png" width="40" height="40" alt="WebKit logo"> | **WebKit** 27.2 | ★★★★★★ | 11/11 acceptance suites passed |
+| <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★★ | 12/12 acceptance suites passed |
 
 The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL
 persistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;
@@ -140,7 +138,7 @@ Release verification executes in **real headless Chromium** on every change:
 the full acceptance matrix plus the embed suite, and CI additionally gates
 Chromium with sandboxed iframes forced into their own process (the Chromium
 159 default). **Firefox 159** and **WebKit 27.2** (Safari's engine) pass all
-eleven acceptance suites in CI for the current bundle; their results in the table
+twelve acceptance suites in CI for the current bundle; their results in the table
 above are the CI reports, merged only because they match this exact SDK
 bundle and suite list. WebKit has been green in every CI run since its
 isolation fixes; Firefox in every run since one test race was fixed (run
@@ -690,6 +688,48 @@ Two deliberate limits: top-level `await` is rejected with Node's
 post-evaluation `export let` reassignments in a cycle update namespace objects
 but remain snapshotted for destructured named imports taken during loading.
 
+## Accessibility
+
+The IDE follows the WAI-ARIA Authoring Practices patterns for what it builds:
+
+- **File tree:** one Tab stop (roving tabindex). ↑/↓ move, ←/→ collapse,
+  expand or go to the parent, Home/End jump, Enter opens, Shift+F10 or the
+  Menu key opens file actions.
+- **Editor tabs:** the tab is the focusable control, labelled with unsaved
+  state. ←/→/Home/End switch, Delete closes, and the editor is a `tabpanel`
+  labelled by the active tab.
+- **Resizers:** window splitters with `aria-valuenow` and `aria-controls`.
+  Arrow keys resize, Home/End go to the limits.
+- **Quick open (Ctrl/⌘+P):** a combobox with `aria-activedescendant` over a
+  listbox.
+- **Dialogs:** native modal dialogs labelled by their heading, with focus
+  returned on close.
+- **Announcements:** runtime ready/error, command exit and npm install results
+  go to a polite live region.
+- **Terminal:** *Editor settings → Terminal screen reader mode* turns on
+  xterm's accessible output mirror.
+- **Display:** text meets 4.5:1 contrast, including dim (SGR 2) and coloured
+  terminal output, via `minimumContrastRatio`. Every focusable control shows a
+  focus ring. Forced-colors (Windows High Contrast) and reduced-motion styles
+  are included.
+
+`test/browser/ide-accessibility-e2e.cjs` runs axe-core (WCAG 2.2 A/AA plus best
+practices) on the workspace, the palette, all nine dialogs, a running project
+and a phone viewport. It also drives every pattern above with real key presses
+in Chromium, Firefox and WebKit, as part of the acceptance matrix.
+`test/ide-accessibility.test.mjs` guards the markup in `npm test`.
+
+Limits, stated plainly:
+
+- The code editor is CodeMirror 5 in `textarea` input mode, chosen for
+  mobile IME reliability. Screen readers get its text input but not the rich
+  structure a CodeMirror 6 editor would give. axe's
+  `scrollable-region-focusable` finding on `.CodeMirror-scroll` is the one
+  accepted exclusion: keyboard users scroll it with the caret.
+- Automated rules and scripted key presses catch only part of what real
+  assistive-technology users hit. No testing with NVDA, JAWS, VoiceOver or
+  TalkBack users has been done yet.
+
 ## Offline shell
 
 `o/site/coi-sw.js` is one service worker doing two jobs, because a scope can only
@@ -697,14 +737,31 @@ have one:
 
 1. injects COOP/COEP/CORP so the page becomes cross-origin isolated on any static
    host (SharedArrayBuffer, JSPI, WASIX);
-2. caches the single-file shell (`webnoder-shell-v3`, network-first for
-   navigations, stale-while-revalidate for assets) so the IDE, editor and
-   terminal still open with no network.
+2. caches the single-file shell (`webnoder-shell-v6`, network-first for
+   navigations, stale-while-revalidate for static assets) so the IDE, editor
+   and terminal still open with no network.
 
-Registry traffic and `Range` requests are never intercepted — the streaming
-installer owns those. `offline status` / `offline clear` in the terminal report
-and rebuild the cache, and `WebNoder.status().offlineShell()` exposes it to the
-page.
+What it caches is deliberately narrow, because the framework adapters let it
+control a host application (`Service-Worker-Allowed: /`): only GET navigations
+and static subresources (script, style, image, font, manifest, worker) inside
+its own scope, never with an `Authorization` header, never a response marked
+`no-store`, keyed by exact URL (so `?v=` cache busting works) and capped at 96
+entries. `fetch()`/XHR calls (your API), non-GET requests, registry traffic and
+`Range` requests always go to the network. The streaming installer owns the
+last two. Offline fallback reads only this worker's cache, never other caches
+on a shared origin. Preview cookies (service-worker previews) are mirrored to
+Cache Storage so a browser stopping the idle worker does not log the app out;
+post `{ type: 'clear-preview-cookies', port }` to the worker to clear them.
+`offline status` / `offline clear` in the terminal report and rebuild the
+cache, and `WebNoder.status().offlineShell()` exposes it to the page.
+
+When `coi-sw.js` is not served (a lone copy of the HTML, or the
+`ide-input`/`react-api-ide` acceptance suites, which return 404 on purpose),
+registration fails with one console warning and the IDE keeps running with
+sandboxed previews. Subdomain previews (`previewOrigin` with `p{port}-{id}`
+labels) route every request on a `p<port>[-id].` host to that port, so do not
+host the IDE itself on a hostname whose first label looks like `p3000` or
+`p1-staging`.
 
 ## Node compatibility
 

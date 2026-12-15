@@ -225,7 +225,8 @@ test('service-worker routes wildcard subdomain p<port>-<id> hostnames directly t
 });
 
 test('service-worker routes subpath-scoped preview requests when hosted under a subdirectory', async () => {
-  const tab = kernelTab();
+  // The IDE registers coi-sw.js relative to itself, so its tab lives inside the scope.
+  const tab = kernelTab({ url: ORIGIN + '/o/site/' });
   const worker = loadWorker({ windows: [tab], scope: ORIGIN + '/o/site/' });
   const response = await worker.fetchEvent(ORIGIN + '/o/site/__webnoder_preview__/3000/hello?x=1').answer();
   assert.equal(response.status, 200);

@@ -17,6 +17,7 @@ export const acceptanceSuites = [
   { id: 'starter', file: 'web-ide-starter-e2e.cjs' },
   { id: 'recovery', file: 'workspace-recovery-e2e.cjs' },
   { id: 'ide-input', file: 'ide-launch-input-e2e.cjs' },
+  { id: 'ide-accessibility', file: 'ide-accessibility-e2e.cjs' },
   { id: 'react-api', file: 'react-express-e2e.cjs' },
   { id: 'react-api-ide', file: 'react-express-e2e.cjs', args: ['--ide'] },
   { id: 'sql-example', file: 'connected-example-e2e.cjs' },

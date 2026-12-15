@@ -10,7 +10,7 @@
 Round 3 asked for an "enterprise grade" check: install the latest releases of the packages real backends, data layers, document pipelines, SSR apps, cloud integrations and toolchains depend on, make them do real work, and fix whatever breaks.
 
 - **45/45 heavy-dependency checks pass** in six groups with 166 direct dependencies, all latest versions from the public registry. Every check script also passes on real Node 22 (the same files are the oracle).
-- **604/604 tests**, **137/137 Node.js parity checks**, **86/86 output-fidelity checks**, **43/43 frameworks**, **50/50 real-browser acceptance checks**, **19/19 embed checks**, browser evidence 11/11 suites on Chromium, Firefox and WebKit, worker threads 7/7, HMR, smoke.
+- **618/618 tests**, **137/137 Node.js parity checks**, **86/86 output-fidelity checks**, **43/43 frameworks**, **50/50 real-browser acceptance checks** (last full acceptance run) plus **8/8 IDE accessibility checks** (axe-core WCAG 2.2 A/AA in 13 UI states and real-key APG patterns), **19/19 embed checks**, browser evidence 11/11 suites on Chromium, Firefox and WebKit, worker threads 7/7, HMR, smoke.
 - **Template sweep:** every npm script of all 12 starter templates, 0 failures. The two Next templates now report their production builds honestly as 4 harness `LIMIT`s each: the Node test harness cannot run Next's worker pool, and its old checks had been passing builds that never finished (also in the committed version). Real Next builds are proven in Chromium by the acceptance suite.
 - **Round 4** added POSIX shell control flow (`if`/`for`/`while`/`case`, functions, subshells) and fixed a `vm` gap that the brand-new jsdom 31.3 exposed. See *Round 4* below; every gate was rerun on the resulting artifact.
 - **Defects found and fixed in round 3:** see *Round 3* below. Each has a regression test, a parity fixture compared with real Node, or a sweep/e2e that fails without it.
@@ -21,13 +21,13 @@ Round 3 asked for an "enterprise grade" check: install the latest releases of th
 
 | Surface | Command | Result |
 |---|---|---|
-| Unit + integration | `npm test` | **604/604** (round 3: 546; +7 shell/`vm`; +22 private registries + SSO; +4 watchdog and acceptance runner; +5 cross-browser regressions (single-import-map prefetch, no blocking persist() at boot, no inline module wrappers, superseded boots, kernel hello handshake); +6 sync relay and third-party notices; +5 release hygiene: version source, doc links, error-code catalogue, package allowlist, live workflows; +9 Node output fidelity) |
+| Unit + integration | `npm test` | **618/618** (round 3: 546; +7 shell/`vm`; +22 private registries + SSO; +4 watchdog and acceptance runner; +5 cross-browser regressions (single-import-map prefetch, no blocking persist() at boot, no inline module wrappers, superseded boots, kernel hello handshake); +6 sync relay and third-party notices; +5 release hygiene: version source, doc links, error-code catalogue, package allowlist, live workflows; +9 Node output fidelity; +7 IDE accessibility markup; +7 service-worker cache policy and cookie persistence) |
 | Node.js parity | `npm run differential` | **137/137** identical to Node 22.22.3 (round 2: 129) |
 | Node output fidelity | `npm run fidelity` | **86/86** checks, **1483/1483** lines byte-identical to pinned Node 22.22.3 output: `util.inspect` (2 corpora × 14 option sets), `console.log`, `node:assert` messages/diffs, deep equality, stack positions, 78 error shapes |
 | Heavy real-dependency stress | `npm run heavy-deps -- --group=<g>` ×6 | **45/45** (table below) |
 | Framework matrix | `npm run matrix:check` | **43/43**, no regression vs `o/compat/framework-matrix.json` |
-| Real-browser acceptance (13 suites) | `npm run e2e:acceptance` | **50 PASS, 0 FAIL**, including `next build` + rebuild for both Next templates and `nuxt dev` |
-| Browser matrix evidence | `npm run e2e:browser-matrix -- --browser chromium --report BROWSER_TEST_RESULTS.json` | **11/11 suites in 6 groups** on Chromium 158.0.8127.0 (local), Firefox 159.0 and WebKit 27.2 (CI 49536193971), for one SDK bundle; checksums in `BROWSER_TEST_RESULTS.json` |
+| Real-browser acceptance (14 suites) | `npm run e2e:acceptance` | **50 PASS, 0 FAIL** on the 13 suites of the last full run, including `next build` + rebuild for both Next templates and `nuxt dev`. The new `ide-accessibility` suite (8 PASS) has run in the browser matrix but not yet in a full acceptance run (the Next builds need about 3.5 GB) |
+| Browser matrix evidence | `npm run e2e:browser-matrix -- --browser chromium --report BROWSER_TEST_RESULTS.json` | **12/12 suites in 7 groups** on Chromium 158.0.8127.0 (local); Firefox and WebKit from CI for the same bundle and suite list (see `BROWSER_SUPPORT.md`); checksums in `BROWSER_TEST_RESULTS.json` |
 | Embed suite | `npm run embed:e2e` | **19/19** |
 | Browser HMR e2e | `npm run e2e:browser` | **PASS** |
 | Worker-threads e2e | `npm run e2e:threads` | **7/7** |
