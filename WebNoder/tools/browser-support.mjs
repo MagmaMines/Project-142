@@ -29,7 +29,7 @@ export function renderBrowserSupport(report) {
   return START + '\n## Supported on your Browsers\n\n' +
     'Support below means the **recorded headless Linux acceptance run**, not every\nversion/device or complete Node compatibility. Stars represent ' + groupCount + ' tested\ngroups, not a subjective quality rating.\n\n' +
     '| Engine | Tested version | Verified groups | Result |\n| --- | --- | --- | --- |\n' + rows.join('\n') + '\n\n' +
-    'The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL\npersistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;\nand host portability. Chromium results do not independently certify branded\nChrome/Edge.\n\n' +
+    'The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL\npersistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;\nhost portability; IDE accessibility; and the SDK API contract (every public\nmethod and documented error code on a plain third-party page). Chromium\nresults do not independently certify branded Chrome/Edge.\n\n' +
     '[Results and reproduction](BROWSER_SUPPORT.md) · [Machine-readable evidence](BROWSER_TEST_RESULTS.json) · [Logo attribution](docs/browser-logos/NOTICE.md)\n' + END;
 }
 export function updateReadme({ check = false } = {}) {

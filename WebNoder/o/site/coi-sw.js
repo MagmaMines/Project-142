@@ -340,8 +340,16 @@ self.addEventListener('activate', event => {
 });
 
 const preferredKernelByPort = new Map();
+/* Control messages unregister the worker, swap versions, wipe the shell cache
+ * or cookies, or claim a port's routing. Preview windows run untrusted app code
+ * on this origin, so only the IDE itself (an in-scope, non-preview client) may
+ * send them; anything else is ignored without a reply. */
+function trustedControlSource(source) {
+  return Boolean(source && typeof source.url === 'string' && clientInScope(source) && !isPreviewWindowClient(source));
+}
 self.addEventListener('message', event => {
   const data = event.data || {};
+  if (!trustedControlSource(event.source)) return;
   const reply = value => { try { event.source?.postMessage(value); } catch { /* client is gone */ } };
   if (data.type === 'webnoder-sw-open') {
     const port = Number(data.port);

@@ -23,7 +23,7 @@ The SQLite file survives process stop/restart in the current workspace, **not a
 host-page reload or closing the tab**. Download it before closing. This is a
 single-writer example, not a durable or authenticated database service.
 
-## Observed browser results — 2026-11-28
+## Observed browser results — 2026-12-06
 
 Applications run inside browser workers. Host Node serves static SDK/example
 files and drives Chromium; it does not run Express, Vite, Nuxt or SQL for the app.

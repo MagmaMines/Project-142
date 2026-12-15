@@ -28,6 +28,8 @@ export const acceptanceSuites = [
   { id: 'next-build-app', file: 'next-build-e2e.cjs', env: { NEXT_E2E_REBUILD: '1' } },
   { id: 'next-build-pages', file: 'next-build-e2e.cjs', env: { NEXT_E2E_TEMPLATE: 'next-pages-native' } },
   { id: 'portability', file: 'host-portability-e2e.cjs' },
+  { id: 'sdk-embed', file: '../embed/embed-e2e.cjs' },
+  { id: 'sdk-api-contract', file: '../embed/api-contract-e2e.cjs' },
 ];
 
 const TAIL_LINES = 60;

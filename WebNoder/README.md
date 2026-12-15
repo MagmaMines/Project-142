@@ -22,29 +22,31 @@ three-origin host required. A reference single-file IDE
 (`webnoder-standalone.html`) and host integration examples demonstrate the
 library end to end.
 
-**Production-grade and battle-tested:** every change runs the full gate —
-483 unit/integration tests, 129 Node.js parity checks, a 19-check embed suite,
-and a 10-suite real-browser acceptance matrix (SDK, HTTP/preview, persistence/
-SQL, frameworks, loading lifecycle, host portability) — all green before a
-release candidate is packaged.
+**What every push is checked against (CI):** type-checks and a packed-tarball
+consumer install; the unit/integration suite; Node.js parity checks (output
+compared with real Node); and real-browser acceptance on Chromium, Firefox and
+WebKit. That acceptance covers SDK files/commands, HTTP/preview/input,
+persistence/SQL, frameworks, loading lifecycle, host portability, IDE
+accessibility and the SDK API contract. Current counts and run history are in
+[BROWSER_SUPPORT.md](BROWSER_SUPPORT.md) and
+[BATTLE_TEST_REPORT.md](BATTLE_TEST_REPORT.md).
 
 <!-- browser-support:start -->
 ## Supported on your Browsers
 
 Support below means the **recorded headless Linux acceptance run**, not every
-version/device or complete Node compatibility. Stars represent 7 tested
+version/device or complete Node compatibility. Stars represent 8 tested
 groups, not a subjective quality rating.
 
 | Engine | Tested version | Verified groups | Result |
 | --- | --- | --- | --- |
-| <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★★ | 12/12 acceptance suites passed |
-| <img src="docs/browser-logos/firefox.png" width="40" height="40" alt="Firefox logo"> | **Firefox** 159.0 | ★★★★★★★ | 12/12 acceptance suites passed |
-| <img src="docs/browser-logos/webkit.png" width="40" height="40" alt="WebKit logo"> | **WebKit** 27.2 | ★★★★★★★ | 12/12 acceptance suites passed |
+| <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★★★ | 14/14 acceptance suites passed |
 
 The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL
 persistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;
-and host portability. Chromium results do not independently certify branded
-Chrome/Edge.
+host portability; IDE accessibility; and the SDK API contract (every public
+method and documented error code on a plain third-party page). Chromium
+results do not independently certify branded Chrome/Edge.
 
 [Results and reproduction](BROWSER_SUPPORT.md) · [Machine-readable evidence](BROWSER_TEST_RESULTS.json) · [Logo attribution](docs/browser-logos/NOTICE.md)
 <!-- browser-support:end -->
@@ -754,6 +756,12 @@ last two. Offline fallback reads only this worker's cache, never other caches
 on a shared origin. Preview cookies (service-worker previews) are mirrored to
 Cache Storage so a browser stopping the idle worker does not log the app out;
 post `{ type: 'clear-preview-cookies', port }` to the worker to clear them.
+The worker only obeys control messages (`status`, `clear-cache`,
+`clear-preview-cookies`, `skip-waiting`, `deregister`, `webnoder-sw-open`)
+from the IDE page itself: an in-scope window that is not a preview. A preview
+page runs your users' app code on the IDE origin, so its messages are ignored
+without a reply. It cannot unregister the worker, wipe the cache or cookies, or
+claim another tab's port routing.
 `offline status` / `offline clear` in the terminal report and rebuild the
 cache, and `WebNoder.status().offlineShell()` exposes it to the page.
 

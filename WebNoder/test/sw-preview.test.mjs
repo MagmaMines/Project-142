@@ -47,8 +47,8 @@ function loadWorker({ windows, shellBody = 'shell', origin = ORIGIN, scope, user
     listeners.fetch(event);
     return { event, answer: () => answer };
   };
-  const messageEvent = (data, sourceId) => {
-    if (listeners.message) listeners.message({ data, source: sourceId ? { id: sourceId } : null });
+  const messageEvent = (data, sourceId, sourceUrl = ORIGIN + '/') => {
+    if (listeners.message) listeners.message({ data, source: sourceId ? { id: sourceId, url: sourceUrl } : null });
   };
   return { fetchEvent, messageEvent, posted };
 }
@@ -299,6 +299,14 @@ test('multi-tab kernelClient probes skip non-IDE tabs and route to the tab runni
   worker2.messageEvent({ type: 'webnoder-sw-open', port: 3000 }, 'tab-second');
   const response2 = await worker2.fetchEvent(ORIGIN + '/__webnoder_preview__/3000/').answer();
   assert.equal(await response2.text(), 'FROM_SECOND_TAB');
+
+  // A preview page (untrusted app code on this origin) cannot claim routing.
+  const worker3 = loadWorker({ windows: [activeIde, secondActive] });
+  worker3.messageEvent({ type: 'webnoder-sw-open', port: 3000 }, 'tab-second', ORIGIN + '/__webnoder_preview__/3000/');
+  worker3.messageEvent({ type: 'webnoder-sw-open', port: 3000 }, 'tab-second', ORIGIN + '/?webnoder-preview=1&port=3000');
+  worker3.messageEvent({ type: 'webnoder-sw-open', port: 3000 }, 'tab-second', 'https://elsewhere.example/');
+  const response3 = await worker3.fetchEvent(ORIGIN + '/__webnoder_preview__/3000/').answer();
+  assert.equal(await response3.text(), 'FROM_ACTIVE_TAB');
 });
 
 test('popup viewer windows (?webnoder-preview=1) are excluded from kernel selection', async () => {

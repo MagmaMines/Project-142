@@ -1,6 +1,6 @@
 # WebNoder Battle Test Report
 
-**Date:** 2026-11-28
+**Date:** 2026-12-15
 **Branch:** `arena/d875375e-project-142` · **Base:** `6aa1586` plus uncommitted fixes from four rounds
 **Final artifact:** `webnoder-standalone.html` sha256 `7ded89b56c1655d58836807a6c1bb27b315c96dc942c56e32e249e175e407e75` (7.94 MiB) · embed kernel `645ebb46fe155693` (7412 KiB)
 **Scope:** every test surface the repository ships, plus a new heavy real-dependency stress suite, run to completion against the **final** artifact. Each runtime fix triggered a rebuild, and every affected surface was run again on the new bundle.

@@ -126,15 +126,15 @@ test('message commands report and clear the shell cache', async () => {
   const worker = boot();
   await worker.dispatch('install', {});
   const replies = [];
-  const source_ = { postMessage: message => replies.push(message) };
+  const source_ = { url: 'https://ide.example.test/', postMessage: message => replies.push(message) };
   await worker.dispatch('message', { data: { type: 'status' }, source: source_ });
   assert.equal(replies[0].type, 'shell-status');
   assert.ok(replies[0].cached >= 1);
   assert.equal(replies[0].version, 'webnoder-shell-v6');
   await worker.dispatch('message', { data: { type: 'clear-cache' }, source: source_ });
   assert.equal(replies.at(-1).type, 'shell-cleared');
-  await worker.dispatch('message', { data: { type: 'skip-waiting' } });
-  await worker.dispatch('message', { data: { type: 'deregister' } });
+  await worker.dispatch('message', { data: { type: 'skip-waiting' }, source: source_ });
+  await worker.dispatch('message', { data: { type: 'deregister' }, source: source_ });
 });
 
 

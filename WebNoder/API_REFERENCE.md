@@ -64,6 +64,14 @@ capability does not prove complete Node or framework support.
 | `off(type, handler)` | Remove handler and return this kernel |
 | `diagnostics()` | Version/state/ports/pending counts/capabilities/support/warnings; no source file bodies or environment values |
 
+Calls made while the kernel is `booting` wait for readiness. Calls that need a
+running kernel (`run`, `kill`, `http`, `httpJson`, `waitForServer`, file writes,
+`createWorkspaceBackup`) reject at once with `ERR_KERNEL_STOPPED` when the
+kernel was never started (`autostart: false`) or was `stop()`ped, and with
+`ERR_KERNEL_DESTROYED` after `destroy()`. They never wait for a `start()` that
+may not come. `mountPreview` is the exception: it shows its loading screen and
+attaches once you call `start()`, so you can mount the preview first.
+
 Known events have typed payloads (`WebNoderEventMap`):
 
 | Event | Payload |
@@ -210,6 +218,12 @@ is not a promise of arbitrary framework hydration/business readiness.
 - `VirtualCookieJar` is an exported utility with `set`, `setDocumentCookie`,
   `getCookieHeader`, `getCookies`, `exportForBridge`, `clear`. Cookies are scoped
   to virtual ports; do not treat preview cookies as your host authentication.
+- Cookie semantics: `Path`, `Expires`/`Max-Age` and `HttpOnly` (hidden from
+  `document.cookie` in the preview) are enforced. `Secure`, `SameSite` and
+  `Domain` are parsed but **not enforced**: each virtual port has one jar on
+  loopback, so there is no cross-site context to apply them to. The SDK jar
+  lives in memory for the kernel's lifetime. Only the IDE's service-worker
+  previews persist cookies, in Cache Storage.
 
 ## Checkpoints and portable backups
 
@@ -263,6 +277,24 @@ Served routes (GET and HEAD only; any other method passes through to your app):
 | `/coi-sw.js` and `{basePath}/coi-sw.js` | `no-cache` | isolation set, `Service-Worker-Allowed: /` |
 
 Files are read from disk and re-read when their size or mtime changes.
+
+**Service worker messages.** The page that registered `coi-sw.js` can
+`postMessage` these to `navigator.serviceWorker.controller`:
+
+| Message | Effect | Reply |
+| --- | --- | --- |
+| `{ type: 'status' }` | Report the offline shell cache | `{ type: 'shell-status', cached, urls, version }` |
+| `{ type: 'clear-cache' }` | Drop and refill the shell cache | `{ type: 'shell-cleared' }` |
+| `{ type: 'clear-preview-cookies', port? }` | Clear persisted preview cookies for one port, or all | `{ type: 'preview-cookies-cleared' }` |
+| `{ type: 'skip-waiting' }` | Activate a waiting worker version | none |
+| `{ type: 'deregister' }` | Unregister the worker | none |
+
+Messages are accepted only from in-scope window clients that are not preview
+pages (`/__webnoder_preview__/…`, `?webnoder-preview=1`). Messages from
+preview pages or out-of-scope clients are ignored without a reply. The worker
+caches only in-scope GET navigations and static assets, never `fetch()`/XHR
+calls, non-GET requests, `Authorization` requests or `no-store` responses (see
+the README "Offline shell" section).
 
 | Entry point | Export | Returns / behavior |
 | --- | --- | --- |

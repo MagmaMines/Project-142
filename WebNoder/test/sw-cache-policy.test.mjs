@@ -38,7 +38,7 @@ function memoryCaches() {
   };
 }
 
-function loadWorker({ caches = memoryCaches(), network, windows = [], scope = ORIGIN + '/' } = {}) {
+function loadWorker({ caches = memoryCaches(), network, windows = [], scope = ORIGIN + '/', onUnregister = () => {} } = {}) {
   const listeners = {};
   const fetched = [];
   const self = {
@@ -46,7 +46,7 @@ function loadWorker({ caches = memoryCaches(), network, windows = [], scope = OR
     addEventListener: (type, fn) => { listeners[type] = fn; },
     skipWaiting: async () => {},
     clients: { claim: async () => {}, matchAll: async () => windows.map(w => ({ id: w.id, url: w.url, postMessage(message, transfer) { w.answer && w.answer(message, transfer[0]); } })) },
-    registration: { scope, unregister: async () => true },
+    registration: { scope, unregister: async () => { onUnregister(); return true; } },
   };
   const sandbox = {
     self, Response, Request, Headers, URL, MessageChannel, TextEncoder, TextDecoder, setTimeout, clearTimeout, console,
@@ -66,10 +66,10 @@ function loadWorker({ caches = memoryCaches(), network, windows = [], scope = OR
     await Promise.all(pending.splice(0));
     return response;
   };
-  const message = async data => {
+  const message = async (data, url = ORIGIN + '/') => {
     const replies = [];
     const waits = [];
-    listeners.message({ data, source: { id: 'ide', postMessage: value => replies.push(value) }, waitUntil: promise => waits.push(promise) });
+    listeners.message({ data, source: { id: 'ide', url, postMessage: value => replies.push(value) }, waitUntil: promise => waits.push(promise) });
     await Promise.all(waits);
     return replies;
   };
@@ -167,4 +167,20 @@ test('install purges caches written under the previous (v5) policy', async () =>
   vm.createContext(sandbox); vm.runInContext(source, sandbox);
   let done; listeners.install({ waitUntil: promise => { done = promise; } }); await done;
   assert.deepEqual([...caches.stores.keys()].sort(), ['webnoder-preview-state-v1', 'webnoder-shell-v6']);
+});
+
+test('control messages from preview pages or other origins are ignored', async () => {
+  const unregistered = [];
+  const worker = loadWorker({ onUnregister: () => unregistered.push(1), network: () => ok('<h1>shell</h1>', { 'content-type': 'text/html' }) });
+  await worker.fetchEvent(ORIGIN + '/app.js', { destination: 'script' });
+  const before = cachedUrls(worker.caches).length;
+  assert.ok(before > 0, 'shell page was cached');
+  for (const url of [ORIGIN + '/__webnoder_preview__/3000/', ORIGIN + '/?webnoder-preview=1&port=3000', 'https://evil.example/']) {
+    for (const type of ['clear-cache', 'clear-preview-cookies', 'status', 'deregister', 'skip-waiting']) {
+      assert.deepEqual(await worker.message({ type }, url), [], type + ' from ' + url + ' got a reply');
+    }
+  }
+  assert.equal(cachedUrls(worker.caches).length, before, 'cache untouched');
+  assert.equal(unregistered.length, 0, 'not unregistered');
+  assert.equal((await worker.message({ type: 'status' }))[0].type, 'shell-status', 'the IDE itself is still answered');
 });

@@ -1,6 +1,6 @@
 # WebNoder vs WebContainers vs NodePod
 
-**Date:** 2026-11-28 · **Versions:** WebNoder 3.0.0-rc.6 (exact artifact checksums in `BROWSER_TEST_RESULTS.json`), NodePod `@r1ck404/nodepod` 1.11.2, WebContainers (StackBlitz, current public docs).
+**Date:** 2026-12-15 · **Versions:** WebNoder 3.0.0-rc.6 (exact artifact checksums in `BROWSER_TEST_RESULTS.json`), NodePod `@r1ck404/nodepod` 1.11.2, WebContainers (StackBlitz, current public docs).
 
 **How to read this table**
 

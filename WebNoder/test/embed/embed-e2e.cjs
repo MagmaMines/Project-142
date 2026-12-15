@@ -4,8 +4,8 @@
  * back and tear down. This serves that page plus the built bundle from a bare
  * static directory — no other WebNoder machinery — and drives it headless.
  *
- *   WEBNODER_PLAYWRIGHT=/path/to/playwright-core  (or: npm i -D playwright-core)
- *   WEBNODER_CHROMIUM=/path/to/chrome
+ *   WEBNODER_BROWSER=chromium|firefox|webkit  (default chromium)
+ *   WEBNODER_CHROMIUM=/path/to/chrome          (optional engine binary override)
  *   node test/embed/embed-e2e.cjs
  */
 const fs = require('fs');
@@ -45,11 +45,10 @@ function serve(dir, port) {
   const origin = 'http://127.0.0.1:' + PORT;
   console.log('[embed-e2e] serving', origin, 'from', dir);
 
-  const { chromium } = require(process.env.WEBNODER_PLAYWRIGHT || 'playwright-core');
-  const browser = await chromium.launch({
-    executablePath: process.env.WEBNODER_CHROMIUM || undefined,
-    args: ['--no-sandbox', '--disable-gpu', '--use-angle=swiftshader'],
-  });
+  // Shared launcher: honours WEBNODER_BROWSER (chromium/firefox/webkit) and
+  // never silently falls back to Chromium.
+  const { launchBrowser } = require('../browser/helpers/launch.cjs');
+  const browser = await launchBrowser();
   const context = await browser.newContext({ bypassCSP: false });
   const pageHandle = await context.newPage();
   pageHandle.on('pageerror', error => console.error('[embed-e2e] pageerror:', String(error).slice(0, 400)));

@@ -1183,6 +1183,15 @@
     /** Resolves when the runtime can accept commands. */
     whenReady() { return this._ready.promise; }
 
+    /* Calls made while booting queue until the runtime is ready. Calls made
+     * when nothing is booting (never started, or stop()ped) must fail fast:
+     * nothing would ever resolve the ready promise, so awaiting it would hang. */
+    _whenRunnable() {
+      if (this._destroyed) return Promise.reject(codedError('ERR_KERNEL_DESTROYED', 'This kernel instance was destroyed.'));
+      if (this._state === 'idle' || this._state === 'stopped') return Promise.reject(codedError('ERR_KERNEL_STOPPED', 'The kernel is not running. Call start() first.'));
+      return this._ready.promise;
+    }
+
     /* ---------------------------------------------------------------- events */
 
     /** on('stdout'|'stderr'|'server'|'exit'|'files'|'state'|'error', handler) */
@@ -1347,9 +1356,9 @@
         await new Promise((resolve, reject) => {
           const onAbort = () => { signal.removeEventListener('abort', onAbort); reject(aborted()); };
           signal.addEventListener('abort', onAbort, { once: true });
-          this._ready.promise.then(value => { signal.removeEventListener('abort', onAbort); resolve(value); }, error => { signal.removeEventListener('abort', onAbort); reject(error); });
+          this._whenRunnable().then(value => { signal.removeEventListener('abort', onAbort); resolve(value); }, error => { signal.removeEventListener('abort', onAbort); reject(error); });
         });
-      } else await this._ready.promise;
+      } else await this._whenRunnable();
       if (signal?.aborted) throw aborted();
       if (!this._channel || this._destroyed || this._state === 'stopped') throw codedError('ERR_KERNEL_STOPPED', 'Kernel was stopped before command started.');
       const id = 'cmd-' + (++this._commandSeq);
@@ -1375,7 +1384,7 @@
     /** Kills a process by pid, or every virtual process when `all` is true.
      *  PID 1 (the shell) is never killed; use stop()/destroy() for that. */
     async kill(pid, signal = 'SIGTERM', options = {}) {
-      await this._ready.promise;
+      await this._whenRunnable();
       if (!this._channel || this._destroyed || this._state === 'stopped') throw codedError('ERR_KERNEL_STOPPED', 'Kernel is not running.');
       const all = options && options.all === true;
       this._channel.postMessage({ type: 'kill-process', pid: all ? 0 : pid, signal, tree: true, all });
@@ -1405,7 +1414,7 @@
       const method = String(init.method || 'GET').toUpperCase();
       if (!/^[!#$%&'*+.^_`|~0-9A-Z-]+$/.test(method)) throw codedTypeError('ERR_INVALID_ARG_VALUE', 'Invalid HTTP method.');
       if (init.body != null && ['GET', 'HEAD'].includes(method)) throw codedTypeError('ERR_INVALID_ARG_VALUE', 'GET/HEAD requests cannot have a body.');
-      await controlledWait(this._ready.promise, remaining(), signal);
+      await controlledWait(this._whenRunnable(), remaining(), signal);
       const channel = this._channel;
       if (!channel || this._destroyed || this._state === 'stopped') throw codedError('ERR_KERNEL_STOPPED', 'Kernel was stopped.');
       const pStart = this._profiler.enabled && typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
@@ -1602,8 +1611,9 @@
       const deadline = Date.now() + timeoutMs;
       let lastError = null;
       while (Date.now() < deadline) {
-        if (this._state === 'stopped' || this._state === 'destroyed' || this._state === 'failed') {
-          throw codedError('ERR_KERNEL_STOPPED', 'Kernel stopped while waiting for port ' + port);
+        if (this._destroyed) throw codedError('ERR_KERNEL_DESTROYED', 'Kernel was destroyed while waiting for port ' + port);
+        if (this._state === 'idle' || this._state === 'stopped' || this._state === 'failed') {
+          throw codedError('ERR_KERNEL_STOPPED', this._state === 'idle' ? 'The kernel is not running. Call start() first.' : 'Kernel stopped while waiting for port ' + port);
         }
         // The worker can serve workspace files as a static fallback even when
         // no process owns this port. A 200 from that fallback is not evidence
@@ -1913,7 +1923,8 @@
     }
 
     _requestHost(message) {
-      if (!this._channel || this._destroyed) return Promise.reject(Object.assign(new Error('The kernel is not running. Call start() first.'), { code: 'ERR_KERNEL_STOPPED' }));
+      if (this._destroyed) return Promise.reject(codedError('ERR_KERNEL_DESTROYED', 'This kernel instance was destroyed.'));
+      if (!this._channel) return Promise.reject(codedError('ERR_KERNEL_STOPPED', 'The kernel is not running. Call start() first.'));
       const id = 'host-' + (++this._commandSeq), pending = this._deferred();
       const timer = setTimeout(() => { this._hostRequests.delete(id); pending.reject(Object.assign(new Error('Kernel request timed out: ' + message.type), { code: 'ERR_KERNEL_TIMEOUT' })); }, 30000);
       this._hostRequests.set(id, { ...pending, timer });
@@ -1927,14 +1938,15 @@
     /** Snapshot canonical VFS, not the delayed host mirror. Caller must quiesce
      * application writers for a logically consistent database/fileset. */
     async createWorkspaceBackup({ paths = ['/project'], includeDependencies = false } = {}) {
-      await this._ready.promise;
+      await this._whenRunnable();
       if (this._commands.size) throw Object.assign(new Error('Wait for pending terminal commands before taking a workspace checkpoint.'), { code: 'ERR_WORKSPACE_BUSY' });
       const snapshot = await this._requestHost({ type: 'workspace-snapshot', paths, includeDependencies });
       return global.WebNoderWorkspaceStore.createBackup(snapshot.files);
     }
 
     async restoreWorkspace(backup) {
-      if (this._destroyed || this._frame || !['idle', 'stopped'].includes(this._state)) throw Object.assign(new Error('Restore requires an idle or stopped kernel. Stop writers first.'), { code: 'ERR_WORKSPACE_BUSY' });
+      if (this._destroyed) throw codedError('ERR_KERNEL_DESTROYED', 'This kernel instance was destroyed.');
+      if (this._frame || !['idle', 'stopped'].includes(this._state)) throw Object.assign(new Error('Restore requires an idle or stopped kernel. Stop writers first.'), { code: 'ERR_WORKSPACE_BUSY' });
       const verified = await global.WebNoderWorkspaceStore.validateBackup(backup);
       if (this._destroyed || this._frame) throw Object.assign(new Error('Kernel started during restore.'), { code: 'ERR_WORKSPACE_BUSY' });
       this._files = toFileMap(verified.files);
@@ -2299,7 +2311,8 @@
 
     async _send(port, op, params = {}, options = {}) {
       if (this._destroyed) throw codedError('ERR_INSPECTOR_DESTROYED', 'PreviewInspector was destroyed.');
-      const p = Number(port);
+      const p = typeof port === 'number' || typeof port === 'string' ? Number(port) : NaN;
+      if (!Number.isInteger(p) || p <= 0 || p > 65535) throw codedTypeError('ERR_INVALID_ARG_VALUE', 'PreviewInspector.' + op + '(port, ...) takes the virtual port as its first argument; got ' + (port === null ? 'null' : typeof port) + '.');
       const target = this._targets.get(p);
       if (!target) throw new PreviewNotAttachedError(p);
       const timeoutMs = Math.max(50, Number(options.timeoutMs) || this._defaultTimeoutMs);

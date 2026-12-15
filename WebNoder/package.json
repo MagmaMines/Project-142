@@ -41,6 +41,7 @@
     "embed:build": "node tools/build-embed.mjs",
     "embed:check": "node tools/build-embed.mjs --check",
     "embed:e2e": "node test/embed/embed-e2e.cjs",
+    "embed:api": "node test/embed/api-contract-e2e.cjs",
     "e2e:react-api": "node test/browser/react-express-e2e.cjs",
     "e2e:portability": "node test/browser/host-portability-e2e.cjs",
     "e2e:starter": "node test/browser/web-ide-starter-e2e.cjs",

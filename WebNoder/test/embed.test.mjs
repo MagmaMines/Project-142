@@ -372,6 +372,9 @@ test('waitForServer ignores static fallback responses until a process actually l
   const kernel = api.create({ loading: false, autostart: false });
   let calls = 0;
   kernel.http = async () => { calls++; return { status: 200, body: 'static fallback' }; };
+  // Never started: fail fast instead of polling until the timeout.
+  await assert.rejects(kernel.waitForServer(5173, { timeoutMs: 60000 }), { code: 'ERR_KERNEL_STOPPED' });
+  kernel._setState('ready');   // stand-in for a booted runtime
   const pending = kernel.waitForServer(5173, { timeoutMs: 1000, intervalMs: 5 });
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(calls, 0, 'must not probe the static fallback and mistake it for Vite');
@@ -429,4 +432,34 @@ test('kernel init answers the kernel hello, not the frame load event (WebKit fir
   dispatch({ type: 'webnoder-kernel-hello' }, kernelWindow);
   assert.equal(inits.length, 1, 'exactly one init per kernel');
   assert.equal(windowListeners.get('message').size, 0, 'the hello listener is removed once answered');
+});
+
+test('calls on a never-started, stopped or destroyed kernel reject at once instead of hanging', async () => {
+  const vm = await import('node:vm');
+  const context = { document: {}, setTimeout, clearTimeout, Uint8Array, TextEncoder, TextDecoder, URL, console, AbortController };
+  context.window = context;
+  context.addEventListener ??= () => {}; context.removeEventListener ??= () => {};
+  const api = vm.runInNewContext(fs.readFileSync(outputPath, 'utf8') + '\n;WebNoderKernel;', context);
+  const kernel = api.create({ loading: false, autostart: false });
+  const settlesWith = async (promise, code) => {
+    const outcome = await Promise.race([promise.then(() => 'resolved', error => error.code), new Promise(resolve => setTimeout(() => resolve('pending'), 500))]);
+    assert.equal(outcome, code);
+  };
+  const calls = () => [
+    kernel.run('echo hi'),
+    kernel.run('echo hi', { signal: new AbortController().signal }),
+    kernel.kill(1),
+    kernel.http('http://localhost:3000/'),
+    kernel.httpJson('http://localhost:3000/'),
+    kernel.waitForServer(3000),
+    kernel.createWorkspaceBackup(),
+    kernel.writeFile('a.txt', 'x'),
+    kernel.removeFile('a.txt'),
+    kernel.setFiles({}),
+  ];
+  assert.equal(kernel.state, 'idle');
+  for (const call of calls()) await settlesWith(call, 'ERR_KERNEL_STOPPED');
+  kernel.destroy();
+  for (const call of calls()) await settlesWith(call, 'ERR_KERNEL_DESTROYED');
+  await settlesWith(kernel.restoreWorkspace('{}'), 'ERR_KERNEL_DESTROYED');
 });

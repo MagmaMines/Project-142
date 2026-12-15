@@ -22,6 +22,10 @@ export const suites = [
   { id: 'nuxt', group: 'frameworks', file: 'nuxt-dev-e2e.cjs', args: [] },
   { id: 'host-portability', group: 'host-portability', file: 'host-portability-e2e.cjs', args: [] },
   { id: 'ide-accessibility', group: 'ide-accessibility', file: 'ide-accessibility-e2e.cjs', args: [] },
+  /* The SDK on a plain third-party page: end-to-end scenarios, then a call of
+   * every public method/getter/event and documented error code. */
+  { id: 'sdk-embed', group: 'sdk-api', file: '../embed/embed-e2e.cjs', args: [] },
+  { id: 'sdk-api-contract', group: 'sdk-api', file: '../embed/api-contract-e2e.cjs', args: [] },
 ];
 const engines = ['chromium', 'firefox', 'webkit'];
 export function parseArgs(args) {
