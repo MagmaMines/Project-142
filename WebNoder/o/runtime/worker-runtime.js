@@ -8542,6 +8542,10 @@ let pendingQuestion = null;
 {
   const stream = CORE.stream;
   stream.default = Stream;
+  /* As in Node, the Stream constructor inherits EventEmitter's statics, so
+   * `require('stream').EventEmitter` (jest-worker extends it), `once`, `on`
+   * and `defaultMaxListeners` resolve through the module. */
+  if (typeof stream === 'function' && CORE.events && Object.getPrototypeOf(stream) === Function.prototype) Object.setPrototypeOf(stream, CORE.events);
   stream._isArrayBufferView = value => ArrayBuffer.isView(value);
   stream._isUint8Array = value => value instanceof Uint8Array;
   stream._uint8ArrayToBuffer = value => Buffer.from(value);

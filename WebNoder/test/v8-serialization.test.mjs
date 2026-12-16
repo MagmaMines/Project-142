@@ -3,6 +3,8 @@
 // tools store Maps, Sets, Dates and typed arrays with it. A JSON stand-in
 // silently turned Maps into {} and broke the second jest run in a workspace.
 // The bytes are compared with the host Node.js, which is the reference.
+// The other core fixes jest 30 needed (vm context accessors, stream's
+// EventEmitter statics for jest-worker) are pinned here too.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import v8 from 'node:v8';
@@ -70,4 +72,9 @@ const user = {}; Object.defineProperty(user, 'boom', { get() { throw new TypeErr
 try { vm.runInContext('boom', user); } catch (e) { console.log(e.message); }`);
   assert.equal(exit, 0, text);
   assert.equal(text, 'number\n42\nuser getter');
+});
+
+test("require('stream') inherits EventEmitter's statics, like Node.js (jest-worker)", async () => {
+  const { text } = await node(`const s = require('stream'), E = require('events'); class W extends s.EventEmitter {} console.log(s.EventEmitter === E, typeof s.once, typeof s.defaultMaxListeners, new W() instanceof E);`);
+  assert.equal(text, 'true function number true');
 });

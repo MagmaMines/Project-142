@@ -164,6 +164,11 @@ async function testRunner(browser, base) {
   const results = await page.evaluate(() => window.__example.results.map(r => r.runner + ':' + r.status));
   const tally = results.reduce((m, k) => (m[k] = (m[k] || 0) + 1, m), {});
   assert.deepEqual(tally, { 'vitest:passed': 8, 'vitest:todo': 1, 'jest:passed': 4, 'mocha:passed': 2, 'mocha:skipped': 1, 'node:test:passed': 4 }, JSON.stringify(tally));
+  // jest picks in-band or a jest-worker child pool from the CPU count; force
+  // the pool so both paths are covered on any machine.
+  const pooled = await page.evaluate(() => window.__example.kernel.run('npx jest --ci --maxWorkers=2', { timeoutMs: 120000 }));
+  assert.equal(pooled.code, 0, pooled.stdout + pooled.stderr);
+  assert.match(pooled.stdout + pooled.stderr, /Tests:\s+4 passed, 4 total/);
   await page.locator('#bug').check();
   const t2 = Date.now();
   await page.locator('#run').click(); await idle(page, 'run');
