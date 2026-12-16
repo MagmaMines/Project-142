@@ -18,7 +18,7 @@ the README drifts from a recorded run.
 This section is the single record of CI run history; other documents link
 here instead of repeating counts.
 
-- **Firefox 159: 18 of 20 CI runs green.** Green: 49225667631 (`6abf41d`),
+- **Firefox 159: 19 of 21 CI runs green.** Green: 49225667631 (`6abf41d`),
   49228005460 (`98b00e2`), 49232157352 (`99e1063`), 49242517394 (`72a8224`),
   49245096126 (`fe06a42`), 49247126518 (`d316e60`), 49307796783 (`1a48dec`),
   49310310196 (`1f6e2e8`), 49519715146 (`5b8902a`, 11/11), 49522880633
@@ -27,7 +27,7 @@ here instead of repeating counts.
   49555196219 (`7abe55a`, 12/12), 49557336220 (`87a8fb5`, 12/12), 49585219718
   (`ee89f36`, 14/14 with the new `sdk-embed` and `sdk-api-contract` suites),
   49587440856 (`456c002`, 14/14), 49600804856 (`b3f664f`, 14/14 with
-  lockfile-pinned framework installs).
+  lockfile-pinned framework installs), 49747505409 (`fdc26f6`, 14/14).
   Failure 49302906235 (`12a9e47`, loading suite) was a test race, not a
   runtime fault. The IDE's static markup already said "Ready" before boot had
   defined `window.WebNoder`. The IDE now says "Starting…" until the runtime is
@@ -36,15 +36,15 @@ here instead of repeating counts.
   engines: a command waiting on a readline prompt finished before its answer
   arrived. The other 13 suites passed. Fixed in `ee89f36` (see
   [API_REFERENCE.md](API_REFERENCE.md), `sendInput`).
-- **WebKit 27.2 (Safari's engine): 14 of 16 CI runs green since the
+- **WebKit 27.2 (Safari's engine): 15 of 17 CI runs green since the
   cross-origin-isolation fixes below.** 49245096126 (`fe06a42`), 49247126518
   (`d316e60`) and 49302906235 (`12a9e47`): 10/10 each; 49307796783 (`1a48dec`),
   49310310196 (`1f6e2e8`), 49519715146 (`5b8902a`), 49522880633 (`b88b26b`) and
   49536193971 (`3f3f5eb`): 11/11 including `sync-process`; 49538109109
   (`7626057`): 11/11; 49555196219 (`7abe55a`): 12/12 including
   `ide-accessibility`; 49557336220 (`87a8fb5`): 12/12; 49585219718 (`ee89f36`):
-  14/14 including `sdk-embed` and `sdk-api-contract`; 49587440856 (`456c002`)
-  and 49600804856 (`b3f664f`): 14/14. Failure 49579132398
+  14/14 including `sdk-embed` and `sdk-api-contract`; 49587440856 (`456c002`),
+  49600804856 (`b3f664f`) and 49747505409 (`fdc26f6`): 14/14. Failure 49579132398
   (`0deb350`) was the same real stdin bug the new API contract found on every
   engine (see Firefox above). Failure 49551914985 (`7a3de7d`) was the new
   `ide-accessibility` suite's own harness: it served `coi-sw.js` without
