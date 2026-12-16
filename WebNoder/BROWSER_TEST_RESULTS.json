@@ -123,6 +123,236 @@
           "elapsedMs": 6453
         }
       ]
+    },
+    {
+      "name": "firefox",
+      "version": "159.0",
+      "status": "passed",
+      "verifiedGroups": [
+        "loading-lifecycle",
+        "sdk-files-commands",
+        "persistence-sql",
+        "http-preview-input",
+        "frameworks",
+        "host-portability",
+        "ide-accessibility",
+        "sdk-api"
+      ],
+      "tests": [
+        {
+          "id": "loading",
+          "group": "loading-lifecycle",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6982
+        },
+        {
+          "id": "starter",
+          "group": "sdk-files-commands",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 4728
+        },
+        {
+          "id": "sync-process",
+          "group": "sdk-files-commands",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 2837
+        },
+        {
+          "id": "recovery",
+          "group": "persistence-sql",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 5223
+        },
+        {
+          "id": "ide-input",
+          "group": "http-preview-input",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6929
+        },
+        {
+          "id": "react-api",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 8391
+        },
+        {
+          "id": "react-api-ide",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 11195
+        },
+        {
+          "id": "sql-example",
+          "group": "persistence-sql",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 34937
+        },
+        {
+          "id": "http-socket",
+          "group": "http-preview-input",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 2094
+        },
+        {
+          "id": "nuxt",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 32914
+        },
+        {
+          "id": "host-portability",
+          "group": "host-portability",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6362
+        },
+        {
+          "id": "ide-accessibility",
+          "group": "ide-accessibility",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6401
+        },
+        {
+          "id": "sdk-embed",
+          "group": "sdk-api",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 3262
+        },
+        {
+          "id": "sdk-api-contract",
+          "group": "sdk-api",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6927
+        }
+      ]
+    },
+    {
+      "name": "webkit",
+      "version": "27.2",
+      "status": "passed",
+      "verifiedGroups": [
+        "loading-lifecycle",
+        "sdk-files-commands",
+        "persistence-sql",
+        "http-preview-input",
+        "frameworks",
+        "host-portability",
+        "ide-accessibility",
+        "sdk-api"
+      ],
+      "tests": [
+        {
+          "id": "loading",
+          "group": "loading-lifecycle",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 5612
+        },
+        {
+          "id": "starter",
+          "group": "sdk-files-commands",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 3563
+        },
+        {
+          "id": "sync-process",
+          "group": "sdk-files-commands",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 1638
+        },
+        {
+          "id": "recovery",
+          "group": "persistence-sql",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 3921
+        },
+        {
+          "id": "ide-input",
+          "group": "http-preview-input",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 5976
+        },
+        {
+          "id": "react-api",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6809
+        },
+        {
+          "id": "react-api-ide",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 9718
+        },
+        {
+          "id": "sql-example",
+          "group": "persistence-sql",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 28139
+        },
+        {
+          "id": "http-socket",
+          "group": "http-preview-input",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 938
+        },
+        {
+          "id": "nuxt",
+          "group": "frameworks",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 30934
+        },
+        {
+          "id": "host-portability",
+          "group": "host-portability",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 5090
+        },
+        {
+          "id": "ide-accessibility",
+          "group": "ide-accessibility",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 6315
+        },
+        {
+          "id": "sdk-embed",
+          "group": "sdk-api",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 2064
+        },
+        {
+          "id": "sdk-api-contract",
+          "group": "sdk-api",
+          "status": "passed",
+          "exitCode": 0,
+          "elapsedMs": 5601
+        }
+      ]
     }
   ]
 }
