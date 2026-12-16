@@ -1,9 +1,66 @@
-# Implement the runtime in your own web IDE
+# Integrate WebNoder as the runtime of your web IDE
 
-The API runs project code in workers **inside the visitor's browser**. Your
-IDE owns the UI (editor, file tree, terminal, buttons, preview); the SDK owns
-execution and the virtual filesystem. You do not embed the complete shipped
-IDE just to get runtime access.
+This guide is for web IDE, education and developer-platform teams that want
+WebNoder as the Node.js®-compatible runtime behind their own product: users
+type `npm install`, `node server.js` or `npm run dev` in your terminal, and it
+runs in their browser with a live preview, with no execution servers on your
+side.
+
+> **License first.** Integrating, hosting or redistributing WebNoder needs a
+> signed license. IDE and platform vendors normally take the **OEM / platform**
+> license, which covers redistribution inside your product. Contact the
+> Beyoneer XYZ team at <https://beyoneer.xyz>; see [LICENSING.md](LICENSING.md)
+> and [SUPPORT_AND_SLA.md](SUPPORT_AND_SLA.md).
+
+## What you get, and what "Node.js-compatible" means
+
+| Your IDE owns | WebNoder owns |
+| --- | --- |
+| Editor, file tree, tabs, terminal UI, buttons, accounts, billing, collaboration, cloud storage | Running code, the virtual filesystem, `node`, `npm`/`pnpm`/`yarn`/`bun` installs from real registries, a POSIX-style shell, virtual HTTP servers and ports, the preview iframe, checkpoints |
+
+```
+ your page ──SDK (webnoder)──▶ sandboxed runtime iframe ──▶ Web Workers
+   editor / terminal / preview      virtual FS, shell, npm        user's node processes
+                                     virtual loopback :3000 ──▶ preview iframe
+```
+
+WebNoder implements the Node.js 22 APIs in JavaScript and WebAssembly. It is
+**not** the Node.js executable compiled into the page, and it is not every
+Node.js behaviour. What that means in practice:
+
+- **Measured:** all 55 Node.js built-in modules are present (100% of 1,336
+  exports, [NODE_COMPATIBILITY_REPORT.md](NODE_COMPATIBILITY_REPORT.md));
+  137/137 behaviour checks and 86/86 output-fidelity checks match Node.js
+  22.22.3 exactly; Vite, React, Express, Nuxt, Next.js builds and 43 framework
+  templates run ([FRAMEWORK_COMPATIBILITY_REPORT.md](FRAMEWORK_COMPATIBILITY_REPORT.md)).
+- **Not available in any browser runtime:** native addons (`.node` files,
+  unless a WebAssembly build exists, which WebNoder substitutes automatically
+  for known packages such as esbuild, Rollup and SWC), raw external TCP/UDP
+  sockets, host binaries, and bash-only shell syntax.
+- **Known gaps:** listed in [ENTERPRISE_READINESS.md](ENTERPRISE_READINESS.md)
+  and the [runtime guide](GUIDE.md#limits).
+
+Say "Node.js-compatible runtime" in your own product and marketing, not
+"Node.js", and keep the trademark notice: Node.js® is a registered trademark
+of the OpenJS Foundation, and neither WebNoder nor your product is endorsed by
+it ([LEGAL.md](LEGAL.md)).
+
+## Integration at a glance
+
+1. Run the smallest example (step 1).
+2. Pick a delivery mode: one script tag, browser ESM, or the package for your
+   bundler (step 2).
+3. Create one kernel per workspace and own its lifecycle (step 3).
+4. Bind your editor and file tree to the kernel's filesystem (step 4).
+5. Bind your terminal to `run`, the output events and `sendInput` (step 5).
+6. Mount the preview for the port the user's server opens (step 6).
+7. Add checkpoints so work survives a reload (step 7).
+8. Pass the acceptance checklist for the browsers you support (step 8).
+9. Serve your IDE with COOP/COEP headers so the full runtime profile is
+   available ([DEPLOYMENT.md](DEPLOYMENT.md)); for private packages and SSO see
+   [PRIVATE_REGISTRIES_AND_SSO.md](PRIVATE_REGISTRIES_AND_SSO.md).
+
+Every method and error code is in the [API reference](API_REFERENCE.md).
 
 ## 1. Run the smallest working example
 
@@ -272,15 +329,16 @@ controls. Browser IndexedDB is not a substitute for external backups.
 - Test the browsers/devices you support to the evidence standard in
   [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md): complete recorded runs, no skips,
   no user-agent guesses. No hard multi-tenant resource isolation is implied.
-- Review the proprietary [LICENSE](LICENSE) and third-party redistribution
-  rights. The generated candidate deliberately remains private and not
-  commercially cleared.
+- Confirm your license covers your deployment, and ship
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) with any redistribution
+  (the IDE also shows it under **Help → Licenses**).
 
 ## What's still separate work
 
-The SDK, examples, typed API reference, local package, and deployment layout
-are provided here. Your production auth/accounts, remote collaboration, cloud
-storage, billing, backend infrastructure, and product-specific editor UX are
-not automatically supplied by this browser runtime. Hard CPU/heap isolation,
-universal Node/native-addon support, cross-engine certification, and legal
-release clearance remain outside this implementation's guarantees.
+The SDK, examples, typed API reference, local package and deployment layout
+are provided here. Your production accounts, remote collaboration, cloud
+storage, billing, backend infrastructure and product-specific editor UX are
+yours to build. WebNoder does not provide hard CPU/heap isolation between
+projects in one tab, universal native-addon support, or certification for
+browsers and devices beyond the recorded evidence in
+[BROWSER_SUPPORT.md](BROWSER_SUPPORT.md).

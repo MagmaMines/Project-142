@@ -44,7 +44,7 @@ for (const source of packagedSources) {
 }
 const sdkPackage = {
   name: pkg.name, version: pkg.version, private: true, license: pkg.license,
-  description: 'Internal browser runtime SDK candidate; not cleared for public distribution',
+  description: 'WebNoder SDK: Node.js-compatible browser runtime by the Beyoneer XYZ team. Proprietary; use requires a signed license.',
   engines: pkg.engines, files: ['o', 'examples', ...integrationDocs, ...browserEvidenceFiles, 'README.md'], exports: pkg.exports,
 };
 fs.writeFileSync(path.join(outDir, 'sdk/package.json'), JSON.stringify(sdkPackage, null, 2) + '\n');
@@ -57,8 +57,13 @@ Use \`import { create } from 'webnoder'\` in a client-side component/module.
 No runtime Node dependencies are required. The package includes TypeScript
 exports and Vite, Next, and Node server adapters. Native OS execution is not provided.
 
-License: proprietary — see LICENSE and TERMS_OF_SERVICE.md (© Beyoneer XYZ team).
+License: proprietary (© Beyoneer XYZ team). Use requires a signed license
+agreement; see LICENSE and LICENSING.md, and contact the Beyoneer XYZ team at
+https://beyoneer.xyz. Support and SLA: SUPPORT_AND_SLA.md.
 Third-party components and their licenses: THIRD_PARTY_NOTICES.md.
+Trademarks, copyright and takedowns: LEGAL.md. Node.js® is a registered
+trademark of the OpenJS Foundation; WebNoder is not affiliated with or endorsed
+by it.
 
 Start with [WEB_IDE_INTEGRATION.md](WEB_IDE_INTEGRATION.md) and
 [API_REFERENCE.md](API_REFERENCE.md). The small example is

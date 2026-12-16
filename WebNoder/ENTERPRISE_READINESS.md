@@ -133,13 +133,13 @@ multi-tenant execution boundary.
 | Area | Required before an enterprise claim |
 | --- | --- |
 | Security | Threat model, independent review/penetration test, archive/parser fuzzing, dependency vulnerability review and hostile-project/resource-exhaustion tests. Browser workers alone do not provide enforceable per-project CPU/heap caps. |
-| Supply chain | Reviewed licenses/SBOM, supported dependency lock strategy, signed reproducible artifacts and update/rollback policy. Root version pins do not freeze every transitive dependency. |
+| Supply chain | Legal review of the generated third-party notices, an SBOM, signed artifacts and an update/rollback policy. Done: notices for every embedded component are generated and audited in CI, builds are reproducible with SHA-256 manifests, and `npm install` honours `package-lock.json` so a project's dependency tree can be pinned. |
 | Reliability | Soak, concurrency, memory-pressure, network-loss, cancellation, worker-crash and cold-start/recovery campaigns on supported browsers/devices. |
 | Persistence | Explicit durable storage model, quota handling, crash recovery, migration, backup/restore, corruption tests and multiwriter policy. Explicit SDK IndexedDB checkpoints add transactional snapshot storage, revision conflicts, integrity checks and one previous generation. They are not automatic SQL durability or a durable remote database service. |
 | Compatibility | Versioned supported-package/browser matrix with full app acceptance, not just package import or VM smoke. Keep unsupported capabilities explicit. |
-| Operations | Authentication/authorization and isolation appropriate to the deployment; telemetry/privacy policy, incident response, support ownership and measurable SLOs. The demo is not an authenticated production backend. |
+| Operations | Authentication/authorization and isolation appropriate to each customer's deployment, a privacy policy and an incident-response runbook. Done: support severities, response targets and supported versions are defined in [SUPPORT_AND_SLA.md](SUPPORT_AND_SLA.md); the runtime sends no telemetry. The demo is not an authenticated production backend. |
 
-Reproducible commands and exact observed results are in [DEV_WORKFLOWS.md](DEV_WORKFLOWS.md).
+Reproducible commands are in [DEPLOYMENT.md](DEPLOYMENT.md#building-from-source); browser results and run history are in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md).
 
 ## Browser support evidence
 
@@ -149,11 +149,11 @@ acceptance runs — never a skipped suite or a user-agent guess.
 
 ## Licensing and terms
 
-WebNoder is **proprietary**: © Beyoneer XYZ team, all rights reserved, under
-the [WebNoder Proprietary License](LICENSE). Use of the software and any
-related site is governed by the [Terms of Service](TERMS_OF_SERVICE.md).
-It is source-available for evaluation and production use as a dependency, not
-open source: redistribution, resale and rebranding of the Software itself are
-prohibited. Bundled third-party components keep their own licenses; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (generated and audited in CI by
-`tools/third-party-notices.mjs --check`).
+WebNoder is **proprietary**: © Beyoneer XYZ team, all rights reserved. Every
+use needs a signed license agreement ([LICENSE](LICENSE),
+[LICENSING.md](LICENSING.md)); support plans and SLAs are in
+[SUPPORT_AND_SLA.md](SUPPORT_AND_SLA.md). Hosted pages are covered by the
+[Terms of Service](TERMS_OF_SERVICE.md). Bundled third-party components keep
+their own permissive licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+(generated and audited in CI by `tools/third-party-notices.mjs --check`).
+Trademarks, copyright and takedown notices: [LEGAL.md](LEGAL.md).

@@ -296,43 +296,35 @@ Access or Google IAP. The full guide, with IdP and registry recipes, is in
 
 ## Browser support
 
-Same floor as the IDE: **Chrome 85+, Edge 85+** — enforced by a build-time
-scan (`npm run check` fails on any language feature newer than the floor, the
-embed client included). What is **executed** on every change is headless
-Chromium: `npm run embed:e2e` (19 checks) plus the full real-browser
-acceptance matrix recorded in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md), and
-the runtime's own differential suite against real Node. Firefox and Safari
-(WebKit) do not pass the matrix yet (4/10 and 5/10 in the first CI run).
+The language floor is **Chrome/Edge 85+, Firefox 79+ and Safari 14+**,
+enforced by a build-time scan (`npm run check` fails on any language feature
+newer than the floor, the embed client included). Platform features
+(SharedArrayBuffer, service worker, OPFS, CompressionStream) are probed at boot
+and degrade with a visible reason.
+
+What is **executed** on every change: the full acceptance matrix in Chromium,
+Firefox and WebKit (Safari's engine), including the SDK embed suite and the SDK
+API contract (every public method and documented error code on a plain
+third-party page), plus the differential suite against Node.js. Current
+results and run history are in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md). These
+are headless Linux engines; branded Safari on macOS/iOS and real devices are
+not yet part of the recorded evidence.
 
 ## What is actually tested
 
-`npm run embed:e2e` (needs `WEBNODER_CHROMIUM` and `WEBNODER_PLAYWRIGHT`)
-serves a plain page that loads nothing but `webnoder-kernel.js` and asserts,
-in a real headless Chromium:
+`npm run embed:e2e` serves a plain page that loads nothing but
+`webnoder-kernel.js` and checks, in a real browser: the versioned frozen API,
+`capabilities()`, `EPERM` outside `/project` and `/tmp`, boot to `ready`,
+nested `writeFile`, `run('node …')` exit code and output, multi-file
+`require()`, `node -e`, a named error for an unknown binary, `npm install` from
+the real registry and `require()` of the result, a virtual dev server on :5173,
+commands while it serves, program-written files syncing back to the host,
+booting with `DecompressionStream` removed (pako fallback), and `destroy()`.
 
-| # | check | measured |
-|---|-------|----------|
-| 1 | `window.WebNoderKernel` exports a versioned, frozen API | v3.0.0-rc.6 |
-| 2 | `capabilities()` reports worker + webassembly | yes |
-| 3 | writes outside `/project`,`/tmp` throw `EPERM` | yes |
-| 4 | boot to `ready` | 197 ms |
-| 5 | `writeFile` creates nested directories | yes |
-| 6 | `run('node …')` returns exit code + captured stdout | exit 0 |
-| 7 | multi-file `require()` resolves | `UTIL=42` |
-| 8 | `node -e` one-liner | `INLINE_OK` |
-| 9 | unknown binary → named error, no hang | exit ≠ 0 |
-| 10 | `npm install ms` from the real registry | 232 ms |
-| 11 | installed package is requirable | `MS=172800000` |
-| 12 | virtual dev server serves HTML + headers on :5173 | 200 `text/html` |
-| 13 | more commands run while the server is up | still serving |
-| 14 | program-written files sync back to the host | `out.txt === 'SYNCED'` |
-| 15 | boots with `DecompressionStream` deleted (pako iframe fallback) | 356 ms |
-| 16 | `destroy()` removes the frame and rejects commands | yes |
-
-The last full run: **16/16 PASS** on headless Chromium. `test/embed.test.mjs`
-(additionally part of `npm test`) pins the bundle against the application
-sources, verifies it parses and evaluates, and asserts the API surface and the
-documented limits.
+`npm run embed:api` runs the 30-step SDK API contract. `test/embed.test.mjs`
+(part of `npm test`) pins the bundle against the application sources, checks
+that it parses and evaluates, and asserts the API surface and the documented
+limits.
 
 ---
 
@@ -366,7 +358,7 @@ older-browser fallback retains cycle limitations. No service-worker routing was
 added. Nuxt's tested pages fixture uses explicit memory history in the opaque
 preview; arbitrary host-URL/history behavior is not supported by that fixture.
 
-Read `DEV_WORKFLOWS.md` for versions/results and `ENTERPRISE_READINESS.md` for
+Read [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md) for results and [ENTERPRISE_READINESS.md](ENTERPRISE_READINESS.md) for
 remaining security, SQL durability, compiler and release limitations. No claim
 of complete Node polyfills or universal/enterprise-certified compatibility is made.
 
@@ -405,4 +397,10 @@ Filesystem mutation promises now acknowledge kernel acceptance and reject
 quota failures before updating the host mirror. `run()` supports AbortSignal
 and bounded captured output (default 1 Mi characters per stream). **A submitted
 command timeout/abort stops the whole kernel**, rather than leaving orphan
-execution. See `DEVELOPER_GUIDE.md` before adopting these lifecycle semantics.
+execution. See [API_REFERENCE.md](API_REFERENCE.md#commands-input-and-stopping) before adopting these lifecycle semantics.
+
+---
+
+Node.js® is a registered trademark of the OpenJS Foundation. WebNoder is an
+independent Node.js-compatible runtime and is not affiliated with or endorsed
+by the OpenJS Foundation. See [LEGAL.md](LEGAL.md).

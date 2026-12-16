@@ -1,35 +1,35 @@
 # WebNoder
 
-**The browser-native runtime library** — Node-compatible Web Worker execution,
-virtual filesystem, npm-compatible package installer and virtual HTTP.
-Made by the **Beyoneer XYZ team** · https://beyoneer.xyz
+**A Node.js®-compatible runtime that runs entirely in the browser.** Give your
+web IDE, course platform or developer product a real terminal: `npm install`,
+`node server.js`, `npm run dev` and a live preview, executed in your users'
+browsers with no execution servers to run or pay for.
 
-**Integrate it:** [WEB_IDE_INTEGRATION.md](WEB_IDE_INTEGRATION.md) ·
-**SDK API reference:** [API_REFERENCE.md](API_REFERENCE.md) ·
-**Embedding:** [EMBEDDING.md](EMBEDDING.md) ·
-**Developer workflow:** [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md) ·
-**Checkpoint/recovery API:** [WORKSPACE_RECOVERY.md](WORKSPACE_RECOVERY.md) ·
-**Deployment:** [DEPLOYMENT.md](DEPLOYMENT.md). These describe scoped hardening,
-not an enterprise certification or universal Node compatibility claim.
+Made by the **Beyoneer XYZ team** · <https://beyoneer.xyz>
 
-> **Proprietary software.** © Beyoneer XYZ team. Use is governed by the
-> [WebNoder Proprietary License](LICENSE) and
-> [Terms of Service](TERMS_OF_SERVICE.md). Not open source.
+> **Commercial software.** WebNoder is proprietary and every use needs a
+> signed license, including evaluation. To buy a license, a support plan or an
+> SLA, contact the Beyoneer XYZ team at <https://beyoneer.xyz>.
+> [Licensing](LICENSING.md) · [Support and SLA](SUPPORT_AND_SLA.md) ·
+> [License](LICENSE)
 
-JavaScript executes 100% inside isolated browser Web Workers against a virtual
-filesystem and network adapters, with zero backend project execution or
-three-origin host required. A reference single-file IDE
-(`webnoder-standalone.html`) and host integration examples demonstrate the
-library end to end.
+## What it does
 
-**What every push is checked against (CI):** type-checks and a packed-tarball
-consumer install; the unit/integration suite; Node.js parity checks (output
-compared with real Node); and real-browser acceptance on Chromium, Firefox and
-WebKit. That acceptance covers SDK files/commands, HTTP/preview/input,
-persistence/SQL, frameworks, loading lifecycle, host portability, IDE
-accessibility and the SDK API contract. Current counts and run history are in
-[BROWSER_SUPPORT.md](BROWSER_SUPPORT.md) and
-[BATTLE_TEST_REPORT.md](BATTLE_TEST_REPORT.md).
+- **Runs Node.js programs in a Web Worker.** All 55 Node.js built-in modules,
+  with 137/137 behaviour checks and 86/86 output-fidelity checks identical to
+  Node.js 22.22.3.
+- **Installs from real npm registries** (npm, pnpm, yarn and bun commands) with
+  SHA-512 integrity checks, honours `package-lock.json`, streams large
+  packages, and supports private registries and single sign-on.
+- **Serves previews.** Virtual HTTP servers and WebSockets on an in-page
+  loopback, shown in a sandboxed preview with hot reload. Vite, React,
+  Express, Nuxt, Next.js builds and 43 framework templates are tested.
+- **Includes a POSIX-style shell**, a virtual filesystem with checkpoints and
+  backups, and typed SDK adapters for Vite, Next.js and Node.js servers.
+- **Keeps code on the user's device.** Project code runs in a sandboxed,
+  opaque-origin iframe. Nothing is sent to Beyoneer XYZ.
+
+A complete reference IDE (`webnoder-standalone.html`, one file) ships with it.
 
 <!-- browser-support:start -->
 ## Supported on your Browsers
@@ -41,8 +41,6 @@ groups, not a subjective quality rating.
 | Engine | Tested version | Verified groups | Result |
 | --- | --- | --- | --- |
 | <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★★★ | 14/14 acceptance suites passed |
-| <img src="docs/browser-logos/firefox.png" width="40" height="40" alt="Firefox logo"> | **Firefox** 159.0 | ★★★★★★★★ | 14/14 acceptance suites passed |
-| <img src="docs/browser-logos/webkit.png" width="40" height="40" alt="WebKit logo"> | **WebKit** 27.2 | ★★★★★★★★ | 14/14 acceptance suites passed |
 
 The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL
 persistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;
@@ -53,875 +51,84 @@ results do not independently certify branded Chrome/Edge.
 [Results and reproduction](BROWSER_SUPPORT.md) · [Machine-readable evidence](BROWSER_TEST_RESULTS.json) · [Logo attribution](docs/browser-logos/NOTICE.md)
 <!-- browser-support:end -->
 
-**First run** shows a "what works in this browser" card whose every line is
-probed live (cross-origin isolation, SharedArrayBuffer, OPFS, service worker,
-cross-tab SW bridge) — the same list backs the "This device" tab in Help, so a
-visitor never has to guess why a capability is missing.
-
-**Start here:** [INSTALL.md](INSTALL.md) (launch paths) ·
-[MIGRATION.md](MIGRATION.md) (upgrading, storage compatibility) ·
-[SINGLEFILE_BUILD_REPORT.md](SINGLEFILE_BUILD_REPORT.md) ·
-[NODE_COMPATIBILITY_REPORT.md](NODE_COMPATIBILITY_REPORT.md) ·
-[FRAMEWORK_COMPATIBILITY_REPORT.md](FRAMEWORK_COMPATIBILITY_REPORT.md) ·
-[SECURITY_AUDIT.md](SECURITY_AUDIT.md) · [PERFORMANCE_REPORT.md](PERFORMANCE_REPORT.md)
-
-All five reports are generated by `npm run reports`, which re-measures the
-artifact, the export census, the differential suite and the test suite on the
-machine that runs it. They are snapshots, not marketing.
-
-`npm run release:candidate` packages the verified standalone HTML with a
-SHA-256 file, a complete local SDK package (ESM/types/adapters/docs/examples),
-LICENSE, [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), Terms of Service and
-a candidate-status notice. It intentionally does not publish anything: the
-product is proprietary (© Beyoneer XYZ team, see [LICENSE](LICENSE)), and the
-candidate stays private until the third-party notices have had a legal review
-and the browsers have had a real-device sign-off.
-
-The third-party notices cover all 12 embedded components (CodeMirror, xterm,
-esbuild-wasm and the Go runtime inside it, pako, semver, @noble/hashes,
-brotli-wasm and rust-brotli, Node.js `path`/`querystring`, Rollup's wasm parser).
-They are generated from `third_party/components.json` by
-`npm run notices`. `npm run verify` fails if a shipped artifact contains an
-unattributed script block, generated region or license banner, or if a vendored
-wasm binary stops matching its upstream sha256.
-
-```
-webnoder-standalone.html      the generated, self-verifying single-file release artifact
-o/site/index.html            the single-file app source (editor + runtime)
-o/runtime/worker-runtime.js  Node-compatible Web Worker runtime + concurrent npm installer
-o/runtime/stream-kit.js      streaming install kit (SHA-512, tar, gzip, byte ranges)
-o/runtime/frame-kernel.js    browser runtime kernel + SAB worker-pool package extractor
-o/embed/webnoder-kernel.js    drop-in headless embed bundle
-netlify.toml                 verified static deploy (publish = dist/site, COOP/COEP)
-o/site/coi-sw.js             service worker: isolation headers + offline shell + SW preview
-o/fixtures/                  starter projects
-test/                        Node test suite (installer, runtime, shell, CLI, crypto, DNS, build, tooling)
-tools/                       single-file sync + static checks + standalone build
-```
-
-## Quick start
-
-```bash
-npm test          # tests: installer, runtime, shell, CLI, crypto, DNS, polyfills, storage, deployment, standalone build and tooling
-npm run compat    # measured Node API coverage + the first missing exports per module
-npm run check     # static checks on the single file (scripts, ids, browser floor)
-npm run sync      # re-inline runtime sources + SW into o/site/index.html
-npm run verify    # sync --check, static checks, artifact --check, compat floor and the whole test suite
-npm run differential # behaviours compared snippet-by-snippet with the running Node
-npm run fidelity    # util.inspect/console/assert output, stack positions and error shapes vs pinned Node 22 output
-npm run build     # full rebuild: notices, embedded sources, SDK, standalone artifact, IDE
-npm run build:check # fail when any generated artifact is stale
-npm run build:standalone # build webnoder-standalone.html only
-npm run standalone:check # fail when the committed artifact is stale or tampered
-npm run standalone:smoke # boot the artifact on its own and run real commands
-npm run reports   # regenerate the five reports from measurements
-npm run release:candidate # build an integrity-checked internal bundle under dist/webnoder-candidate
-npm run deploy:headers # verify o/site/_headers matches netlify.toml (Cloudflare reads it)
-npm run serve:static # serve the deploy artifact with the Netlify headers on :8080
-npm run consumer:smoke # npm pack, install as a customer, import every entry point, tsc NodeNext + Bundler
-npm run version:check # package.json and every shipped version string agree (tools/version.mjs --set bumps all)
-npm run docs:check # every relative Markdown link and #anchor resolves
-```
-
-Requires Node 18.17+ for the test suite and build tooling (Node 22 LTS recommended).
-
-## Browser support
-
-| | Floor | Notes |
-| --- | --- | --- |
-| Chrome / Edge | 85 | Everything in this README works, including the service-worker preview and offline shell. |
-
-The floor is enforced, not aspirational: `npm run check` fails the build if the
-shipped bundle uses an unguarded language feature newer than the floor
-(`Object.hasOwn`, `String.prototype.replaceAll`, `Array.prototype.at`,
-`structuredClone`, `Promise.withResolvers`, `Array.fromAsync`,
-`Array.prototype.findLast`, `AbortSignal.timeout`). Platform features are not in
-that list because they are probed at boot and degrade with a visible reason
-rather than crashing: service worker, SharedArrayBuffer, OPFS,
-CompressionStream, IndexedDB/localStorage, WebCrypto.
-
-Release verification executes in **real headless Chromium** on every change:
-the full acceptance matrix plus the embed suite, and CI additionally gates
-Chromium with sandboxed iframes forced into their own process (the Chromium
-159 default). **Firefox 159** and **WebKit 27.2** (Safari's engine) pass all
-twelve acceptance suites in CI for the current bundle; their results in the table
-above are the CI reports, merged only because they match this exact SDK
-bundle and suite list. WebKit has been green in every CI run since its
-isolation fixes; Firefox in every run since one test race was fixed (run
-history in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md#current-evidence)). Safari's kernel frame cannot carry shared memory,
-so on COOP+COEP pages synchronous child processes (`execSync`, `spawnSync`,
-`execFileSync`) go through a relay worker. The `sync-process` suite proves that
-path in real WebKit. These are headless Linux engines, not branded Chrome/Edge
-or Safari on macOS/iOS.
-Results, causes and reproduction steps are in [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md).
-
-## Embedding the runtime in your own web IDE
-
-The IDE's runtime is also shipped as **one drop-in file**,
-`o/embed/webnoder-kernel.js` (5.6 MiB, generated from the application's own
-sources so it cannot drift). If you build your own HTML/CSS IDE, add one
-script tag and you get the virtual filesystem, `node`, `npm install` from the
-real registry, and virtual dev servers on an in-page loopback — with named
-errors (`EPERM`, `ENOSYS`, `EAGAIN`, `Unknown command: …`) for the things a
-page cannot do:
+## Quick look
 
 ```html
 <script src="webnoder-kernel.js"></script>
 <script>
   const kernel = WebNoderKernel.create();
   kernel.whenReady().then(async () => {
-    await kernel.writeFile('app.js', "console.log('hi from your own IDE');\n");
-    console.log(await kernel.run('node app.js'));
+    await kernel.writeFile('app.js', "console.log('hello from your IDE');\n");
+    const result = await kernel.run('node app.js'); // { code: 0, stdout: 'hello from your IDE\n', ... }
   });
 </script>
 ```
 
-The full API, the security model (sandboxed opaque-origin iframe, your page's
-CSP never needs `unsafe-eval`), the measured 16/16 headless-Chromium test
-suite and the honest list of limits are in **[EMBEDDING.md](EMBEDDING.md)**.
-`npm run embed:e2e` re-runs the suite; `npm run check` fails a release if the
-bundle is stale or breaks the browser floor.
+ES modules, TypeScript declarations and bundler packages are available too; see
+the [integration guide](WEB_IDE_INTEGRATION.md).
 
-## Two runtimes
+## Documentation
 
-| | Limited compatibility engine | Native browser-WASM profile |
-|---|---|---|
-| Where | worker inside the page | isolated origin (`PORT+1`) |
-| Node API | curated shim (`fs`, `net` loopback, `http`, `crypto`, `zlib`, `child_process` over workers, …) | portable Node build in WASM |
-| npm | streamed installer in the worker | real npm/pnpm inside the VM |
-| Needs | nothing | COOP/COEP, SharedArrayBuffer, JSPI |
+| For | Read |
+| --- | --- |
+| Building a web IDE or platform on WebNoder | [WEB_IDE_INTEGRATION.md](WEB_IDE_INTEGRATION.md) |
+| Every SDK method, event and error code | [API_REFERENCE.md](API_REFERENCE.md) |
+| Embedding details, security model, hosting needs | [EMBEDDING.md](EMBEDDING.md) |
+| How the runtime behaves: installs, preview, storage, terminal, compatibility, limits | [GUIDE.md](GUIDE.md) |
+| Private npm registries and SSO | [PRIVATE_REGISTRIES_AND_SSO.md](PRIVATE_REGISTRIES_AND_SSO.md) |
+| Checkpoints, backups and recovery | [WORKSPACE_RECOVERY.md](WORKSPACE_RECOVERY.md) |
+| Deploying, headers, building from source | [DEPLOYMENT.md](DEPLOYMENT.md) |
+| What changed, and breaking changes | [CHANGELOG.md](CHANGELOG.md) |
+| Known limits and remaining release gates | [ENTERPRISE_READINESS.md](ENTERPRISE_READINESS.md) |
+| Security model and reporting a vulnerability | [SECURITY.md](SECURITY.md) |
 
-The limited engine is always available. The native profile activates when the
-page is cross-origin isolated and the host serves the runtime origin.
+## Evidence
 
-## Installing big packages ("packets")
+Every push runs type checks, a packed-package consumer install, the full unit
+and integration suite, the Node.js differential and output-fidelity suites,
+and browser acceptance in Chromium, Firefox and WebKit. Results are recorded,
+not estimated:
 
-`registry size exceeded` came from buffering a whole tarball in one response.
-The installer now never holds a complete tarball:
+- [BROWSER_SUPPORT.md](BROWSER_SUPPORT.md) and
+  [BROWSER_TEST_RESULTS.json](BROWSER_TEST_RESULTS.json): browser results and
+  CI run history.
+- [NODE_COMPATIBILITY_REPORT.md](NODE_COMPATIBILITY_REPORT.md),
+  [FRAMEWORK_COMPATIBILITY_REPORT.md](FRAMEWORK_COMPATIBILITY_REPORT.md),
+  [PERFORMANCE_REPORT.md](PERFORMANCE_REPORT.md) and
+  [SECURITY_AUDIT.md](SECURITY_AUDIT.md): generated from measurements by
+  `npm run reports`.
 
-1. a single `Range: bytes=0-0` request per registry origin (cached for the
-   session) proves that ranges are honoured;
-2. the tarball is cut into 4 MiB byte ranges fetched by up to three parallel
-   requests, each retried and resumed from the last received byte;
-3. no total size is needed: the last packet arrives shorter than requested (or
-   the next offset is rejected with 416) and ends the stream. Browsers only
-   expose CORS-safelisted response headers, so `Content-Range` and
-   `Content-Length` are never required;
-4. packets are handed to gzip → tar → filesystem **strictly in order**, so peak
-   memory stays near `concurrency × segmentBytes` (about 12 MiB) regardless of
-   package size;
-5. SHA-512 is computed while streaming and checked before the transaction
-   commits; a mismatch rolls the whole install back;
-6. registries that ignore ranges fall back to a single stream automatically.
+**Honest limits.** WebNoder is Node.js-compatible, not Node.js. Native addons
+without a WebAssembly build, raw external sockets, host binaries and bash-only
+syntax do not work in a browser. Project code is not a hard CPU/heap
+sandbox. Browser evidence comes from headless Linux engines, not every device.
+The full list is in [ENTERPRISE_READINESS.md](ENTERPRISE_READINESS.md).
 
-Verified end-to-end against the live registry: `next@16.4.3` installs 10,152
-files / 186 MiB in about 28 s inside the worker. `node_modules` never enters the
-editor's source workspace; it is compressed into a dependency checkpoint and
-restored after a reload.
-
-## Private npm registries and single sign-on
-
-Installs can come from private registries (Artifactory, Nexus, GitHub
-Packages, GitLab, Azure Artifacts, CodeArtifact, Verdaccio), and users can sign
-in through your identity provider:
-
-- **Workspace `.npmrc`**: `@scope:registry`, `//host/:_authToken`, `${NPM_TOKEN}`,
-  plus `npm config`, `npm login --auth-token`, `npm logout`, `npm whoami` and
-  `npm ping`. Tokens are shown as `(protected)`.
-- **Host-managed registries**: `create({ registries: { default, scopes,
-  credentials, lock } })`. Credentials stay in your page; the workspace gets
-  only URLs, and `lock` stops workspace files from redirecting installs.
-- **Server registry proxy + SSO** (`webnoder/server`): `createRegistryProxy` adds
-  the registry token on your server, so it never reaches the browser.
-  `createOidcAuth` signs users in with Entra ID, Okta, Google, Auth0 or
-  Keycloak (PKCE, group rules). SAML works through Cloudflare Access or Google
-  IAP via `cloudflareAccess()` / `googleIap()`.
-
-Guide: [PRIVATE_REGISTRIES_AND_SSO.md](PRIVATE_REGISTRIES_AND_SSO.md).
-
-## Preview: native modules where it is safe, a rewriting loader everywhere else
-
-Two preview paths exist and the IDE chooses between them per page load.
-
-**Same-origin service worker (default on loopback).** When the page is served
-from `localhost` / `127.0.0.1` / `::1` *and* a service worker is controlling the
-page, `o/site/coi-sw.js` turns the IDE origin into a proxy for the project's
-virtual dev ports. The preview frame is loaded from
-`/__webnoder_preview__/<port>/<path>`; the worker forwards each request to the
-open IDE tab, which answers it from the worker runtime's virtual loopback. Once
-a preview document has claimed its client, that client's root-relative
-subresources (`/src/main.js`, `/style.css`, `/logo.svg`) route to the same
-virtual port, so the page runs as a normal origin: ES modules load natively, Vite
-serves `/@vite/client`, assets stream as usual. For HTML documents the worker
-injects a small WebSocket shim that bridges `ws://` to the IDE tab over a
-`BroadcastChannel`; the tab feeds those frames into the same kernel upgrade path
-the srcdoc preview uses. The result is framework HMR — a Vite update reaching a
-real `import.meta.hot` handler and touching the DOM — without a reload or a
-rewritten transport.
-
-**Sandboxed `srcdoc` (deployed and non-loopback).** Everywhere else — every
-hosted deployment of the IDE, and any browser where the worker is not
-registered — the preview stays an opaque-origin `srcdoc` iframe and modules go
-through the rewriting loader (`o/runtime/preview-bridge.js`), with the same
-live-reload behaviour as before. The same worker is served from a static host,
-so a deployment that loses `/coi-sw.js` degrades to this path rather than
-failing.
-
-Why the split is deliberate: the service-worker path gives the project's code
-same-origin privileges on the IDE origin. That is fine for a developer running
-their own project on their own machine, and it is exactly what Nodepod-style
-previews do. It is not something to hand to a hosted multi-tenant IDE without a
-separate origin, so the gate is loopback-only and the deployed path keeps the
-sandboxed frame.
-
-Under either path the IDE's own live reload still runs for projects without a
-framework dev server:
-
-- every save marks the file changed; live reload waits for the write to settle
-  (500 ms web / 1500 ms native) and refreshes the preview;
-- the preview bridge captures scroll position, typed form values and focus
-  before the reload and restores them afterwards;
-- `node_modules`, `.webnoder`, build output and VCS directories are ignored so a
-  dependency install does not trigger a refresh storm;
-- the toggle in the preview header disables it, and the state chip shows
-  `Live` / `Manual`.
-
-Native browser-WASM dev servers keep their own framework HMR; the IDE does not
-interfere with it.
-
-## Storage, quotas and the "quota exceeded" error
-
-Next.js builds write 100–400 MiB of `.next` output. When that output was packed
-into the dependency checkpoint, the origin quota ran out and the runtime echoed
-the browser's own `QuotaExceededError` text as "Storage capacity quota
-exceeded". The fix is structural, not cosmetic:
-
-- checkpoints never include `.next`, `.nuxt`, `.output`, `dist`, `.cache`,
-  `.npm`, `.pnpm-store`, `coverage` or npm's staging directories — all of that
-  is rebuildable;
-- browser quota estimation reads `navigator.storage.estimate()`, computes an
-  explicit source budget and preflights large writes instead of silently
-  corrupting snapshots;
-- quota errors trigger garbage collection of rebuildable dependency
-  checkpoints and package caches, then retry once cleanly;
-- quota errors are reported once, in plain language, with the next step.
-
-The source workspace is no longer a fixed 64 MiB. It is half of whatever the
-origin can actually store — floored at 64 MiB and capped at 20 GiB — with a
-quarter of that per file and 20,000 entries. The number comes from
-`navigator.storage.estimate()` at boot, is enforced by the editor, the importer,
-the runtime filesystem, `statfs`/`df` and the browser kernel, and is printed by
-`storage df` with the quota it came from. Autosave stores one IndexedDB record
-per distinct file content (keyed by its SHA-256) plus a small manifest under
-`current`/`previous`, so a multi-gigabyte workspace never has to fit in a single
-value and a debounced save writes only the files that changed.
-
-The terminal exposes the same controls: `storage df` (usage, quota, policy,
-workspace size), `storage gc` (frees checkpoints, build output and stale
-mounts), `storage persist` (asks the browser for persistent storage). The IDE
-adds Help → Storage with the same numbers and buttons, and autosave or
-checkpoint writes that hit the quota point at it instead of failing silently.
-
-## Terminal
-
-The terminal is a POSIX-style shell built for the browser runtime:
-
-- quoting (`'…'`, `"…"`, backslash), `$VAR` / `${VAR}` / `$?` expansion and
-  `NAME=value command` prefixes;
-- command substitution (`$(cmd)` and backquotes, nestable, run when their
-  command runs) and integer arithmetic (`$((X * 2 + 1))`);
-- pipelines (`a | b`), redirection (`>`, `>>`, `<`, `2>`, `&>`, `2>&1`,
-  `1>&2`; merged streams keep their write order), here-documents (`<<EOF`,
-  `<<'EOF'`, `<<-EOF`) and here-strings (`<<< text`), `;` / newline / `&&` /
-  `||` sequencing, `&` background jobs and globbing (quote a pattern to
-  disable it). `NAME=$(cmd)` assignments are not word-split;
-- in a list, a failing command reports its error, sets `$?` (127 for an
-  unknown command) and the list goes on, as in `sh`; a line that ends in the
-  failure rejects, so `kernel.shell('cat missing')` still throws. Output that
-  is piped, redirected or captured carries no colour codes;
-- commands: `ls cat head tail wc grep sort uniq cut tr tee sed find stat du df
-  storage tree touch mkdir rm cp mv ln chmod echo printf seq basename dirname
-  realpath date sleep xargs env export unset source history time test [ true
-  false which command type read eval local shift curl wget clear`, plus the
-  runtime commands `node npm npx esbuild serve ps kill ports open close-port`;
-- `npm run <script>` executes package scripts through the same shell;
-- scripts: `sh script.sh a b` / `bash -c '…' name a b` (positional `$0`–`$9`,
-  `$#`, `$@`, `exit N`; `cd` and variables stay inside the child shell),
-  `source file`, comments and `set -e` / `-u` / `-x` / `-o pipefail`;
-- shell programming: `if`/`elif`/`else`, `for NAME [in WORDS]`,
-  `while`/`until`, `case … esac` (glob and `a|b` patterns), functions
-  (`name() { …; }`, `function name { … }`, `return`, `local`, `$1`–`$9`),
-  `{ …; }` groups, `( … )` subshells, `break`/`continue [n]`, `! cmd` and
-  `read [-r] [-p prompt] NAME…` (IFS splitting). Redirections and pipes apply
-  to a whole block: `done > log`, `done | sort`, `cat f | while read l; do …`,
-  `done < file` and here-documents. Lines ending in `&&`, `||` or `|` continue
-  on the next line, and loops yield so Ctrl+C / Stop interrupts
-  `while true`. Globs expand relative to the pattern (`*.txt` → `a.txt`) and
-  skip dotfiles unless the pattern starts with `.`;
-- `command --help` prints one-line usage. Bash-only syntax is not
-  implemented. C-style `for ((…))`, `(( … ))` commands, arrays (`a=(…)`),
-  `select` and job control (`jobs`, `fg`) fail with an explicit error;
-  brace expansion (`{a,b}`) and `$'…'` stay literal, as in POSIX `sh`. `"$@"` gives separate words in
-  `for` but one joined word elsewhere, and only `read` consumes a block's
-  stdin (`cat` inside `while read` sees the unread rest without consuming it).
-
-## How compatible is it, really?
-
-Measured, not asserted — the repository does not ask you to take a number on faith.
-`npm run compat` starts from **Node's own module list**, not from the modules the
-runtime happens to expose, compares every export with the running Node and prints
-a table:
+## Repository layout
 
 ```
-module               cover   runtime/node   first gaps
-crypto               100.0%      67 /67
-module               100.0%      32 /30
-...
-overall 100.0% of 1336 Node exports across 55 modules (55 implemented) on Node 22.22.3
-deprecated internals (_*): 0.0% of 53 exports across 11 modules, reported separately
+webnoder-standalone.html     the generated single-file reference IDE
+o/embed/                     the SDK: webnoder-kernel.js, ESM, types, adapters
+o/runtime/                   worker runtime, npm installer, kernel, preview bridge
+o/site/                      IDE source and the service worker (coi-sw.js)
+examples/                    web-ide.html (minimal IDE) and index.html (full app)
+test/                        unit, integration and browser acceptance suites
+tools/                       build, verification, reports and release tooling
+third_party/                 pinned third-party components and their licenses
 ```
 
-Scoring from Node's list is the point: an earlier revision iterated
-`Object.keys(CORE)`, so a builtin that was missing entirely — `console`, `dgram`,
-`repl`, `sys`, `trace_events`, `wasi` were all absent — simply vanished from the
-denominator instead of scoring zero. Those six are now implemented, `require()`
-agrees with `module.builtinModules`, and a module that stops existing can only
-make the number go *down*.
-
-All `1336` public Node exports across all `55` modules now exist on the exported
-surface (`100.0%`), including `crypto.X509Certificate` (PEM/DER certificate
-parsing, `subject`/`issuer`/`subjectAltName`/`infoAccess`, host/email/IP/issuer/private-key/signature
-checks, `toLegacyObject()`), `crypto.Certificate` (SPKAC `verifySpkac`,
-`exportPublicKey`, `exportChallenge`), `crypto.createECDH` (P-256/P-384/P-521
-with compressed/hybrid point codecs and `ECDH.convertKey`), and `crypto.scrypt`
-— compared against OpenSSL in `test/crypto.test.mjs` and
-`test/crypto-asymmetric.test.mjs`.
-
-Export coverage says a name exists; it does not say the output looks right.
-`npm run fidelity` checks what a developer actually reads in the terminal against
-output pinned from Node 22.22.3, byte for byte: `util.inspect` across two value
-corpora and 14 option sets, `console.log`, every `node:assert` message and diff
-(including the quoted source of a failing `assert.ok(...)`), deep-equality
-results, stack line/column positions (hashbang files and line 1 included) and
-the error shape of 78 common failures (`code`, `errno`, `syscall`, `path`,
-message). 86/86 checks and 1483/1483 output lines currently match; the known
-differences are listed in [NODE_COMPATIBILITY_REPORT.md](NODE_COMPATIBILITY_REPORT.md).
-`util.inspect`, deep equality and `node:assert` are adapted ports of Node's own
-`lib/` sources (MIT, attributed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
-
-The deprecated `_`-prefixed internals (`_http_agent`, `_stream_readable`, …) are
-Node's own implementation details, not API. The runtime does not ship them and
-does not advertise them in `builtinModules` — advertising a module that cannot be
-loaded is exactly the failure mode described above.
-
-The baseline (`o/compat/node-compat.json`) is committed and `npm run verify` fails
-if coverage drops, while `test/compat-report.test.mjs` fails if any single module
-gets worse. That makes the number a regression test instead of a slogan.
-
-Compatibility bugs fixed while closing the gap to 99.3%:
-
-- **`util.getSystemErrorName(-2)` returned `'ERRNO_-2'`** and `getSystemErrorMessage`
-  returned `'system error -2'`, so code that maps errno numbers to names (every
-  loader that prints a friendly `ENOENT`) got nonsense. There is now one libuv
-  errno table behind `util.getSystemErrorName`, `util.getSystemErrorMessage`,
-  `util.getSystemErrorMap()`, `os.constants.errno` and `os.constants.priority`,
-  so an errno can never disagree with itself, and `EWOULDBLOCK` still reports as
-  `EAGAIN` the way libuv does.
-- **`os.constants.errno` was an empty object** — `os.constants.errno.EACCES` was
-  `undefined`. It now carries the full table (85 names).
-- The deprecated-but-exported `util.is*` predicates (`isBuffer`, `isObject`,
-  `isPrimitive`, …), `util.toUSVString`, `util._extend` and
-  `process.loadEnvFile()` (dotenv parsing that never overwrites an existing
-  variable, exactly like Node) were missing entirely.
-
-The loader and the CLI surface had real defects too, each reproduced with a
-package from the registry before it was fixed:
-
-- **`readline` interfaces never emitted `'line'`.** `createInterface()` returned an
-  EventEmitter with a `question()` method and nothing else, so a CLI reading stdin
-  by line (`cat data | tool`, a REPL loop, `inquirer`) received nothing and hung.
-  It is now a real interface: CRLF-aware line buffering, `'line'`/`'close'`/
-  `'pause'`/`'resume'`, `question()`, async iteration, `setPrompt`/`prompt`, and
-  `readline/promises` with a promise-returning `question()` and `Readline`.
-- **`package.json` `"imports"` maps (`#internal` specifiers) did not resolve**, so
-  chalk, ora and `@babel/core` died with `Cannot find module '#ansi-styles'`.
-  `#name` specifiers now resolve through the nearest `package.json`, including
-  `*` patterns, and fail with Node's `ERR_PACKAGE_IMPORT_NOT_DEFINED`.
-- **Import attributes (`import data from './x.json' with { type: 'json' }`) were
-  left in the rewritten output**, producing a `SyntaxError` (cli-spinners, ora).
-- **Slash subpath builtins did not exist**: `require('path/win32')`,
-  `path/posix`, `util/types`, `stream/consumers` and `inspector/promises` all threw
-  `MODULE_NOT_FOUND` (execa imports `path/win32`). `path.win32` was also the posix
-  object with a different `sep`, so `path.win32.join()` returned forward slashes.
-- **`module._resolveFilename` was missing**, so `module-alias`-style patching threw.
-  `Module` now carries `_resolveFilename`, `_nodeModulePaths`, `_findPath`,
-  `_load`, `_extensions`, `_cache` (the real `require.cache`), `globalPaths`,
-  `constants`, `findPackageJSON`, `runMain` and the compile-cache/source-map
-  stubs, and `require()` resolves through `_resolveFilename` so a patch takes
-  effect.
-- **`process.env` did not coerce to strings.** `process.env.PORT = 3000` stayed a
-  number and `= undefined` vanished, unlike Node (`'3000'`, `'undefined'`);
-  `process.env = {...}` now replaces the object too.
-- **`process.browser` was `true`.** TypeScript checks it to decide whether it may
-  touch `fs`/`path`, so `require('typescript')` silently degraded to a version-only
-  stub and `createProgram()` crashed. Node defines no `process.browser`; the
-  runtime no longer does either, and typescript 5.9.3 compiles.
-- **`fs.glob`/`globSync` were missing and `path.matchesGlob` mishandled `**`** —
-  `src/**/*.js` did not match `src/a.js` (a globstar segment must match zero
-  directories). `fs.glob`, `fs.globSync`, `fs.exists`, `fchmod`, `fchown`,
-  `futimes`, `lutimes`, `chown`, `readv`/`writev`, `fsync`/`fdatasync` and
-  `openAsBlob` were added; `stat()` now reports the owner set by `chown`.
-- `events.listenerCount`/`getEventListeners`, `timers.active`/`enroll`/`unenroll`,
-  `async_hooks.asyncWrapProviders`, `buffer.File`/`resolveObjectURL`,
-  `process.getuid`/`getgroups`/`threadCpuUsage`/`finalization`/`assert` and the
-  `util._errnoException` family were missing from their modules. The compatibility
-  report also counts own property names on both sides now, so an existing but
-  non-enumerable member (`process.pid`) is no longer scored as absent.
-
-What the remaining behavioural boundaries actually are (export surface is 100.0% across all 55 Node modules):
-
-| Area | Status |
-|---|---|
-| `path`, `url`, `querystring`, `punycode`, `os`, `tty`, `readline`, `vm`, `perf_hooks`, `string_decoder`, `timers/promises`, `stream/promises` | complete export surface, behaviour implemented |
-| `events`, `stream`, `assert`, `buffer`, `module`, `worker_threads`, `net`, `fs/promises`, `child_process`, `fs`, `http`, `https` | 100% export surface; `fs` stores in virtual FS, `http`/`https` over virtual loopback, `worker_threads` runs real sibling workers with `SharedArrayBuffer` SPSC rings, and `child_process` supports both async (`spawn`/`exec`/`execFile`/`fork`) and COI sync (`spawnSync`/`execSync`/`execFileSync`) |
-| `crypto` | 100% export surface: hashing, HMAC, PBKDF2, HKDF, **scrypt**, random, in-house AES (CBC/CTR/CFB/OFB/GCM), RSA (PKCS#1 v1.5, PSS, OAEP), ECDSA, Ed25519, **ECDH** on P-256/384/521, key-pair generation for rsa/ec/ed25519/x25519, **`X509Certificate`** (PEM/DER), and **`Certificate`** (SPKAC); the rest (sync rsa-pss/DSA key generation, encrypted PEM) throws `ERR_CRYPTO_OPERATION_FAILED` / `ERR_OSSL_UNSUPPORTED` rather than returning wrong bytes |
-| `zlib` | 100% export surface: gzip/deflate/inflate round-trip through pako, Brotli (sync, async, streams) through embedded `brotli-wasm`; Zstd throws `ERR_ZLIB_UNAVAILABLE` |
-| `wasi` | Preview 1 WASI host (`args`, `environ`, `clock`, `random`, virtual-FS `fd_*`/`path_*`, `poll_oneoff` clocks & fds, `runChild`, SAB-backed memories); socket syscalls return `ENOSYS` |
-| `dns`, `tls`, `http2` | honest stubs with stable codes (`ENOTSUP` / DNS-over-HTTPS for `dns`); the browser cannot open raw sockets. Real networking needs the native browser-WASM profile or the host relay |
-| `inspector`, `domain`, `cluster` | minimal compatibility hosts: there is no debugger agent or multi-process cluster in a worker |
-
-Compatibility with **frameworks** is therefore bounded by three things, in order
-of impact: native addons (SWC/lightningcss/oxide, Turbopack), raw sockets, and
-real threads. Everything else — module resolution, ESM/CJS interop, bundler
-transforms, HTTP servers on loopback — is implemented.
-
-## HTTP over the virtual loopback
-
-`http.request` is a real `ClientRequest`, not a `fetch` wrapper. Requests to
-`localhost`/`127.0.0.1` are delivered straight to the `http.createServer` handler
-in the same worker, so a proxy inside the runtime can talk to a dev server inside
-the runtime without touching the network:
-
-```js
-const req = http.request({ port: 4000, path: '/api/items?limit=2', headers: { accept: 'application/json' } });
-req.setTimeout(5000, () => req.destroy(Object.assign(new Error('socket hang up'), { code: 'ETIMEDOUT' })));
-stream.pipe(req);            // body streaming, exactly as http-proxy-middleware does it
-req.on('response', res => res.pipe(process.stdout));
-```
-
-Node semantics covered by `test/http-loopback.test.mjs` (15 cases): header
-get/set/remove helpers, `auth` → Basic, `path`/`pathname`/`search` precedence,
-`'finish'` before `'response'`, stream piping into the request, custom status
-messages, `'timeout'` without an implicit destroy, `abort()` → `ECONNRESET`,
-`ECONNREFUSED` for closed ports, `https.request` over the same virtual
-transport, and `ServerResponse.assignSocket()`/`detachSocket()`. When the target port belongs to **another** virtual process (the
-usual case for `npm run dev`, where Vite runs in a child worker), the request is
-relayed through the kernel instead of failing, so a proxy in one process reaches
-a server in another. Non-loopback `https` still uses the browser stack, and the module now
-exports `STATUS_CODES` (all 63), `METHODS`, `maxHeaderSize`,
-`validateHeaderName`/`validateHeaderValue`, `Agent`, `globalAgent` and the
-platform's WHATWG `WebSocket` classes when present.
-
-## Framework matrix
-
-`npm run matrix` installs real frameworks from the npm registry into the virtual
-filesystem, boots them inside the worker runtime and records what happened. These
-are not mock packages: the tarballs, dependency trees and integrity metadata come
-from registry.npmjs.org, and each row runs the framework's own API. The latest
-run passes **43 / 43** checks across 2,314 installed packages (see
-[FRAMEWORK_COMPATIBILITY_REPORT.md](FRAMEWORK_COMPATIBILITY_REPORT.md) for the
-verbatim table and notes):
-
-| Framework / check | Version | What the smoke test does |
-|---|---|---|
-| express | 5.3.0 | `app.listen()` + `app.get()` route answered through the virtual HTTP client (query parsing included) |
-| koa | 3.3.0 | `app.callback()` mounted on `http.createServer`, JSON body via `ctx.body` |
-| fastify | 5.12.8 | `fastify.listen()`, route plugin loading, `fastify.close()` |
-| hono | 4.13.21 | `app.fetch(new Request(...))` with routing and `c.json()` |
-| nestjs | 12.6.0 | `@nestjs/core` + `@nestjs/platform-express` serving HTTP 200 on loopback |
-| react | 19.3.1 | `react-dom/server` `renderToString()` |
-| vue | 3.5.46 | `createSSRApp()` + `@vue/server-renderer` |
-| preact | 11.2.0 | `preact-render-to-string` — preact 11 is **ESM only** |
-| svelte | 5.59.1 | `svelte/compiler` compiles a component — ESM only, reached through a subpath export |
-| angular | 22.3.0 | `@angular/platform-server` `renderApplication()` SSR of a standalone component |
-| astro | 5.18.2 | static build emitting `dist/index.html` via Vite + esbuild WASM + Astro compiler (Astro 6 needs Node `>=22.23.4`) |
-| sveltekit | 2.70.4 | `svelte-kit sync` + Vite 7.3.8 + `@sveltejs/adapter-node` build (SvelteKit 3 / Rolldown thread pools excluded) |
-| remix | 2.17.5 | Remix v2 esbuild server build (`@remix-run/dev`) emitting the server bundle |
-| next | 15.5.29 | loads `next` and resolves native `@next/swc-linux-x64-gnu` to `@next/swc-wasm-nodejs` via the native-fallback map, compiling JSX via `transformSync` |
-| nuxt | 4.4.8 | bounded Nuxt 4 dev SSR: `loadNuxt` + `build(nuxt)` connects Vite-node over Unix socket IPC to Nitro in its virtual `worker_threads.Worker` and renders `app/app.vue` over loopback HTTP; Nuxt `>=4.5.0` needs Rolldown worker threads |
-| vite (+ 8 vite-* rows) | 6.4.6 | bounded Vite 6 coverage: Node API dev transform/serving, React dev/build, CLI `vite build`, and HMR WebSocket/invalidation using embedded WASM Rollup/esbuild |
-| esbuild | 0.28.2 / 0.25.12 WASM | embedded Go-WASM `esbuild` transforms TypeScript/JS through the bridged `fs` |
-| tailwind-4 / tailwind-3 | 4.3.5 / 3.4.19 | compiles CSS utilities (`@tailwindcss/postcss` and v3 PostCSS plugin) |
-| mocha, stylelint, chokidar, prettier, eslint | latest | test runner, CSS/JS linters, directory watcher, code formatter |
-| hapi | 21.4.13 | `Hapi.server()` + `server.start()` answering a real request through the virtual HTTP client |
-| socket.io | 4.8.4 | Engine.IO polling handshake (`/socket.io/?EIO=4&transport=polling`) returns a session id |
-| graphql | 17.1.0 | `buildSchema()` + `graphql()` executes `{ hello }` |
-| zod | 4.6.7 | schema parse accepts a valid payload and rejects an invalid one |
-| typescript | 5.9.3 | `transpileModule()` compiles TypeScript (typescript 7 is native-only, so the row pins `^5`) |
-| babel | 8.1.3 | `@babel/core` + `@babel/preset-react` transform JSX into `createElement` calls |
-| postcss | 8.5.33 | a plugin pipeline rewrites a declaration |
-| sass | 1.108.2 | `compileString()` compiles SCSS |
-| yargs | 18.2.0 | a real CLI parses `--port`/`--name` with type coercion |
-| chalk | 6.0.1 | ESM default export, resolved through the package's `#ansi-styles` **imports** map |
-| dotenv | 18.0.10 | reads a `.env` file into `process.env` |
-
-The result of the last run is committed to `o/compat/framework-matrix.json`
-(version, package count, what ran and the exact error when it fails), and
-`npm run matrix:check` fails if a framework that used to work stops working.
-When a package attempts to load a `.node` native addon, the resolver consults
-its native-fallback map (and `WEBNODER_NATIVE_FALLBACK` overrides) to redirect
-known binaries (such as `@next/swc-*` → `@next/swc-wasm-nodejs`) to an
-installed JS/WASM twin, or fails honestly with `ENOSYS` (`test/native-fallback.test.mjs`).
-
-Known limits, measured rather than hidden:
-
-- **Vite support is real but bounded.** The framework matrix runs Vite 6's
-  Node API (plus Vite 7.3.8 under SvelteKit) with embedded WASM Rollup/esbuild
-  providers: dev HTTP, TypeScript transforms, a production fixture build, React
-  integration, and virtual HMR transport/invalidation pass. `vite build` now
-  runs through a tested CLI compatibility path for a TypeScript entry and emits
-  a production bundle. Common options in that adapter are intentionally
-  limited; arbitrary CLI options, plugins, optimizeDeps and large projects are
-  not established. Unsupported options fail explicitly instead of being ignored.
-  Browser DOM HMR has been verified for one fixture (Vite 6, one CSS+SVG module
-  graph, loopback service-worker preview): an edit reaches `import.meta.hot` and
-  updates the DOM with no reload. Plugin fast-refresh (React/Vue), multi-module
-  update graphs and other frameworks' HMR clients remain unverified.
-- **`http` upgrade / WebSocket handshakes work on the virtual loopback, not
-  across a real socket.** An in-process duplex stands in for the TCP pair: the
-  client writes an RFC 6455 handshake, the server sees `'upgrade'` with one half
-  and the client reads `101` from the other. That is enough for a Vite HMR client
-  (verified in-browser) and for `ws`-style servers that do not inspect the
-  socket. What is missing is an OS socket: `getsockname()`/`remoteAddress` are
-  synthesized, backpressure and half-close are approximated, and a library that
-  needs the real descriptor will notice.
-- unmapped native addons (lightningcss native binaries, Turbopack, Rolldown WASI
-  thread pools) cannot run in the single-threaded worker runtime, and packages
-  checking the Node version see the disclosed `v22.22.3-webnoder` string.
-- **Blocking `Atomics.wait` in an in-realm worker thread fails fast.** Without
-  cross-origin isolation, a `worker_threads` Worker shares the runtime's one
-  thread, so an untimed wait could never be woken. It throws
-  `ERR_WEBNODER_ATOMICS_WAIT` instead of freezing the tab. Pools that wait that
-  way by default (tinypool, piscina) need `useAtomics: false`; vitest's own pool
-  already works (see *Heavy real-dependency stress* below).
-- **TypeScript 7 (the native Go compiler) is out of scope**: use the
-  `typescript@5`/`6` JavaScript compiler, which `tsc`, `ts-node`-style loaders
-  and the matrix use.
-- **Shell programming beyond POSIX sh blocks:** `if`/`for`/`while`/`until`/
-  `case`, functions, groups and subshells work (see *Terminal*), but C-style
-  `for ((…))`, `(( … ))`, arrays, `select`, job control, brace expansion and
-  `$'…'` do not. Put that logic in a `node` script.
-
-### Heavy real-dependency stress
-
-`npm run heavy-deps -- --group=<name>` installs the **latest** releases of
-widely used packages from the public npm registry into the runtime (booted the
-way the IDE boots it) and runs a behavioural check per area. Each check does
-real work, not just `require()`: HTTP round trips over the virtual network,
-crypto, worker threads, child processes, builds and test runs. Every check
-script also passes on real Node (the same files are the oracle).
-
-| Group | Direct deps | Checks | What runs |
-|---|---|---|---|
-| `backend` | 29 | 9 | express + helmet/cors/compression/rate-limit/multer, Apollo Server, ws, axios, JWT/bcrypt, joi/yup/ajv, winston/pino, nodemailer (stream transport), execa, passport |
-| `data` | 28 | 8 | sql.js, drizzle, kysely, knex, typeorm + class-validator, mongoose/pg/mysql2/ioredis protocol clients, date libraries, immer/zod/superjson/msgpackr/protobufjs, bullmq |
-| `documents` | 32 | 7 | pdf-lib, pdfkit, exceljs, xlsx, docx, jszip/archiver/tar/adm-zip/unzipper, markdown, cheerio/jsdom, template engines, CSV/XML/YAML, jimp, qrcode, katex |
-| `frontend-ssr` | 26 | 5 | React 19 SSR with router/query/redux/styled-components/emotion, Vue + pinia SSR, Svelte 5, Preact, Solid, MDX, i18next |
-| `cloud-sdk` | 24 | 5 | AWS S3/DynamoDB/SQS + presigner, Azure Blob, Google Cloud Storage, OpenAI, Anthropic, Stripe, Octokit, Slack, Sentry, OpenTelemetry, got/node-fetch/undici, gRPC (against local mocks) |
-| `tooling` | 27 | 2 + 9 commands | TypeScript, Babel, esbuild/SWC WASM, rollup, webpack, terser, PostCSS/Sass/Less, ESLint, Prettier, and **jest, vitest and mocha** running real test suites |
-
-`--only=a,b` runs selected checks and `--json=out.json` writes a machine-readable
-result. Run one group per process; a group's `node_modules` can be several
-hundred MB. Results of the last full run are in `BATTLE_TEST_REPORT.md`.
-
-### Template command sweep
-
-`node tools/run-all-commands.mjs --only=<template>` boots a fresh runtime per
-template and runs what a user would type: `npm install`, every package script
-(`start` after a `build`), the reported `npm start dev`, the template's own
-CLI commands and a battery of about 60 shell commands. Without `--only` it
-sweeps all 12 templates; give each heavy Next/Nuxt template its own process.
-Failures are written to `test/.run-all-failures/<group>-<template>.txt`.
-`WEBNODER_SWEEP_DEBUG=1` adds every runtime message (notices, kernel calls)
-to the report of a command that failed without output.
-
-The sweep runs in Node, where a program's child processes share one realm
-instead of getting their own worker, so it cannot reproduce a worker pool
-faithfully. Three rules keep it honest about that:
-
-- in a Next template, a command that left a server running is followed by a
-  fresh runtime (the same project files) before the next build, so the old
-  server cannot trip over the rebuild;
-- a Next build counts as finished only once `.next/BUILD_ID` and
-  `.next/export-marker.json` exist, not when the shell returns;
-- Next's page-data step runs in a jest-worker child. In the harness that
-  child shares the parent's realm and has no real IPC channel, so after
-  compiling, the build can wait forever at "Collecting page data" while the
-  shell has already returned 0. Such a build is recorded as a `LIMIT` with
-  the stage it reached, and `npm start` after it is skipped as a `LIMIT`. A
-  build that fails, or does not finish compiling, is a `FAIL`. The real
-  browser gives every process its own worker, and `npm run e2e:acceptance`
-  builds, rebuilds and starts both Next templates there.
-
-## ES modules
-
-`require()` of an ES module works, including ESM-only packages. The loader
-tokenizes the source (strings, template literals, comments and regex literals are
-handled, so `"import x"` inside a string is not touched), rewrites static
-`import`/`export` into CommonJS bindings and evaluates the result in a wrapper
-whose parameters cannot collide with module locals (`vite` declares its own
-`__dirname`).
-
-What the transform supports, all covered by `test/esm-loader.test.mjs`:
-
-- default, named, aliased and namespace imports; side-effect imports;
-  `export default` for values, functions and classes; `export { … }`,
-  `export { … } from`, `export * from`, `export * as ns from`;
-- `export const/let/var`, destructuring declarations (`export const { a, b: c,
-  ...rest }`, array patterns), `export function`, `export async function`,
-  `export class`, generators;
-- `import.meta` (`url`, `filename`, `dirname`, `resolve`) and dynamic `import()`
-  in both ESM and CommonJS files, resolved through the same virtual loader;
-- `package.json` `"type": "module"`, `.mjs`/`.cjs` extensions, `"exports"` maps
-  with conditions and `*` patterns (so `svelte/compiler` resolves), CommonJS ⇄
-  ESM interop in both directions, and circular graphs.
-
-Exported bindings are live through getters, so `export let counter` updates when
-the module mutates it, and load-time circular graphs (`export function`
-hoisting, bottom exports, `export *` re-exports) resolve once exports settle.
-Two deliberate limits: top-level `await` is rejected with Node's
-`ERR_REQUIRE_ASYNC_MODULE` code (there is no synchronous way to wait), and
-post-evaluation `export let` reassignments in a cycle update namespace objects
-but remain snapshotted for destructured named imports taken during loading.
-
-## Accessibility
-
-The IDE follows the WAI-ARIA Authoring Practices patterns for what it builds:
-
-- **File tree:** one Tab stop (roving tabindex). ↑/↓ move, ←/→ collapse,
-  expand or go to the parent, Home/End jump, Enter opens, Shift+F10 or the
-  Menu key opens file actions.
-- **Editor tabs:** the tab is the focusable control, labelled with unsaved
-  state. ←/→/Home/End switch, Delete closes, and the editor is a `tabpanel`
-  labelled by the active tab.
-- **Resizers:** window splitters with `aria-valuenow` and `aria-controls`.
-  Arrow keys resize, Home/End go to the limits.
-- **Quick open (Ctrl/⌘+P):** a combobox with `aria-activedescendant` over a
-  listbox.
-- **Dialogs:** native modal dialogs labelled by their heading, with focus
-  returned on close.
-- **Announcements:** runtime ready/error, command exit and npm install results
-  go to a polite live region.
-- **Terminal:** *Editor settings → Terminal screen reader mode* turns on
-  xterm's accessible output mirror.
-- **Display:** text meets 4.5:1 contrast, including dim (SGR 2) and coloured
-  terminal output, via `minimumContrastRatio`. Every focusable control shows a
-  focus ring. Forced-colors (Windows High Contrast) and reduced-motion styles
-  are included.
-
-`test/browser/ide-accessibility-e2e.cjs` runs axe-core (WCAG 2.2 A/AA plus best
-practices) on the workspace, the palette, all nine dialogs, a running project
-and a phone viewport. It also drives every pattern above with real key presses
-in Chromium, Firefox and WebKit, as part of the acceptance matrix.
-`test/ide-accessibility.test.mjs` guards the markup in `npm test`.
-
-Limits, stated plainly:
-
-- The code editor is CodeMirror 5 in `textarea` input mode, chosen for
-  mobile IME reliability. Screen readers get its text input but not the rich
-  structure a CodeMirror 6 editor would give. axe's
-  `scrollable-region-focusable` finding on `.CodeMirror-scroll` is the one
-  accepted exclusion: keyboard users scroll it with the caret.
-- Automated rules and scripted key presses catch only part of what real
-  assistive-technology users hit. No testing with NVDA, JAWS, VoiceOver or
-  TalkBack users has been done yet.
-
-## Offline shell
-
-`o/site/coi-sw.js` is one service worker doing two jobs, because a scope can only
-have one:
-
-1. injects COOP/COEP/CORP so the page becomes cross-origin isolated on any static
-   host (SharedArrayBuffer, JSPI, WASIX);
-2. caches the single-file shell (`webnoder-shell-v6`, network-first for
-   navigations, stale-while-revalidate for static assets) so the IDE, editor
-   and terminal still open with no network.
-
-What it caches is deliberately narrow, because the framework adapters let it
-control a host application (`Service-Worker-Allowed: /`): only GET navigations
-and static subresources (script, style, image, font, manifest, worker) inside
-its own scope, never with an `Authorization` header, never a response marked
-`no-store`, keyed by exact URL (so `?v=` cache busting works) and capped at 96
-entries. `fetch()`/XHR calls (your API), non-GET requests, registry traffic and
-`Range` requests always go to the network. The streaming installer owns the
-last two. Offline fallback reads only this worker's cache, never other caches
-on a shared origin. Preview cookies (service-worker previews) are mirrored to
-Cache Storage so a browser stopping the idle worker does not log the app out;
-post `{ type: 'clear-preview-cookies', port }` to the worker to clear them.
-The worker only obeys control messages (`status`, `clear-cache`,
-`clear-preview-cookies`, `skip-waiting`, `deregister`, `webnoder-sw-open`)
-from the IDE page itself: an in-scope window that is not a preview. A preview
-page runs your users' app code on the IDE origin, so its messages are ignored
-without a reply. It cannot unregister the worker, wipe the cache or cookies, or
-claim another tab's port routing.
-`offline status` / `offline clear` in the terminal report and rebuild the
-cache, and `WebNoder.status().offlineShell()` exposes it to the page.
-
-When `coi-sw.js` is not served (a lone copy of the HTML, or the
-`ide-input`/`react-api-ide` acceptance suites, which return 404 on purpose),
-registration fails with one console warning and the IDE keeps running with
-sandboxed previews. Subdomain previews (`previewOrigin` with `p{port}-{id}`
-labels) route every request on a `p<port>[-id].` host to that port, so do not
-host the IDE itself on a hostname whose first label looks like `p3000` or
-`p1-staging`.
-
-## Node compatibility
-
-The worker runtime aims at "modules load and common code paths work", not
-byte-for-byte Node:
-
-- `async_hooks` (`AsyncLocalStorage` scoped to the synchronous run, because a
-  worker has no async hooks to propagate through timers or awaits),
-  `AsyncResource`, `util.parseArgs`,
-  `util.isDeepStrictEqual`, `util.types`, `util.styleText`, `buffer.isUtf8`,
-  `buffer.atob/btoa`, `module.createRequire`/`builtinModules`/`isBuiltin`,
-  `url.fileURLToPath`/`pathToFileURL`, `path.posix`/`win32`, `vm.Script`,
-  `perf_hooks.PerformanceObserver` are implemented;
-- `child_process` runs through separate workers (8 processes), including both
-  async (`spawn`, `exec`, `execFile`, `fork`) and synchronous (`spawnSync`,
-  `execSync`, `execFileSync` via cross-worker `SharedArrayBuffer` +
-  `Atomics.wait` under cross-origin isolation, falling back cleanly to
-  `ERR_NOT_SUPPORTED` when COI is unavailable); `net` covers loopback TCP,
-  `http`/`https` speak the same virtual loopback (see below);
-- `crypto` includes a from-scratch AES core (CBC, ECB, CTR, CFB, OFB and GCM
-  with AAD and auth-tag verification), `Hash`/`Hmac` classes with `copy()`,
-  `crypto.hash`, `hkdf`, Miller-Rabin `checkPrime`/`generatePrime`, the eight
-  RFC modp Diffie-Hellman groups, `KeyObject`/`createSecretKey`,
-  `generateKey('aes'|'hmac')` and `getCipherInfo`, `X509Certificate` and
-  `Certificate` (SPKAC), plus **RSA** implemented on
-  BigInt: PEM/DER/JWK key parsing, PKCS#1 v1.5 signatures, PKCS#1 v1.5 and OAEP
-  encryption, all byte-identical to OpenSSL and asserted in
-  `test/crypto.test.mjs` (ciphers) and `test/crypto-asymmetric.test.mjs` (keys,
-  signatures, encryption, X.509/SPKAC);
-- `dns` and `dns/promises` resolve over DNS-over-HTTPS, because a browser cannot
-  open a UDP socket: `resolve4/6`, `resolveMx/Txt/Caa/Srv/Soa/Tlsa/Naptr/Ns/Ptr`,
-  `resolveAny`, `reverse`, `lookupService`, `lookup` and `Resolver.setServers`
-  all return Node-shaped records (`test/dns.test.mjs`);
-- `worker_threads` runs real sibling Web Workers orchestrated by `frame-kernel`
-  (up to `16` concurrent threads under cross-origin isolation with SPSC
-  `SharedArrayBuffer` ring mailboxes, `MessageChannel`/`MessagePort` transfer,
-  `BroadcastChannel`, `getEnvironmentData`/`setEnvironmentData`, `SHARE_ENV`,
-  and `postMessageToThread`, falling back to `postMessage` when `SharedArrayBuffer`
-  is unavailable); `dgram` is a virtual UDP bus that delivers to sockets bound
-  in the same runtime and answers `ENOTSUP` for anything leaving the browser;
-- a program run from the terminal gets Node's exit lifecycle. `beforeExit`
-  fires when it runs out of work, and again after each round of work its
-  listeners schedule. Then `exit` fires with the final code: a listener can
-  still set `process.exitCode` or call `process.exit()`, and an uncaught error
-  skips `beforeExit`. An unreferenced `Worker` does not keep the program alive
-  and ends with it. A program that leaves a server listening keeps running in
-  the background, so it gets neither event (`test/node-parity-regressions.test.mjs`
-  compares all of this with real Node);
-- no native addons and no `node:test` reporter runner (the `test` module
-  surface exists and `describe`/`it`/`assert` drive the shell's own test
-  command).
-
-Anything unsupported throws an explicit `Error` with a stable `code` instead of
-failing silently. `crypto.scrypt`/`scryptSync` (RFC 7914 Salsa20/8 + BlockMix),
-`crypto.createECDH` (P-256, P-384, P-521, with compressed/hybrid point codecs and
-`ECDH.convertKey`), `crypto.X509Certificate`, and `crypto.Certificate` are
-implemented in-house and compared with OpenSSL, as are RSA (PKCS#1 v1.5, PSS,
-OAEP), ECDSA and Ed25519 signing, and key generation for `rsa`, `ec`,
-`ed25519` and `x25519` (sync and async). The asymmetric gaps that remain are
-sync `rsa-pss` and DSA key generation and encrypted PEM keys. Brotli runs
-through embedded `brotli-wasm`; Zstd fails with `ERR_ZLIB_UNAVAILABLE` and the
-reason instead of a wrong result.
-
-## The release artifact
-
-`webnoder-standalone.html` is built, not hand-maintained:
-
-```bash
-node tools/build-standalone.mjs          # write the artifact
-node tools/build-standalone.mjs --check  # stale/tampered/missing asset -> exit 1
-node tools/standalone-smoke.mjs          # verify + boot + run commands, artifact only
-```
-
-The document carries a `<script id="webnoder-build-manifest">` block listing every
-embedded source and native asset with its sha256, the anchors, and the three
-references it cannot embed (`coi-sw.js`, `/native-kernel.mjs`,
-`/node_modules/@wasmer/sdk/`). Builds are byte-for-byte reproducible. See
-[SINGLEFILE_BUILD_REPORT.md](SINGLEFILE_BUILD_REPORT.md) for the current sizes,
-hashes and the verification transcript.
-
-## Running on a browser that is not your dev machine
-
-`test/degraded-browser.test.mjs` boots the same single file with the globals a
-constrained worker does not have — no `fetch`, no `crypto`/`crypto.subtle`, no
-`CompressionStream`, no `SharedArrayBuffer`, no `caches`/`localStorage`/`indexedDB`,
-no `navigator` — and then writes files, runs a script through the terminal,
-serves a virtual HTTP request, compresses with gzip/deflate and hashes with
-SHA-256/HMAC. What cannot work there fails by name (`ENOTSUP` for a missing
-CSPRNG, `ENETUNREACH` for a missing network) rather than with a `ReferenceError`
-at import time.
-
-`test/node-prefix.test.mjs` and `test/developer-apps.test.mjs` cover the other
-half: `require('fs')` and `require('node:fs')` are the same object,
-`module.builtinModules` matches the running Node's public list, and real programs
-— a routed JSON API, a CLI that reads argv and piped stdin, a stream pipeline
-into gzip, an HMAC-signed token, an ESM entry with top-level `await`, a timer
-queue — are written into the virtual project and run with `node app.js`.
-
-## Deployment
-
-### Netlify (verified static deployment)
-
-The Git repository-root `netlify.toml` sets base `WebNoder`. The build
-checks generated artifacts and stages only the public IDE, SDK, connected
-example and isolation/offline worker into `dist/site`. Visit `/` for the IDE
-and `/examples/` for the connected demo. Repository-subpath example links are
-preserved with redirects; the example's SDK URL is also relative.
-
-See [DEPLOYMENT.md](DEPLOYMENT.md) for settings, local verification, and shared
-loading-screen lifecycle details. Keep COOP/COEP response headers enabled for
-cross-origin isolation; without them the runtime uses its limited profile.
-No new service-worker routing is required by the loading UI.
-
-### Opening the file directly
-
-`o/site/index.html` (and `webnoder-standalone.html`) is a real single file: you
-can download it and open it from disk. A `file://` page has an opaque origin,
-though, so service workers are unavailable (no isolation headers) and `worker_threads`
-runs in virtual fallback mode.
-
-### Local static verification
-
-```bash
-npm run serve:static        # http://localhost:8080
-```
-
-`npm run serve:static` stages and serves `dist/site` with the exact COOP/COEP/CORP headers from
-`netlify.toml`, matching Netlify and Cloudflare Pages production behaviour.
-
-## Limits
-
-- install budgets: 64 MiB compressed / 256 MiB unpacked per package, 512 MiB and
-  2,048 packages per graph, 64 MiB per file;
-- dependency checkpoints: 128 MiB compressed per project;
-- source workspace: half of the origin quota, floored at 64 MiB and capped at
-  20 GiB, with a quarter of that per file (16 MiB floor, 256 MiB ceiling) and
-  20,000 entries;
-- preview request bodies: 1 MiB, preview pages: 16 MiB;
-- three resident process groups; extra groups wait.
-
-The source workspace is measured, not guessed: the editor, the ZIP importer,
-`df`/`statfs`, the runtime filesystem and the browser kernel all read one rule
-(`npm test` compares the two copies of it). Each file also has to become one
-IndexedDB value, so the per-file ceiling stops at 256 MiB, well below V8's
-~512 MiB string limit. Autosave stores one record per distinct file content,
-keyed by SHA-256, plus a small manifest — a 20 GiB workspace no longer has to
-fit in a single value, and a debounced save only rewrites what changed. When a
-browser reports no quota (some private browsing modes) the budget stays at
-the historical 64 MiB, so nothing regresses.
-
-The rest are deliberate: they turn an out-of-memory crash into a clear message.
+## Legal
+
+WebNoder © Beyoneer XYZ team. All rights reserved. See [LICENSE](LICENSE),
+[LICENSING.md](LICENSING.md), [TERMS_OF_SERVICE.md](TERMS_OF_SERVICE.md) and
+[LEGAL.md](LEGAL.md) (trademarks, copyright and takedown notices).
+
+WebNoder builds on open-source components (CodeMirror, xterm.js, esbuild,
+pako, semver, @noble/hashes, brotli-wasm, parts of Node.js and Rollup), all
+under permissive licenses. Their credits and full license texts are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Node.js® is a registered trademark of the OpenJS Foundation. WebNoder is not
+affiliated with, endorsed by or sponsored by the OpenJS Foundation. Other
+names and logos are trademarks of their respective owners and identify tested
+compatibility only.

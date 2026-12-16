@@ -73,8 +73,8 @@ export const REQUIRED_ANCHORS = [
 ];
 
 /* External references that are *allowed* because the browser genuinely needs a
- * same-origin file for them. Everything else has to be embedded. Keep this list
- * in sync with SINGLEFILE_BUILD_REPORT.md — the report prints it verbatim. */
+ * same-origin file for them. Everything else has to be embedded. The build
+ * manifest inside the artifact lists them. */
 export const ALLOWED_EXTERNAL = [
   { reference: 'coi-sw.js', why: 'service workers can only be registered from a same-origin script URL; the app degrades cleanly when it is absent' },
 ];

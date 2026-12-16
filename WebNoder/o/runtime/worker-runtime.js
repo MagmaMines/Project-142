@@ -21424,7 +21424,7 @@ function shellHelpText() {
 function shellFullHelpText() {
   const P = PRESENT;
   const lines = [
-    P.style('WebNoder 3.0 · Browser Node.js & Vite workspace runtime', 'bold', 'cyan'),
+    P.style('WebNoder 3.0 · Node.js-compatible browser runtime for Vite workspaces', 'bold', 'cyan'),
     '',
     P.style('Run code', 'bold'),
     P.bullet('node <file> | node -e "code" | node -p "expression"'),

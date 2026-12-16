@@ -501,3 +501,9 @@ output and exit codes of `run()`, not as SDK exceptions.
   an explicit user action, not a silent fallback.
 - Missing native modules/OS commands/raw external sockets are unsupported
   capabilities, not something docs or a wrapper can turn into a full OS.
+
+---
+
+Node.js® is a registered trademark of the OpenJS Foundation. WebNoder is an
+independent Node.js-compatible runtime and is not affiliated with or endorsed
+by the OpenJS Foundation. See [LEGAL.md](LEGAL.md).

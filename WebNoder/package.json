@@ -91,7 +91,19 @@
     "WORKSPACE_RECOVERY.md",
     "DEPLOYMENT.md",
     "ENTERPRISE_READINESS.md",
-    "PRIVATE_REGISTRIES_AND_SSO.md"
+    "PRIVATE_REGISTRIES_AND_SSO.md",
+    "LICENSING.md",
+    "SUPPORT_AND_SLA.md",
+    "LEGAL.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "GUIDE.md",
+    "NODE_COMPATIBILITY_REPORT.md",
+    "FRAMEWORK_COMPATIBILITY_REPORT.md",
+    "SECURITY_AUDIT.md",
+    "PERFORMANCE_REPORT.md",
+    "docs/legal/LICENSE_CERTIFICATE_TEMPLATE.md",
+    "docs/browser-logos/NOTICE.md"
   ],
   "exports": {
     ".": {
