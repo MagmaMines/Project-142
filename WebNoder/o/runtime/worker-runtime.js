@@ -6884,6 +6884,8 @@ function cloneSameRealmValue(value, transferList, map = new WeakMap()) {
 }
 
 class NodeMessagePort extends EventEmitter {
+  /* Node's native MessagePort has no enumerable own state, so JSON (IPC 'json' serialization) sees {}. */
+  toJSON() { return {}; }
   constructor(nativePort = null, opts = {}) {
     super();
     this._native = nativePort || null;
@@ -9150,118 +9152,328 @@ let pendingQuestion = null;
   const NODE_CONSTANT_VALUES = {"defaultCipherList":"TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA","defaultCoreCipherList":"TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA","RTLD_LAZY":1,"RTLD_NOW":2,"RTLD_GLOBAL":256,"RTLD_LOCAL":0,"RTLD_DEEPBIND":8,"E2BIG":7,"EACCES":13,"EADDRINUSE":98,"EADDRNOTAVAIL":99,"EAFNOSUPPORT":97,"EAGAIN":11,"EALREADY":114,"EBADF":9,"EBADMSG":74,"EBUSY":16,"ECANCELED":125,"ECHILD":10,"ECONNABORTED":103,"ECONNREFUSED":111,"ECONNRESET":104,"EDEADLK":35,"EDESTADDRREQ":89,"EDOM":33,"EDQUOT":122,"EEXIST":17,"EFAULT":14,"EFBIG":27,"EHOSTUNREACH":113,"EIDRM":43,"EILSEQ":84,"EINPROGRESS":115,"EINTR":4,"EINVAL":22,"EIO":5,"EISCONN":106,"EISDIR":21,"ELOOP":40,"EMFILE":24,"EMLINK":31,"EMSGSIZE":90,"EMULTIHOP":72,"ENAMETOOLONG":36,"ENETDOWN":100,"ENETRESET":102,"ENETUNREACH":101,"ENFILE":23,"ENOBUFS":105,"ENODATA":61,"ENODEV":19,"ENOENT":2,"ENOEXEC":8,"ENOLCK":37,"ENOLINK":67,"ENOMEM":12,"ENOMSG":42,"ENOPROTOOPT":92,"ENOSPC":28,"ENOSR":63,"ENOSTR":60,"ENOSYS":38,"ENOTCONN":107,"ENOTDIR":20,"ENOTEMPTY":39,"ENOTSOCK":88,"ENOTSUP":95,"ENOTTY":25,"ENXIO":6,"EOPNOTSUPP":95,"EOVERFLOW":75,"EPERM":1,"EPIPE":32,"EPROTO":71,"EPROTONOSUPPORT":93,"EPROTOTYPE":91,"ERANGE":34,"EROFS":30,"ESPIPE":29,"ESRCH":3,"ESTALE":116,"ETIME":62,"ETIMEDOUT":110,"ETXTBSY":26,"EWOULDBLOCK":11,"EXDEV":18,"PRIORITY_LOW":19,"PRIORITY_BELOW_NORMAL":10,"PRIORITY_NORMAL":0,"PRIORITY_ABOVE_NORMAL":-7,"PRIORITY_HIGH":-14,"PRIORITY_HIGHEST":-20,"SIGHUP":1,"SIGINT":2,"SIGQUIT":3,"SIGILL":4,"SIGTRAP":5,"SIGABRT":6,"SIGIOT":6,"SIGBUS":7,"SIGFPE":8,"SIGKILL":9,"SIGUSR1":10,"SIGSEGV":11,"SIGUSR2":12,"SIGPIPE":13,"SIGALRM":14,"SIGTERM":15,"SIGCHLD":17,"SIGSTKFLT":16,"SIGCONT":18,"SIGSTOP":19,"SIGTSTP":20,"SIGTTIN":21,"SIGTTOU":22,"SIGURG":23,"SIGXCPU":24,"SIGXFSZ":25,"SIGVTALRM":26,"SIGPROF":27,"SIGWINCH":28,"SIGIO":29,"SIGPOLL":29,"SIGPWR":30,"SIGSYS":31,"UV_FS_SYMLINK_DIR":1,"UV_FS_SYMLINK_JUNCTION":2,"O_RDONLY":0,"O_WRONLY":1,"O_RDWR":2,"UV_DIRENT_UNKNOWN":0,"UV_DIRENT_FILE":1,"UV_DIRENT_DIR":2,"UV_DIRENT_LINK":3,"UV_DIRENT_FIFO":4,"UV_DIRENT_SOCKET":5,"UV_DIRENT_CHAR":6,"UV_DIRENT_BLOCK":7,"S_IFMT":61440,"S_IFREG":32768,"S_IFDIR":16384,"S_IFCHR":8192,"S_IFBLK":24576,"S_IFIFO":4096,"S_IFLNK":40960,"S_IFSOCK":49152,"O_CREAT":64,"O_EXCL":128,"UV_FS_O_FILEMAP":0,"O_NOCTTY":256,"O_TRUNC":512,"O_APPEND":1024,"O_DIRECTORY":65536,"O_NOATIME":262144,"O_NOFOLLOW":131072,"O_SYNC":1052672,"O_DSYNC":4096,"O_DIRECT":16384,"O_NONBLOCK":2048,"S_IRWXU":448,"S_IRUSR":256,"S_IWUSR":128,"S_IXUSR":64,"S_IRWXG":56,"S_IRGRP":32,"S_IWGRP":16,"S_IXGRP":8,"S_IRWXO":7,"S_IROTH":4,"S_IWOTH":2,"S_IXOTH":1,"F_OK":0,"R_OK":4,"W_OK":2,"X_OK":1,"UV_FS_COPYFILE_EXCL":1,"COPYFILE_EXCL":1,"UV_FS_COPYFILE_FICLONE":2,"COPYFILE_FICLONE":2,"UV_FS_COPYFILE_FICLONE_FORCE":4,"COPYFILE_FICLONE_FORCE":4,"OPENSSL_VERSION_NUMBER":810549344,"SSL_OP_ALL":2147485776,"SSL_OP_ALLOW_NO_DHE_KEX":1024,"SSL_OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION":262144,"SSL_OP_CIPHER_SERVER_PREFERENCE":4194304,"SSL_OP_CISCO_ANYCONNECT":32768,"SSL_OP_COOKIE_EXCHANGE":8192,"SSL_OP_CRYPTOPRO_TLSEXT_BUG":2147483648,"SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS":2048,"SSL_OP_LEGACY_SERVER_CONNECT":4,"SSL_OP_NO_COMPRESSION":131072,"SSL_OP_NO_ENCRYPT_THEN_MAC":524288,"SSL_OP_NO_QUERY_MTU":4096,"SSL_OP_NO_RENEGOTIATION":1073741824,"SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION":65536,"SSL_OP_NO_SSLv2":0,"SSL_OP_NO_SSLv3":33554432,"SSL_OP_NO_TICKET":16384,"SSL_OP_NO_TLSv1":67108864,"SSL_OP_NO_TLSv1_1":268435456,"SSL_OP_NO_TLSv1_2":134217728,"SSL_OP_NO_TLSv1_3":536870912,"SSL_OP_PRIORITIZE_CHACHA":2097152,"SSL_OP_TLS_ROLLBACK_BUG":8388608,"ENGINE_METHOD_RSA":1,"ENGINE_METHOD_DSA":2,"ENGINE_METHOD_DH":4,"ENGINE_METHOD_RAND":8,"ENGINE_METHOD_EC":2048,"ENGINE_METHOD_CIPHERS":64,"ENGINE_METHOD_DIGESTS":128,"ENGINE_METHOD_PKEY_METHS":512,"ENGINE_METHOD_PKEY_ASN1_METHS":1024,"ENGINE_METHOD_ALL":65535,"ENGINE_METHOD_NONE":0,"DH_CHECK_P_NOT_SAFE_PRIME":2,"DH_CHECK_P_NOT_PRIME":1,"DH_UNABLE_TO_CHECK_GENERATOR":4,"DH_NOT_SUITABLE_GENERATOR":8,"RSA_PKCS1_PADDING":1,"RSA_NO_PADDING":3,"RSA_PKCS1_OAEP_PADDING":4,"RSA_X931_PADDING":5,"RSA_PKCS1_PSS_PADDING":6,"RSA_PSS_SALTLEN_DIGEST":-1,"RSA_PSS_SALTLEN_MAX_SIGN":-2,"RSA_PSS_SALTLEN_AUTO":-2,"TLS1_VERSION":769,"TLS1_1_VERSION":770,"TLS1_2_VERSION":771,"TLS1_3_VERSION":772,"POINT_CONVERSION_COMPRESSED":2,"POINT_CONVERSION_UNCOMPRESSED":4,"POINT_CONVERSION_HYBRID":6};
   for (const [key, value] of Object.entries(NODE_CONSTANT_VALUES)) if (!(key in CORE.constants)) CORE.constants[key] = value;
 
-  // node:test — a real, small runner so packages can `import test from 'node:test'`.
-  const testModule = function test(name, options, callback) { return CORE.test.runTestCase(name, options, callback); };
-  const suites = [];
-  const results = { passed: 0, failed: [], skipped: 0 };
-  const hooks = { before: [], after: [], beforeEach: [], afterEach: [] };
-  const currentSuite = () => suites[suites.length - 1];
-  testModule.runTestCase = (name, options, callback) => {
-    if (typeof options === 'function') { callback = options; options = {}; }
-    const record = { name: String(name || '(anonymous)'), options: options || {}, subtests: [] };
-    if (record.options.skip) record.skipped = true;
-    if (record.options.todo) record.todo = true;
-    if (record.options.only) record.only = true;
-    const suite = currentSuite();
-    if (!suite) testModule._root.push(record);
-    else suite.tests.push(record);
-    record.callback = callback;
-    return record;
+  // node:test — a real runner. Tests registered while a program loads run on
+  // their own once the entry module has evaluated (as in Node), results stream
+  // through the spec / tap / dot reporters, and any failure sets
+  // process.exitCode = 1. `node --test` (runNodeTestCli) feeds it discovered
+  // files in one process, like Node's --experimental-test-isolation=none.
+  const testModule = function test(name, options, callback) { return testRegister('test', [name, options, callback]); };
+  const T = { seq: null, root: null, stack: [], scheduled: false, draining: null, manual: false, config: {}, totals: null, failures: [], suiteFailed: false };
+  const newSuite = (name, options, parent) => ({ kind: 'suite', name: String(name), options: options || {}, parent, children: [], hooks: { before: [], after: [], beforeEach: [], afterEach: [] }, ready: null, error: null });
+  const testResetState = (config = {}) => {
+    T.root = newSuite('<root>', {}, null); T.stack = []; T.scheduled = false; T.draining = null; T.manual = false; T.config = config; T.failures = []; T.suiteFailed = false;
+    T.totals = { tests: 0, suites: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0 };
   };
-  testModule._root = [];
-  testModule.describe = testModule.suite = (name, options, callback) => {
-    if (typeof options === 'function') { callback = options; options = {}; }
-    const parent = currentSuite();
-    const suite = { name: String(name), tests: [], suites: [], options: options || {}, parent };
-    if (suite.options.skip) suite.skipped = true;
-    if (suite.options.only) suite.only = true;
-    (parent ? parent.suites : testModule._root).push(suite);
-    suites.push(suite);
-    try { callback?.(); } finally { suites.pop(); }
-    return suite;
+  const testEnsureState = () => { let seq = 0; try { seq = entrySeq; } catch { /* runtime initialising */ } if (T.root === null || T.seq !== seq) { T.seq = seq; testResetState(); } };
+  const testParseArgs = (name, options, fn) => {
+    if (typeof name === 'function') { fn = name; options = {}; name = fn.name || '<anonymous>'; }
+    else if (name !== null && typeof name === 'object') { fn = options; options = name; name = (typeof fn === 'function' && fn.name) || '<anonymous>'; }
+    if (typeof options === 'function') { fn = options; options = {}; }
+    return { name: String(name === undefined ? '<anonymous>' : name), options: options || {}, fn };
   };
-  testModule.describe.only = (name, options, callback) => {
-    if (typeof options === 'function') { callback = options; options = {}; }
-    return testModule.describe(name, Object.assign({}, options, { only: true }), callback);
+  const testSchedule = () => {
+    if (T.scheduled || T.manual) return;
+    T.scheduled = true;
+    deferTracked(() => { if (!T.manual) trackHostWork(testDrain()); }, 0);
   };
-  testModule.describe.skip = (name, options, callback) => {
-    if (typeof options === 'function') { callback = options; options = {}; }
-    return testModule.describe(name, Object.assign({}, options, { skip: true }), callback);
+  function testRegister(kind, args, extra) {
+    testEnsureState();
+    const { name, options, fn } = testParseArgs(...args);
+    const opts = Object.assign({}, options, extra || {});
+    const parent = T.stack[T.stack.length - 1] || T.root;
+    if (kind === 'suite') {
+      const suite = newSuite(name, opts, parent);
+      parent.children.push(suite);
+      T.stack.push(suite);
+      try {
+        const value = typeof fn === 'function' ? fn.call(suite, { name: suite.name, signal: new AbortController().signal }) : undefined;
+        if (value && typeof value.then === 'function') suite.ready = Promise.resolve(value).catch(error => { suite.error = error; });
+      } catch (error) { suite.error = error; }
+      finally { T.stack.pop(); }
+      testSchedule();
+      return suite.ready || Promise.resolve();
+    }
+    parent.children.push({ kind: 'test', name, options: opts, fn, parent, subtests: [] });
+    testSchedule();
+    return Promise.resolve();
+  }
+  testModule.describe = testModule.suite = (name, options, callback) => testRegister('suite', [name, options, callback]);
+  testModule.test = testModule.it = testModule;
+  for (const [mod, kind] of [['skip', { skip: true }], ['todo', { todo: true }], ['only', { only: true }]]) {
+    testModule[mod] = (name, options, callback) => testRegister('test', [name, options, callback], kind);
+    testModule.describe[mod] = (name, options, callback) => testRegister('suite', [name, options, callback], kind);
+  }
+  for (const hook of ['before', 'after', 'beforeEach', 'afterEach']) {
+    testModule[hook] = callback => { testEnsureState(); if (typeof callback === 'function') (T.stack[T.stack.length - 1] || T.root).hooks[hook].push(callback); };
+  }
+  Object.defineProperty(testModule, '_root', { configurable: true, enumerable: false, get() { testEnsureState(); return T.root.children; } });
+  testModule._drain = () => { testEnsureState(); return testDrain(); };
+  testModule._configure = config => { testEnsureState(); T.config = Object.assign({}, T.config, config || {}); };
+
+  const testAncestors = suite => { const list = []; for (let s = suite; s; s = s.parent) list.unshift(s); return list; };
+  const testFullName = node => {
+    const names = [];
+    for (let n = node; n; n = n.owner || n.parent) if (n !== T.root && n.name !== '<root>') names.unshift(n.name);
+    return names.join(' > ');
   };
-  testModule.it = testModule.test = testModule;
-  for (const hook of ['before', 'after', 'beforeEach', 'afterEach']) testModule[hook] = callback => { if (typeof callback === 'function') hooks[hook].push(callback); };
-  testModule.skip = (name, options, callback) => { const record = testModule.runTestCase(name, options, callback); record.skipped = true; return record; };
-  testModule.todo = (name, options, callback) => { const record = testModule.runTestCase(name, options, callback); record.skipped = true; record.todo = true; return record; };
-  testModule.only = (name, options, callback) => { const record = testModule.runTestCase(name, options, callback); record.only = true; return record; };
+  const testWithTimeout = (promise, ms) => {
+    if (!(Number(ms) > 0) || !Number.isFinite(Number(ms))) return promise;
+    let timer;
+    const timeout = new Promise((_, reject) => { timer = runtimeNativeSetTimeout(() => reject(Object.assign(new Error('test timed out after ' + ms + 'ms'), { code: 'ERR_TEST_FAILURE', failureType: 'testTimeoutFailure' })), Number(ms)); });
+    return Promise.race([promise, timeout]).finally(() => runtimeNativeClearTimeout(timer));
+  };
+  const testInvoke = (fn, ctx) => {
+    if (fn.length >= 2) return new Promise((resolve, reject) => { try { fn.call(ctx, ctx, error => error ? reject(error) : resolve()); } catch (error) { reject(error); } });
+    return Promise.resolve().then(() => fn.call(ctx, ctx));
+  };
+  const testIncluded = node => {
+    const patterns = T.config.namePattern || [];
+    if (!patterns.length || node.kind === 'suite') return true;
+    const full = testFullName(node);
+    return patterns.some(p => p.test(full) || p.test(node.name));
+  };
+  const testHasOnly = node => Boolean(node.options && node.options.only) || (node.children || []).some(testHasOnly);
+
+  async function testRunSuite(suite, depth, rep, state, inheritedOnly) {
+    if (suite.ready) await suite.ready;
+    const isRoot = suite === T.root;
+    const start = performance.now();
+    const skipAll = Boolean(suite.options.skip || suite.options.todo);
+    let error = suite.error || null;
+    if (!isRoot) { T.totals.suites++; rep.suiteStart(suite, depth); }
+    if (!skipAll && !error) { try { for (const hook of suite.hooks.before) await hook.call(suite, { name: suite.name }); } catch (failure) { error = failure; } }
+    const only = inheritedOnly || Boolean(suite.options.only);
+    for (let i = 0; i < suite.children.length; i++) {
+      const child = suite.children[i];
+      if (state.onlyMode && !only && !testHasOnly(child)) continue;
+      if (child.kind === 'suite') await testRunSuite(child, isRoot ? depth : depth + 1, rep, state, only);
+      else if (testIncluded(child)) await testRunTest(child, isRoot ? depth : depth + 1, rep, state, { skip: skipAll && (suite.options.todo ? 'todo' : 'skip'), error });
+    }
+    if (!skipAll) { try { for (const hook of suite.hooks.after) await hook.call(suite, { name: suite.name }); } catch (failure) { error = error || failure; } }
+    if (!isRoot) {
+      if (error) { T.suiteFailed = true; if (!suite.children.some(c => c.kind === 'test')) T.failures.push({ node: suite, error, depth }); }
+      rep.suiteEnd(suite, depth, performance.now() - start, error, skipAll);
+    }
+  }
+
+  async function testRunTest(test, depth, rep, state, forced = {}, parentCtx = null) {
+    T.totals.tests++;
+    const start = performance.now();
+    rep.testStart(test, depth);
+    const controller = new AbortController();
+    const subs = [], afters = [], subHooks = { beforeEach: [], afterEach: [] };
+    let directive = forced.skip ? { kind: forced.skip, reason: '' } : test.options.skip ? { kind: 'skip', reason: typeof test.options.skip === 'string' ? test.options.skip : '' } : test.options.todo ? { kind: 'todo', reason: typeof test.options.todo === 'string' ? test.options.todo : '' } : null;
+    let subFailures = 0;
+    const ctx = {
+      name: test.name,
+      get fullName() { return testFullName(test); },
+      signal: controller.signal,
+      get assert() { return CORE.assert; },
+      get mock() { return testModule.mock; },
+      skip(reason) { directive = { kind: 'skip', reason: reason === undefined ? '' : String(reason) }; },
+      todo(reason) { directive = { kind: 'todo', reason: reason === undefined ? '' : String(reason) }; },
+      diagnostic(message) { rep.diagnostic(test, depth, String(message)); },
+      plan() {},
+      runOnly() {},
+      after(fn) { if (typeof fn === 'function') afters.push(fn); },
+      before(fn) { if (typeof fn === 'function') { try { fn(ctx); } catch { /* reported by the subtest */ } } },
+      beforeEach(fn) { if (typeof fn === 'function') subHooks.beforeEach.push(fn); },
+      afterEach(fn) { if (typeof fn === 'function') subHooks.afterEach.push(fn); },
+      test(name, options, fn) {
+        const parsed = testParseArgs(name, options, fn);
+        const sub = { kind: 'test', name: parsed.name, options: parsed.options, fn: parsed.fn, parent: test.parent, owner: test, subtests: [], hooks: subHooks };
+        test.subtests.push(sub);
+        const run = (async () => {
+          for (const hook of subHooks.beforeEach) await hook(ctx);
+          const failed = await testRunTest(sub, depth + 1, rep, state, {}, ctx);
+          for (const hook of subHooks.afterEach) await hook(ctx);
+          if (failed) subFailures++;
+        })();
+        subs.push(run);
+        return run;
+      },
+    };
+    let error = forced.error || null;
+    if (!error && (!directive || directive.kind === 'todo') && typeof test.fn === 'function') {
+      const chain = parentCtx ? [] : testAncestors(test.parent);
+      try {
+        for (const suite of chain) for (const hook of suite.hooks.beforeEach) await hook.call(ctx, ctx);
+        await testWithTimeout(testInvoke(test.fn, ctx), test.options.timeout);
+        await Promise.allSettled(subs);
+      } catch (failure) { error = failure; }
+      for (const suite of chain.slice().reverse()) for (const hook of suite.hooks.afterEach) { try { await hook.call(ctx, ctx); } catch (failure) { error = error || failure; } }
+      for (const fn of afters) { try { await fn(ctx); } catch (failure) { error = error || failure; } }
+      if (!error && subFailures) error = Object.assign(new Error(subFailures + ' subtest' + (subFailures === 1 ? '' : 's') + ' failed'), { code: 'ERR_TEST_FAILURE', failureType: 'subtestsFailed' });
+    }
+    controller.abort();
+    const duration = performance.now() - start;
+    let status;
+    if (directive && directive.kind === 'skip') { status = 'skip'; T.totals.skipped++; }
+    else if (directive && directive.kind === 'todo') { status = 'todo'; T.totals.todo++; }
+    else if (error) { status = 'fail'; T.totals.fail++; T.failures.push({ node: test, error, depth, duration }); }
+    else { status = 'pass'; T.totals.pass++; }
+    rep.testEnd(test, depth, duration, status, error, directive, test.subtests.length > 0);
+    return status === 'fail';
+  }
+
+  /* ---- reporters ---- */
+  const testColorEnabled = () => { const env = processObj.env || {}; return !env.NO_COLOR && env.FORCE_COLOR !== '0' && env.NODE_DISABLE_COLORS === undefined && Boolean(processObj.stdout && processObj.stdout.isTTY); };
+  const testWrite = text => { try { processObj.stdout.write(text); } catch { out(text); } };
+  const TEST_INTERNAL_FRAME = /blob:|worker-runtime|runtime-source\.js|webnoder-kernel|node:internal|\(<anonymous>\)|\btest(?:RunTest|RunSuite|Invoke|WithTimeout|Execute|Drain)\b/;
+  const testErrorText = error => {
+    if (!error || typeof error !== 'object') return String(error);
+    const stack = String(error.stack || (error.name + ': ' + error.message));
+    const head = stack.includes(String(error.message)) ? stack : (error.name || 'Error') + ': ' + error.message + '\n' + stack;
+    const lines = head.split('\n').filter(line => !(/^\s+at /.test(line) && TEST_INTERNAL_FRAME.test(line)));
+    const firstFrame = lines.findIndex(line => /^\s+at /.test(line));
+    const kept = firstFrame === -1 ? lines : lines.slice(0, firstFrame + 4);
+    const name = error.code && !String(kept[0]).includes('[' + error.code + ']') && error.name ? String(kept[0]).replace(error.name, error.name + ' [' + error.code + ']') : kept[0];
+    return [name, ...kept.slice(1)].join('\n');
+  };
+  const testMs = ms => (Math.round(ms * 1e4) / 1e4).toString();
+  function testSpecReporter() {
+    const c = testColorEnabled();
+    const paint = (code, text) => c ? '\x1b[' + code + 'm' + text + '\x1b[39m' : text;
+    const pad = depth => '  '.repeat(depth);
+    const opened = new Set();
+    const openParents = (node, depth) => {
+      const owner = node.owner;
+      if (owner && !opened.has(owner)) { opened.add(owner); testWrite(pad(depth - 1) + '▶ ' + owner.name + '\n'); }
+    };
+    return {
+      suiteStart(suite, depth) { testWrite(pad(depth) + '▶ ' + suite.name + '\n'); },
+      suiteEnd(suite, depth, duration, error, skipped) {
+        testWrite(pad(depth) + (error ? paint(31, '✖ ' + suite.name + ' (' + testMs(duration) + 'ms)') : paint(skipped ? 90 : 0, '▶ ' + suite.name + ' (' + testMs(duration) + 'ms)' + (skipped ? ' # SKIP' : ''))) + '\n');
+        if (error) testWrite(testErrorText(error).split('\n').map(line => pad(depth + 1) + line).join('\n') + '\n');
+      },
+      testStart() {},
+      diagnostic(node, depth, message) { testWrite(pad(depth + 1) + paint(34, 'ℹ ' + message) + '\n'); },
+      testEnd(test, depth, duration, status, error, directive, hadSubtests) {
+        openParents(test, depth);
+        const suffix = ' (' + testMs(duration) + 'ms)' + (directive ? ' # ' + directive.kind.toUpperCase() + (directive.reason ? ' ' + directive.reason : '') : '');
+        let line;
+        if (status === 'skip') line = paint(90, '﹣ ' + test.name + suffix);
+        else if (status === 'fail' || (status === 'todo' && error)) line = paint(31, '✖ ' + test.name + suffix);
+        else line = paint(32, (hadSubtests ? '▶ ' : '✔ ') + test.name + suffix);
+        testWrite(pad(depth) + line + '\n');
+        if (error && status === 'fail') testWrite(testErrorText(error).split('\n').map(text => pad(depth + 1) + text).join('\n') + '\n');
+      },
+      end(totals, duration, failures) {
+        const info = text => testWrite(paint(34, 'ℹ ' + text) + '\n');
+        for (const key of ['tests', 'suites', 'pass', 'fail', 'cancelled', 'skipped', 'todo']) info(key + ' ' + totals[key]);
+        info('duration_ms ' + testMs(duration));
+        if (failures.length) {
+          testWrite('\n' + paint(31, '✖ failing tests:') + '\n\n');
+          for (const { node, error, duration: took } of failures) {
+            testWrite(paint(31, '✖ ' + testFullName(node) + (took === undefined ? '' : ' (' + testMs(took) + 'ms)')) + '\n');
+            testWrite(testErrorText(error).split('\n').map(text => '  ' + text).join('\n') + '\n\n');
+          }
+        }
+      },
+    };
+  }
+  const testYamlString = value => "'" + String(value).replace(/'/g, "''") + "'";
+  function testTapReporter() {
+    const counters = new Map();
+    const indent = depth => '    '.repeat(depth);
+    const keyFor = node => node.owner || node.parent || T.root;
+    const next = node => { const key = keyFor(node); const n = (counters.get(key) || 0) + 1; counters.set(key, n); return n; };
+    const plan = (owner, depth) => { const n = counters.get(owner) || 0; if (n) testWrite(indent(depth) + '1..' + n + '\n'); };
+    const yaml = (depth, fields) => {
+      const pad = indent(depth) + '  ';
+      let text = pad + '---\n';
+      for (const [key, value] of fields) {
+        if (value === undefined) continue;
+        if (typeof value === 'string' && value.includes('\n')) text += pad + key + ': |-\n' + value.split('\n').map(line => pad + '  ' + line).join('\n') + '\n';
+        else text += pad + key + ': ' + (typeof value === 'string' ? testYamlString(value) : value) + '\n';
+      }
+      return text + pad + '...\n';
+    };
+    const errorFields = error => {
+      if (!error) return [];
+      const fields = [['failureType', error.failureType || 'testCodeFailure'], ['error', String(error.message === undefined ? error : error.message)]];
+      if (error.code) fields.push(['code', String(error.code)]);
+      if (error.name) fields.push(['name', String(error.name)]);
+      if (error.operator) fields.push(['operator', String(error.operator)]);
+      if ('expected' in error) { try { fields.push(['expected', CORE.util.inspect(error.expected)]); } catch { /* uninspectable */ } }
+      if ('actual' in error) { try { fields.push(['actual', CORE.util.inspect(error.actual)]); } catch { /* uninspectable */ } }
+      const frames = String(error.stack || '').split('\n').filter(line => /^\s+at /.test(line) && !TEST_INTERNAL_FRAME.test(line)).map(line => line.trim()).slice(0, 6);
+      if (frames.length) fields.push(['stack', frames.join('\n')]);
+      return fields;
+    };
+    return {
+      begin() { testWrite('TAP version 13\n'); },
+      suiteStart(suite, depth) { testWrite(indent(depth) + '# Subtest: ' + suite.name + '\n'); },
+      suiteEnd(suite, depth, duration, error, skipped) {
+        plan(suite, depth + 1);
+        const n = next(suite);
+        testWrite(indent(depth) + (error ? 'not ok ' : 'ok ') + n + ' - ' + suite.name + (skipped ? ' # SKIP' : '') + '\n');
+        testWrite(yaml(depth, [['duration_ms', Number(testMs(duration))], ['type', 'suite'], ...errorFields(error)]));
+      },
+      testStart(test, depth) { testWrite(indent(depth) + '# Subtest: ' + test.name + '\n'); },
+      diagnostic(node, depth, message) { testWrite(indent(depth + 1) + '# ' + message + '\n'); },
+      testEnd(test, depth, duration, status, error, directive, hadSubtests) {
+        if (hadSubtests) plan(test, depth + 1);
+        const n = next(test);
+        const dir = directive ? ' # ' + directive.kind.toUpperCase() + (directive.reason ? ' ' + directive.reason : '') : '';
+        testWrite(indent(depth) + (status === 'fail' || (status === 'todo' && error) ? 'not ok ' : 'ok ') + n + ' - ' + test.name + dir + '\n');
+        testWrite(yaml(depth, [['duration_ms', Number(testMs(duration))], ['type', 'test'], ...(status === 'fail' || (status === 'todo' && error) ? errorFields(error) : [])]));
+      },
+      end(totals, duration) {
+        plan(T.root, 0);
+        for (const key of ['tests', 'suites', 'pass', 'fail', 'cancelled', 'skipped', 'todo']) testWrite('# ' + key + ' ' + totals[key] + '\n');
+        testWrite('# duration_ms ' + testMs(duration) + '\n');
+      },
+    };
+  }
+  function testDotReporter() {
+    let column = 0;
+    const spec = testSpecReporter();
+    const dot = ch => { testWrite(ch); if (++column % 20 === 0) testWrite('\n'); };
+    return {
+      suiteStart() {}, suiteEnd() {}, testStart() {}, diagnostic() {},
+      testEnd(test, depth, duration, status) { dot(status === 'fail' ? 'X' : '.'); },
+      end(totals, duration, failures) { testWrite('\n'); if (failures.length) spec.end(totals, duration, failures); },
+    };
+  }
+  const testSilentReporter = () => ({ suiteStart() {}, suiteEnd() {}, testStart() {}, testEnd() {}, diagnostic() {}, end() {} });
+  const testReporter = name => name === 'tap' ? testTapReporter() : name === 'dot' ? testDotReporter() : testSpecReporter();
+
+  async function testExecute(rep) {
+    T.totals = { tests: 0, suites: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0 }; T.failures = []; T.suiteFailed = false;
+    const start = performance.now();
+    if (rep.begin) rep.begin();
+    await testRunSuite(T.root, 0, rep, { onlyMode: testHasOnly(T.root) }, false);
+    rep.end(T.totals, performance.now() - start, T.failures);
+    return T.totals;
+  }
+  async function testDrain() {
+    if (T.draining) return T.draining;
+    T.draining = (async () => {
+      try {
+        const totals = await testExecute(testReporter(T.config.reporter));
+        if (totals.fail > 0 || totals.cancelled > 0 || T.suiteFailed) processObj.exitCode = 1;
+      } catch (error) {
+        // A runner/reporter fault must never turn into a green run.
+        processObj.exitCode = 1;
+        try { errOut('node:test runner error: ' + String((error && error.stack) || error) + '\n'); } catch { /* stderr gone */ }
+      }
+    })();
+    try { await T.draining; } finally { T.draining = null; }
+  }
+  /* WebNoder extension kept for embedders: run what is registered now, quietly,
+   * and resolve with the counts (Node's own run() spawns files and returns a stream). */
+  testModule.run = async () => {
+    testEnsureState();
+    T.manual = true;
+    const totals = await testExecute(testSilentReporter());
+    return { passed: totals.pass, failed: T.failures.map(({ node, error }) => ({ name: node.name, error })), skipped: totals.skipped + totals.todo };
+  };
   testModule.mock = {
     fn: implementation => { const mock = function (...args) { mock.mock.calls.push(args); return implementation ? implementation(...args) : undefined; }; mock.mock = { calls: [], results: [] }; mock.mockImplementation = next => { implementation = next; return mock; }; mock.mockReturnValue = value => { implementation = () => value; return mock; }; mock.mockClear = () => { mock.mock.calls.length = 0; return mock; }; mock.mockReset = mock.mockClear; mock.mockRestore = () => {}; return mock; },
     method: (object, name) => { const original = object[name]; const mock = testModule.mock.fn(original); object[name] = mock; mock.mockRestore = () => { object[name] = original; }; return mock; },
     getter: (object, name) => { const descriptor = Object.getOwnPropertyDescriptor(object, name); return { mockRestore: () => { if (descriptor) Object.defineProperty(object, name, descriptor); } }; },
     reset: () => {}, restoreAll: () => {}, timers: { enable() {}, reset() {}, tick() {} },
-  };
-  testModule.run = async () => {
-    results.passed = 0;
-    results.failed = [];
-    results.skipped = 0;
-    const hasOnly = nodes => nodes.some(node => node.only || (node.tests && hasOnly(node.tests)) || (node.suites && hasOnly(node.suites)));
-    const onlyMode = hasOnly(testModule._root);
-    const makeCtx = (record, parentCtx) => {
-      const ctx = {
-        name: record.name,
-        fullName: parentCtx ? parentCtx.fullName + ' > ' + record.name : record.name,
-        skip() { record.skipped = true; },
-        todo() { record.skipped = true; record.todo = true; },
-        diagnostic() {},
-        test(subName, subOpts, subCb) {
-          if (typeof subOpts === 'function') { subCb = subOpts; subOpts = {}; }
-          const sub = { name: String(subName || '(anonymous)'), options: subOpts || {}, callback: subCb, subtests: [] };
-          if (sub.options.skip) sub.skipped = true;
-          record.subtests.push(sub);
-          return runCase(sub, ctx, true);
-        },
-      };
-      return ctx;
-    };
-    const runCase = async (record, parentCtx = null, inheritedOnly = false) => {
-      if (onlyMode && !inheritedOnly && !record.only) return null;
-      const runHooks = async list => { for (const hook of list) await hook(); };
-      await runHooks(hooks.beforeEach);
-      let failure = null;
-      try {
-        if (!record.skipped && typeof record.callback === 'function') {
-          const ctx = makeCtx(record, parentCtx);
-          if (record.callback.length >= 2) {
-            await new Promise((resolve, reject) => record.callback(ctx, err => err ? reject(err) : resolve()));
-          } else {
-            await record.callback(ctx);
-          }
-        }
-      } catch (error) {
-        failure = error;
-      }
-      await runHooks(hooks.afterEach);
-      if (record.skipped) results.skipped++;
-      else if (failure) results.failed.push({ name: record.name, error: failure });
-      else results.passed++;
-      return failure;
-    };
-    const walkNodes = async (nodes, inheritedOnly = false) => {
-      for (const node of nodes) {
-        if (node.tests) {
-          const suiteOnly = inheritedOnly || Boolean(node.only);
-          if (onlyMode && !suiteOnly && !hasOnly(node.tests) && !hasOnly(node.suites || [])) continue;
-          if (node.skipped) { results.skipped += node.tests.length; continue; }
-          for (const hook of hooks.before) await hook();
-          await walkNodes(node.tests, suiteOnly);
-          if (node.suites && node.suites.length) await walkNodes(node.suites, suiteOnly);
-          for (const hook of hooks.after) await hook();
-        } else {
-          await runCase(node, null, inheritedOnly);
-        }
-      }
-    };
-    await walkNodes(testModule._root, false);
-    return { passed: results.passed, failed: [...results.failed], skipped: results.skipped };
   };
   testModule.constants = testModule.constants || { TODO: 0, SKIP: 1, ONLY: 2 };
   CORE.test = Object.assign(testModule, CORE.test && typeof CORE.test === 'object' ? CORE.test : {});
@@ -9531,6 +9743,46 @@ FsReadStream.prototype.close = function close(callback) {
     static [Symbol.hasInstance](value) { return Boolean(value && value.options && typeof value.close === 'function'); }
   };
 
+  /* Reads a property of a vm context through its scope proxy. Host (WebIDL)
+   * accessors copied onto a context -- jest-environment-node copies the
+   * descriptors of `performance`, `crypto`, `navigator` ... from the global --
+   * accept only the real global as `this` and throw "Illegal invocation" for
+   * the proxy or the context. A native getter is retried with the real global;
+   * user getters are never invoked twice. */
+  const vmNativeGetter = /\{\s*\[native code\]\s*\}\s*$/;
+  /* Writes through the scope proxy. A copied native setter that rejects the
+   * context (e.g. the replaceable `performance` attribute, which fake timers
+   * overwrite) is replaced by a data property, as assigning it on a real
+   * context global would. */
+  function vmScopeSet(target, prop, value) {
+    try { target[prop] = value; return true; }
+    catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      for (let owner = target; owner; owner = Object.getPrototypeOf(owner)) {
+        const descriptor = Object.getOwnPropertyDescriptor(owner, prop);
+        if (!descriptor) continue;
+        if (descriptor.set && vmNativeGetter.test(Function.prototype.toString.call(descriptor.set)) && (owner !== target || descriptor.configurable)) {
+          Object.defineProperty(target, prop, { value, writable: true, configurable: true, enumerable: descriptor.enumerable });
+          return true;
+        }
+        break;
+      }
+      throw error;
+    }
+  }
+  function vmScopeGet(target, prop, receiver) {
+    try { return Reflect.get(target, prop, receiver); }
+    catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      for (let owner = target; owner; owner = Object.getPrototypeOf(owner)) {
+        const descriptor = Object.getOwnPropertyDescriptor(owner, prop);
+        if (!descriptor) continue;
+        if (descriptor.get && vmNativeGetter.test(Function.prototype.toString.call(descriptor.get))) return descriptor.get.call(globalThis);
+        break;
+      }
+      throw error;
+    }
+  }
   // vm: consolidated context evaluator installed unconditionally before define() passes.
   function vmEvalInScope(code, context, options) {
     const scope = context && typeof context === 'object' ? context : {};
@@ -9541,7 +9793,7 @@ FsReadStream.prototype.close = function close(callback) {
         return typeof prop === 'string';
       },
       get(target, prop, receiver) {
-        if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver);
+        if (Reflect.has(target, prop)) return vmScopeGet(target, prop, receiver);
         /* Inside a context `globalThis` is the context itself. Resolve it to
          * the proxy instead of writing a self-reference onto the caller's
          * object: Node never adds that key, and Next's evalManifest
@@ -9551,8 +9803,7 @@ FsReadStream.prototype.close = function close(callback) {
         return undefined;
       },
       set(target, prop, value) {
-        target[prop] = value;
-        return true;
+        return vmScopeSet(target, prop, value);
       },
     });
     /* A DONT_CONTEXTIFY context *is* its global object: `this` and
@@ -9627,11 +9878,11 @@ FsReadStream.prototype.close = function close(callback) {
           return prop === 'globalThis' || Reflect.has(target, prop) || (typeof prop === 'string' && !(prop in globalThis));
         },
         get(target, prop, receiver) {
-          if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver);
+          if (Reflect.has(target, prop)) return vmScopeGet(target, prop, receiver);
           if (prop === 'globalThis') return receiver;
           return undefined;
         },
-        set(target, prop, value) { target[prop] = value; return true; },
+        set(target, prop, value) { return vmScopeSet(target, prop, value); },
       }));
     }
     for (const extension of extensions) scopes.push(extension);
@@ -10008,12 +10259,334 @@ FsReadStream.prototype.close = function close(callback) {
   v8.getHeapCodeStatistics = () => ({ code_and_metadata_size: 0, bytecode_and_metadata_size: 0, external_script_source_size: 0, cpu_profiler_metadata_size: 0 });
   v8.cachedDataVersionTag = () => 0;
   v8.setFlagsFromString = () => {};
-  v8.serialize = value => Buffer.from(JSON.stringify(value ?? null));
-  v8.deserialize = buffer => JSON.parse(Buffer.from(buffer).toString('utf8'));
-  v8.Serializer = class Serializer { writeHeader() {} writeValue(value) { this._value = value; } releaseBuffer() { return Buffer.from(JSON.stringify(this._value ?? null)); } transferArrayBuffer() {} writeUint32() {} writeUint64() {} writeDouble() {} writeRawBytes() {} };
-  v8.Deserializer = class Deserializer { constructor(buffer) { this._buffer = buffer; } readHeader() {} readValue() { return JSON.parse(Buffer.from(this._buffer || 'null').toString('utf8')); } transferArrayBuffer() {} readUint32() { return 0; } readUint64() { return 0; } readDouble() { return 0; } readRawBytes() { return Buffer.alloc(0); } };
-  v8.DefaultSerializer = v8.Serializer;
-  v8.DefaultDeserializer = v8.Deserializer;
+  /* v8.serialize / v8.deserialize: V8's ValueSerializer wire format (version
+   * 15) with Node's DefaultSerializer host-object encoding for typed arrays,
+   * DataView and Buffer. Matches Node 22 byte for byte on the value kinds below;
+   * the structured-clone semantics are the point (Map, Set, Date, RegExp,
+   * BigInt, typed arrays, errors, undefined, shared references and cycles). */
+  function createV8Serialization(Buffer) {
+    const VERSION = 15;
+    const T = s => s.charCodeAt(0);
+    const VIEW_TYPES = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, DataView, Buffer, BigInt64Array, BigUint64Array];
+    const VIEW_SUBTAGS = new Map([[Int8Array, 'b'], [Uint8Array, 'B'], [Uint8ClampedArray, 'C'], [Int16Array, 'w'], [Uint16Array, 'W'], [Int32Array, 'd'], [Uint32Array, 'D'], [Float32Array, 'f'], [Float64Array, 'F'], [BigInt64Array, 'q'], [BigUint64Array, 'Q'], [DataView, '?']]);
+    if (typeof Float16Array === 'function') VIEW_SUBTAGS.set(Float16Array, 'h');
+    const ERROR_TAGS = { EvalError: 'E', RangeError: 'R', ReferenceError: 'F', SyntaxError: 'S', TypeError: 'T', URIError: 'U' };
+    const ERROR_CTORS = { E: EvalError, R: RangeError, F: ReferenceError, S: SyntaxError, T: TypeError, U: URIError };
+    const REGEXP_FLAGS = [['g', 1], ['i', 2], ['m', 4], ['y', 8], ['u', 16], ['s', 32], ['d', 128], ['v', 256]];
+    const toStringTag = value => Object.prototype.toString.call(value).slice(8, -1);
+    const brand = (method, value) => { try { method.call(value); return true; } catch { return false; } };
+    const isDate = v => brand(Date.prototype.getTime, v);
+    const isRegExp = v => { try { Object.getOwnPropertyDescriptor(RegExp.prototype, 'source').get.call(v); return v !== RegExp.prototype; } catch { return false; } };
+    const isMap = v => brand(Map.prototype.has, v);
+    const isSet = v => brand(Set.prototype.has, v);
+    const isArrayBuffer = v => { try { Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get.call(v); return true; } catch { return false; } };
+    const isSharedArrayBuffer = v => typeof SharedArrayBuffer === 'function' && (() => { try { Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength').get.call(v); return true; } catch { return false; } })();
+    const boxed = v => {
+      for (const [ctor, tag] of [[Number, 'n'], [String, 's'], [Boolean, null], [BigInt, 'z']]) {
+        try { const inner = ctor.prototype.valueOf.call(v); return tag ? [tag, inner] : [inner ? 'y' : 'x', inner]; } catch {}
+      }
+      return null;
+    };
+    const cloneError = value => {
+      let shown;
+      try { shown = typeof value === 'symbol' ? value.toString() : typeof value === 'function' ? Function.prototype.toString.call(value) : '#<' + (toStringTag(value)) + '>'; } catch { shown = 'value'; }
+      const error = new Error(shown + ' could not be cloned.');
+      error.name = 'DataCloneError';
+      return error;
+    };
+
+    class Serializer {
+      constructor() { this._bytes = []; this._ids = new Map(); this._nextId = 0; this._transfers = new Map(); this._viewsAsHost = false; }
+      writeHeader() { this._bytes.push(0xff); this._varint(VERSION); }
+      writeValue(value) { this._write(value); return true; }
+      releaseBuffer() { const out = Buffer.from(this._bytes); this._bytes = []; return out; }
+      transferArrayBuffer(id, arrayBuffer) { this._transfers.set(arrayBuffer, id >>> 0); }
+      writeUint32(value) { this._varint(value >>> 0); }
+      writeUint64(hi, lo) { this._bigVarint((BigInt(hi >>> 0) << 32n) | BigInt(lo >>> 0)); }
+      writeDouble(value) { const b = new Uint8Array(new Float64Array([Number(value)]).buffer); for (const x of b) this._bytes.push(x); }
+      writeRawBytes(source) {
+        if (!ArrayBuffer.isView(source)) { const error = new TypeError('The "source" argument must be an instance of Buffer, TypedArray, or DataView.'); error.code = 'ERR_INVALID_ARG_TYPE'; throw error; }
+        const b = new Uint8Array(source.buffer, source.byteOffset, source.byteLength); for (const x of b) this._bytes.push(x);
+      }
+      _setTreatArrayBufferViewsAsHostObjects(flag) { this._viewsAsHost = Boolean(flag); }
+      _getDataCloneError(message) { return new Error(message); }
+      _getSharedArrayBufferId() { throw cloneError(new SharedArrayBuffer(0)); }
+      _writeHostObject(object) { throw this._getDataCloneError('Unserializable host object: ' + toStringTag(object)); }
+      _tag(c) { this._bytes.push(T(c)); }
+      _varint(v) { v = Number(v); while (v >= 0x80) { this._bytes.push((v % 0x80) | 0x80); v = Math.floor(v / 0x80); } this._bytes.push(v); }
+      _bigVarint(v) { while (v >= 0x80n) { this._bytes.push(Number(v & 0x7fn) | 0x80); v >>= 7n; } this._bytes.push(Number(v)); }
+      _number(n) {
+        if (Number.isInteger(n) && n >= -2147483648 && n <= 2147483647 && !Object.is(n, -0)) { this._tag('I'); this._varint(((n << 1) ^ (n >> 31)) >>> 0); }
+        else { this._tag('N'); this.writeDouble(n); }
+      }
+      _string(s) {
+        let oneByte = true;
+        for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) > 0xff) { oneByte = false; break; }
+        if (oneByte) { this._tag('"'); this._varint(s.length); for (let i = 0; i < s.length; i++) this._bytes.push(s.charCodeAt(i)); return; }
+        const byteLength = s.length * 2;
+        let varintSize = 1; for (let v = byteLength; v >= 0x80; v = Math.floor(v / 0x80)) varintSize++;
+        if ((this._bytes.length + 1 + varintSize) & 1) this._bytes.push(0);
+        this._tag('c'); this._varint(byteLength);
+        for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); this._bytes.push(c & 0xff, c >> 8); }
+      }
+      _bigint(value) {
+        const negative = value < 0n; let magnitude = negative ? -value : value; const digits = [];
+        while (magnitude > 0n) { digits.push(magnitude & 0xffffffffffffffffn); magnitude >>= 64n; }
+        this._varint((digits.length * 8) * 2 + (negative ? 1 : 0));
+        for (const digit of digits) for (let i = 0n; i < 64n; i += 8n) this._bytes.push(Number((digit >> i) & 0xffn));
+      }
+      _write(value) {
+        switch (typeof value) {
+          case 'undefined': return this._tag('_');
+          case 'boolean': return this._tag(value ? 'T' : 'F');
+          case 'number': return this._number(value);
+          case 'bigint': this._tag('Z'); return this._bigint(value);
+          case 'string': return this._string(value);
+          case 'symbol': case 'function': throw cloneError(value);
+        }
+        if (value === null) return this._tag('0');
+        if (this._ids.has(value)) { this._tag('^'); return this._varint(this._ids.get(value)); }
+        if (ArrayBuffer.isView(value) && !this._viewsAsHost) {
+          const view = value;
+          if (!this._ids.has(view.buffer)) this._receiver(view.buffer);
+          return this._receiver(view);
+        }
+        return this._receiver(value);
+      }
+      _receiver(value) {
+        const id = this._nextId++;
+        this._ids.set(value, id);
+        if (ArrayBuffer.isView(value)) {
+          if (this._viewsAsHost) { this._tag('\\'); return this._writeHostObject(value); }
+          let subtag = '?';
+          for (const [ctor, tag] of VIEW_SUBTAGS) if (value instanceof ctor && ctor !== Uint8Array) { subtag = tag; break; }
+          if (subtag === '?' && !(value instanceof DataView)) subtag = 'B';
+          this._tag('V'); this._tag(subtag); this._varint(value.byteOffset); this._varint(value.byteLength); this._varint(0);
+          return;
+        }
+        if (isArrayBuffer(value)) {
+          if (this._transfers.has(value)) { this._tag('t'); return this._varint(this._transfers.get(value)); }
+          const bytes = new Uint8Array(value);
+          this._tag('B'); this._varint(bytes.length); for (const x of bytes) this._bytes.push(x);
+          return;
+        }
+        if (isSharedArrayBuffer(value)) { this._tag('u'); return this._varint(this._getSharedArrayBufferId(value)); }
+        if (Array.isArray(value)) return this._array(value);
+        if (isDate(value)) { this._tag('D'); return this.writeDouble(Date.prototype.getTime.call(value)); }
+        if (isRegExp(value)) {
+          this._tag('R'); this._string(value.source);
+          let flags = 0; for (const [letter, bit] of REGEXP_FLAGS) if (value.flags.includes(letter)) flags |= bit;
+          return this._varint(flags);
+        }
+        if (isMap(value)) {
+          this._tag(';'); let n = 0;
+          for (const [k, v] of Map.prototype.entries.call(value)) { this._write(k); this._write(v); n += 2; }
+          this._tag(':'); return this._varint(n);
+        }
+        if (isSet(value)) {
+          this._tag('\''); let n = 0;
+          for (const v of Set.prototype.values.call(value)) { this._write(v); n++; }
+          this._tag(','); return this._varint(n);
+        }
+        const wrapper = boxed(value);
+        if (wrapper) {
+          const [tag, inner] = wrapper; this._tag(tag);
+          if (tag === 'n') return this.writeDouble(inner);
+          if (tag === 's') return this._string(inner);
+          if (tag === 'z') return this._bigint(inner);
+          return;
+        }
+        const brandTag = toStringTag(value);
+        if (brandTag === 'Error' || value instanceof Error) return this._error(value);
+        if (['Promise', 'WeakMap', 'WeakSet', 'WeakRef', 'Generator', 'AsyncGenerator', 'FinalizationRegistry'].includes(brandTag)) throw cloneError(value);
+        this._tag('o');
+        const n = this._properties(value, Object.keys(value));
+        this._tag('{'); this._varint(n);
+      }
+      _key(key) { if (/^(0|[1-9]\d*)$/.test(key) && Number(key) < 4294967295) this._number(Number(key)); else this._string(key); }
+      _properties(object, keys) {
+        let n = 0;
+        for (const key of keys) {
+          if (!Object.prototype.hasOwnProperty.call(object, key)) continue;
+          const v = object[key];
+          this._key(key); this._write(v); n++;
+        }
+        return n;
+      }
+      _array(array) {
+        const length = array.length;
+        let dense = true;
+        for (let i = 0; i < length; i++) if (!Object.prototype.hasOwnProperty.call(array, i)) { dense = false; break; }
+        const extra = Object.keys(array).filter(k => !(/^(0|[1-9]\d*)$/.test(k) && Number(k) < 4294967295));
+        if (dense) {
+          this._tag('A'); this._varint(length);
+          for (let i = 0; i < length; i++) this._write(array[i]);
+          const n = this._properties(array, extra);
+          this._tag('$'); this._varint(n); return this._varint(length);
+        }
+        this._tag('a'); this._varint(length);
+        const n = this._properties(array, Object.keys(array));
+        this._tag('@'); this._varint(n); this._varint(length);
+      }
+      _error(error) {
+        this._tag('r');
+        let name; try { name = String(error.name); } catch { name = ''; }
+        if (Object.prototype.hasOwnProperty.call(ERROR_TAGS, name)) this._tag(ERROR_TAGS[name]);
+        const message = Object.getOwnPropertyDescriptor(error, 'message');
+        if (message && 'value' in message) { this._tag('m'); this._string(String(message.value)); }
+        let stack; try { stack = error.stack; } catch {}
+        if (typeof stack === 'string') { this._tag('s'); this._string(stack); }
+        const cause = Object.getOwnPropertyDescriptor(error, 'cause');
+        if (cause && 'value' in cause) { this._tag('c'); this._write(cause.value); }
+        this._tag('.');
+      }
+    }
+
+    class Deserializer {
+      constructor(buffer) {
+        if (!ArrayBuffer.isView(buffer)) { const error = new TypeError('The "buffer" argument must be an instance of Buffer, TypedArray, or DataView.'); error.code = 'ERR_INVALID_ARG_TYPE'; throw error; }
+        this.buffer = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        this._pos = 0; this._version = 0; this._objects = new Map(); this._nextId = 0; this._transfers = new Map();
+      }
+      readHeader() {
+        if (this.buffer[this._pos] === 0xff) { this._pos++; this._version = this._readVarint(); }
+        if (this._version < 13 || this._version > VERSION) throw new Error('Unable to deserialize cloned data due to invalid or unsupported version.');
+        return true;
+      }
+      getWireFormatVersion() { return this._version; }
+      readValue() { return this._read(); }
+      transferArrayBuffer(id, arrayBuffer) { this._transfers.set(id >>> 0, arrayBuffer); }
+      readUint32() { return this._readVarint() >>> 0; }
+      readUint64() { const v = this._readBigVarint(); return [Number(v >> 32n) >>> 0, Number(v & 0xffffffffn) >>> 0]; }
+      readDouble() { this._need(8); const v = new DataView(this.buffer.buffer, this.buffer.byteOffset + this._pos, 8).getFloat64(0, true); this._pos += 8; return v; }
+      _readRawBytes(length) { this._need(length); const offset = this._pos; this._pos += length; return offset; }
+      readRawBytes(length) { const offset = this._readRawBytes(length); return this.buffer.subarray(offset, offset + length); }
+      _readHostObject() { throw new Error('Unable to deserialize cloned data.'); }
+      _fail() { return new Error('Unable to deserialize cloned data.'); }
+      _need(n) { if (this._pos + n > this.buffer.length) throw this._fail(); }
+      _byte() { this._need(1); return this.buffer[this._pos++]; }
+      _peek() { while (this._pos < this.buffer.length && this.buffer[this._pos] === 0) this._pos++; return this.buffer[this._pos]; }
+      _readVarint() { let result = 0, scale = 1, b; do { b = this._byte(); result += (b & 0x7f) * scale; scale *= 0x80; } while (b & 0x80); return result; }
+      _readBigVarint() { let result = 0n, shift = 0n, b; do { b = this._byte(); result |= BigInt(b & 0x7f) << shift; shift += 7n; } while (b & 0x80); return result; }
+      _tag() { for (;;) { const b = this._byte(); if (b === 0) continue; if (b === T('?')) { this._readVarint(); continue; } return String.fromCharCode(b); } }
+      _readString(tag) {
+        const length = this._readVarint(); const offset = this._readRawBytes(length); const bytes = this.buffer.subarray(offset, offset + length);
+        if (tag === '"') { let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)); return s; }
+        if (tag === 'S') return bytes.toString('utf8');
+        if (tag === 'c') { if (length & 1) throw this._fail(); let s = ''; for (let i = 0; i < length; i += 2) s += String.fromCharCode(bytes[i] | (bytes[i + 1] << 8)); return s; }
+        throw this._fail();
+      }
+      _readBigint() {
+        const bitfield = this._readVarint(); const negative = bitfield & 1; const length = Math.floor(bitfield / 2);
+        const offset = this._readRawBytes(length); let value = 0n;
+        for (let i = length - 1; i >= 0; i--) value = (value << 8n) | BigInt(this.buffer[offset + i]);
+        return negative ? -value : value;
+      }
+      _id(object, id = this._nextId++) { this._objects.set(id, object); return object; }
+      _properties(object, endTag) {
+        let n = 0;
+        for (;;) {
+          if (String.fromCharCode(this._peek()) === endTag) { this._pos++; break; }
+          const key = this._read(); const value = this._read();
+          if (key === '__proto__') Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
+          else object[key] = value;
+          n++;
+        }
+        return n;
+      }
+      _maybeView(buffer) {
+        if (String.fromCharCode(this._peek()) !== 'V') return buffer;
+        this._pos++;
+        const subtag = String.fromCharCode(this._byte()); const byteOffset = this._readVarint(); const byteLength = this._readVarint();
+        if (this._version >= 14) this._readVarint();
+        let ctor = DataView; for (const [c, t] of VIEW_SUBTAGS) if (t === subtag) ctor = c;
+        const view = ctor === DataView ? new DataView(buffer, byteOffset, byteLength) : new ctor(buffer, byteOffset, byteLength / ctor.BYTES_PER_ELEMENT);
+        return this._id(view);
+      }
+      _read() {
+        const tag = this._tag();
+        switch (tag) {
+          case '_': return undefined;
+          case '0': return null;
+          case 'T': return true;
+          case 'F': return false;
+          case 'I': { const z = this._readVarint(); return (z % 2 ? -(z + 1) / 2 : z / 2); }
+          case 'U': return this._readVarint() >>> 0;
+          case 'N': return this.readDouble();
+          case 'Z': return this._readBigint();
+          case '"': case 'c': case 'S': return this._readString(tag);
+          case '^': { const id = this._readVarint(); if (!this._objects.has(id)) throw this._fail(); return this._objects.get(id); }
+          case 'o': { const object = this._id({}); const n = this._properties(object, '{'); if (this._readVarint() !== n) throw this._fail(); return object; }
+          case 'A': {
+            const length = this._readVarint(); const array = this._id(new Array(length));
+            for (let i = 0; i < length; i++) { if (String.fromCharCode(this._peek()) === '-') { this._pos++; continue; } array[i] = this._read(); }
+            this._properties(array, '$'); this._readVarint(); this._readVarint(); return array;
+          }
+          case 'a': { const length = this._readVarint(); const array = this._id(new Array(length)); this._properties(array, '@'); this._readVarint(); this._readVarint(); return array; }
+          case 'D': { const id = this._nextId++; return this._id(new Date(this.readDouble()), id); }
+          case 'y': return this._id(Object(true));
+          case 'x': return this._id(Object(false));
+          case 'n': { const id = this._nextId++; return this._id(Object(this.readDouble()), id); }
+          case 'z': { const id = this._nextId++; return this._id(Object(this._readBigint()), id); }
+          case 's': { const id = this._nextId++; const t = this._tag(); return this._id(Object(this._readString(t)), id); }
+          case 'R': {
+            const id = this._nextId++; const source = this._readString(this._tag()); const bits = this._readVarint();
+            let flags = ''; for (const [letter, bit] of REGEXP_FLAGS) if (bits & bit) flags += letter;
+            return this._id(new RegExp(source, flags), id);
+          }
+          case ';': { const map = this._id(new Map()); for (;;) { if (String.fromCharCode(this._peek()) === ':') { this._pos++; break; } const k = this._read(); map.set(k, this._read()); } this._readVarint(); return map; }
+          case '\'': { const set = this._id(new Set()); for (;;) { if (String.fromCharCode(this._peek()) === ',') { this._pos++; break; } set.add(this._read()); } this._readVarint(); return set; }
+          case 'B': { const length = this._readVarint(); const offset = this._readRawBytes(length); const ab = new ArrayBuffer(length); new Uint8Array(ab).set(this.buffer.subarray(offset, offset + length)); this._id(ab); return this._maybeView(ab); }
+          case '~': { const length = this._readVarint(); const max = this._readVarint(); const offset = this._readRawBytes(length); let ab; try { ab = new ArrayBuffer(length, { maxByteLength: max }); } catch { ab = new ArrayBuffer(length); } new Uint8Array(ab).set(this.buffer.subarray(offset, offset + length)); this._id(ab); return this._maybeView(ab); }
+          case 't': { const transferId = this._readVarint(); if (!this._transfers.has(transferId)) throw this._fail(); const ab = this._transfers.get(transferId); this._id(ab); return this._maybeView(ab); }
+          case '\\': { const id = this._nextId++; return this._id(this._readHostObject(), id); }
+          case 'r': {
+            const id = this._nextId++; let ctor = Error, message, stack, hasCause = false, cause, error = null;
+            const make = () => { if (!error) { error = message === undefined ? new ctor() : new ctor(message); if (message === undefined) delete error.message; this._id(error, id); } return error; };
+            for (;;) {
+              const t = this._tag();
+              if (ERROR_CTORS[t] && !error && message === undefined) { ctor = ERROR_CTORS[t]; continue; }
+              if (t === 'm') { message = this._readString(this._tag()); continue; }
+              if (t === 's') { stack = this._readString(this._tag()); continue; }
+              if (t === 'c') { make(); hasCause = true; cause = this._read(); continue; }
+              if (t === '.') break;
+              throw this._fail();
+            }
+            make();
+            if (stack !== undefined) Object.defineProperty(error, 'stack', { value: stack, writable: true, enumerable: false, configurable: true });
+            if (hasCause) Object.defineProperty(error, 'cause', { value: cause, writable: true, enumerable: false, configurable: true });
+            return error;
+          }
+          default: throw this._fail();
+        }
+      }
+    }
+
+    class DefaultSerializer extends Serializer {
+      constructor() { super(); this._setTreatArrayBufferViewsAsHostObjects(true); }
+      _writeHostObject(view) {
+        let index = Buffer.isBuffer(view) ? 10 : VIEW_TYPES.findIndex((ctor, i) => i !== 10 && toStringTag(view) === ctor.name);
+        if (index < 0) throw this._getDataCloneError('Unserializable host object: ' + toStringTag(view));
+        this.writeUint32(index); this.writeUint32(view.byteLength);
+        this.writeRawBytes(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+      }
+    }
+    class DefaultDeserializer extends Deserializer {
+      _readHostObject() {
+        const index = this.readUint32(); const ctor = VIEW_TYPES[index];
+        if (!ctor) throw this._fail();
+        const byteLength = this.readUint32(); const offset = this._readRawBytes(byteLength);
+        const copy = new Uint8Array(byteLength); copy.set(this.buffer.subarray(offset, offset + byteLength));
+        if (ctor === Buffer) return Buffer.from(copy.buffer, 0, byteLength);
+        if (ctor === DataView) return new DataView(copy.buffer, 0, byteLength);
+        return new ctor(copy.buffer, 0, byteLength / ctor.BYTES_PER_ELEMENT);
+      }
+    }
+    const serialize = value => { const s = new DefaultSerializer(); s.writeHeader(); s.writeValue(value); return s.releaseBuffer(); };
+    const deserialize = buffer => { const d = new DefaultDeserializer(buffer); d.readHeader(); return d.readValue(); };
+    return { Serializer, Deserializer, DefaultSerializer, DefaultDeserializer, serialize, deserialize };
+  }
+  Object.assign(v8, createV8Serialization(Buffer));
   v8.GCProfiler = class GCProfiler { start() { this._start = performance.now(); } stop() { return { statistics: [] }; } };
   // Coverage and heap snapshots describe a V8 isolate. There is no V8 here, so
   // the honest answer is a well-formed empty report rather than a fake profile.
@@ -23561,6 +24134,12 @@ async function runExitLifecycle(code, before) {
 }
 async function runNodeEntry(args) {
   if (args[0] === '-v' || args[0] === '--version') { out('v' + String(processObj.versions.node) + '\n'); return 0; }
+  {
+    const entryIndex = args.findIndex(a => !a.startsWith('-'));
+    const nodeFlags = entryIndex < 0 ? args : args.slice(0, entryIndex);
+    if (nodeFlags.includes('--check') || nodeFlags.includes('-c')) return checkNodeSyntax(entryIndex < 0 ? null : args[entryIndex]);
+  }
+  if (args.includes('--test') && !['-e', '--eval', '-p'].includes(args[0])) return runNodeTestCli(args);
   if (args[0] === '--webnoder') { out('WebNoder 3.0 · Node-compatible browser runtime (not native Node.js) · reports v' + String(processObj.versions.node) + '\n'); return 0; }
   const __profNode = profilerBegin('node.run', 'commands', { target: String(args[0] || '') });
   try {
@@ -23670,6 +24249,80 @@ async function runNodeEntry(args) {
     profilerEnd(__profNode);
   }
 }
+/* `node --test [files|dirs|globs]`: discover test files the way Node 22 does,
+ * then load them in order in one process (Node's
+ * --experimental-test-isolation=none model). A file that fails to load is
+ * reported as a failing test named after the file, and the run continues. */
+const NODE_TEST_DEFAULT_PATTERNS = [/(^|\/)[^/]*\.test\.[cm]?js$/, /(^|\/)[^/]*[-_]test\.[cm]?js$/, /(^|\/)test-[^/]*\.[cm]?js$/, /(^|\/)test\.[cm]?js$/, /(^|\/)test\/.*\.[cm]?js$/];
+function nodeTestGlobRegex(glob) {
+  let re = '';
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*' && glob[i + 1] === '*') { re += glob[i + 2] === '/' ? '(?:.*/)?' : '.*'; i += glob[i + 2] === '/' ? 2 : 1; }
+    else if (c === '*') re += '[^/]*';
+    else if (c === '?') re += '[^/]';
+    else if (c === '{') { const close = glob.indexOf('}', i); if (close > i) { re += '(?:' + glob.slice(i + 1, close).split(',').map(part => part.replace(/[.+^${}()|[\]\\]/g, '\\$&')).join('|') + ')'; i = close; } else re += '\\{'; }
+    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp('^' + re + '$');
+}
+function nodeTestWalk(dir, base, list) {
+  let entries = [];
+  try { entries = CORE.fs.readdirSync(dir, { withFileTypes: true }); } catch { return list; }
+  for (const entry of entries) {
+    if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+    const full = dir.replace(/\/$/, '') + '/' + entry.name;
+    const rel = base ? base + '/' + entry.name : entry.name;
+    if (entry.isDirectory()) nodeTestWalk(full, rel, list);
+    else list.push({ full, rel });
+  }
+  return list;
+}
+async function runNodeTestCli(args) {
+  const options = { reporter: null, namePattern: [], files: [] };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--test' || arg === '--test-only' || arg === '--experimental-test-isolation=none') continue;
+    if (arg.startsWith('--test-reporter=')) options.reporter = arg.slice('--test-reporter='.length);
+    else if (arg === '--test-reporter') options.reporter = args[++i];
+    else if (arg.startsWith('--test-name-pattern=')) options.namePattern.push(arg.slice('--test-name-pattern='.length));
+    else if (arg === '--test-name-pattern') options.namePattern.push(args[++i]);
+    else if (arg === '--test-reporter-destination' || arg === '--test-concurrency' || arg === '--test-timeout') i++;
+    else if (arg.startsWith('-')) continue;
+    else options.files.push(arg);
+  }
+  if (options.reporter && !['spec', 'tap', 'dot'].includes(options.reporter)) { errOut("Error: WebNoder's node --test supports the spec, tap and dot reporters (got '" + options.reporter + "').\n"); return 1; }
+  let patterns;
+  try { patterns = options.namePattern.map(source => { const m = /^\/(.*)\/([a-z]*)$/.exec(source); return m ? new RegExp(m[1], m[2]) : new RegExp(source); }); }
+  catch (error) { errOut('Error: invalid --test-name-pattern: ' + error.message + '\n'); return 1; }
+  const files = [];
+  const add = file => { if (!files.includes(file)) files.push(file); };
+  if (!options.files.length) {
+    for (const { full, rel } of nodeTestWalk(CWD, '', [])) if (NODE_TEST_DEFAULT_PATTERNS.some(re => re.test(rel))) add(full);
+  } else {
+    for (const spec of options.files) {
+      if (/[*?{]/.test(spec)) {
+        const re = nodeTestGlobRegex(spec.replace(/^\.\//, ''));
+        const matches = nodeTestWalk(CWD, '', []).filter(({ rel }) => re.test(rel)).map(({ full }) => full).sort();
+        matches.forEach(add);
+        continue;
+      }
+      const full = resolve(spec);
+      let stat = null;
+      try { stat = CORE.fs.statSync(full); } catch { stat = null; }
+      if (!stat) { errOut("Could not find '" + full + "'\n"); return 1; }
+      if (stat.isDirectory()) { for (const { full: file, rel } of nodeTestWalk(full, '', [])) if (NODE_TEST_DEFAULT_PATTERNS.some(re => re.test(rel))) add(file); }
+      else add(full);
+    }
+  }
+  files.sort();
+  CORE.test._configure({ reporter: options.reporter || 'spec', namePattern: patterns, cli: true });
+  const entry = '/tmp/node--test.mjs';
+  try { CORE.fs.mkdirSync('/tmp', { recursive: true }); } catch { /* exists */ }
+  CORE.fs.writeFileSync(entry, "import { test } from 'node:test';\nconst files = " + JSON.stringify(files) + ";\nif (!files.length) await test._drain();\nfor (const file of files) {\n  try { await import(file); }\n  catch (error) { test(file, () => { throw error; }); }\n}\n");
+  try { return await runNodeEntry([entry]); }
+  finally { try { CORE.fs.unlinkSync(entry); } catch { /* already gone */ } }
+}
 let pipedStdinRestore = null;
 /* `echo x | node …`, `node … < in.txt`, `node … <<< x`: the program reads a
  * finite, non-TTY stream that ends with EOF. runNodeEntry's finally swaps the
@@ -23687,6 +24340,35 @@ function usePipedStdin() {
   processObj.stdin = piped;
 }
 /* Node prints `<file>:<line>`, the source line, a caret and the stack. */
+/* `node --check file` (`-c`): parse the file as the loader would (CommonJS
+ * wrapper, or the ES module transform with top-level await allowed) without
+ * evaluating it. Exit 0 if it parses; otherwise report the SyntaxError with
+ * the source line, as Node does, and exit 1. Nothing is imported or run. */
+function checkNodeSyntax(target) {
+  if (!target) { errOut('node: --check requires a file argument\n'); return 9; }
+  const file = tryFiles(resolve(target));
+  if (!file) {
+    const missing = resolve(target);
+    reportUncaught(Object.assign(new Error("Cannot find module '" + missing + "'"), { code: 'MODULE_NOT_FOUND', requireStack: [] }), missing);
+    return 1;
+  }
+  if (file.endsWith('.json') || file.endsWith('.wasm') || file.endsWith('.node')) return 0;
+  const source = readFileSync(file, 'utf8').replace(/^#!/, '//');
+  let wrapper;
+  try {
+    wrapper = moduleFormat(file) === 'esm'
+      ? '(async function(__webnoderExports, __webnoderRequire, __webnoderModule, __webnoderImport, __webnoderExportStar, __webnoderDynamicImport, __webnoderImportMeta, __webnoderWatch){' + transformEsm(source, file, true, false) + '\n})'
+      : MODULE_WRAPPER + transformCjsDynamicImport(source) + '\n})';
+    (0, eval)(wrapper + '\n//# sourceURL=' + file);
+    return 0;
+  } catch (error) {
+    const failure = new SyntaxError(String(error && error.message || error));
+    failure.stack = 'SyntaxError: ' + failure.message;
+    errOut(file + '\n');
+    errOut(PRESENT.error(failure.stack) + '\n\nNode.js v' + String(processObj.versions.node) + '\n');
+    return 1;
+  }
+}
 function reportUncaught(error, file) {
   const text = String((error && error.stack) || error);
   const lines = text.split('\n');

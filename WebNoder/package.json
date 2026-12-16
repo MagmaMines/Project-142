@@ -53,6 +53,7 @@
     "e2e:http-socket": "node test/browser/http-socket-e2e.cjs",
     "serve:examples": "node tools/serve-examples.mjs",
     "e2e:example": "node test/browser/connected-example-e2e.cjs",
+    "e2e:examples": "node test/browser/sdk-examples-e2e.cjs",
     "e2e:nuxt-dev": "node test/browser/nuxt-dev-e2e.cjs",
     "e2e:next-build": "NEXT_E2E_REBUILD=1 node test/browser/next-build-e2e.cjs && NEXT_E2E_TEMPLATE=next-pages-native node test/browser/next-build-e2e.cjs",
     "e2e:processes": "node test/browser/processes-starter-e2e.cjs",

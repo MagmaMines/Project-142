@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CI-style test runner · WebNoder SDK example</title>
+<link rel="stylesheet" href="shared/kit.css">
+<style>
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:14px}
+@media(max-width:1100px){.layout{grid-template-columns:1fr}}
+.steps{list-style:none;margin:0;padding:0}
+.steps li{display:grid;grid-template-columns:26px 1fr auto;gap:8px;align-items:center;padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px}
+.steps li:last-child{border-bottom:0}.steps code{font-size:11.5px;color:var(--muted)}
+.steps .icon{text-align:center}.st-pending .icon{color:var(--muted)}.st-running .icon{color:var(--accent)}.st-passed .icon{color:var(--ok)}.st-failed .icon{color:var(--bad)}.st-skipped .icon{color:var(--muted)}
+.summary{display:flex;gap:8px;flex-wrap:wrap;padding:12px}
+.chip{padding:4px 10px;border-radius:99px;border:1px solid var(--line);font-size:13px}.chip.ok{color:var(--ok)}.chip.bad{color:var(--bad)}.chip.skip{color:var(--muted)}
+table.report{width:100%;border-collapse:collapse;font-size:13px}
+table.report th,table.report td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+table.report th{background:var(--panel2);font-weight:600;position:sticky;top:0}
+.r-passed{color:var(--ok)}.r-failed{color:var(--bad)}.r-skipped,.r-todo{color:var(--muted)}
+.failure{margin:4px 0 0;padding:8px;background:#1d0f10;border:1px solid #4a1d1c;border-radius:6px;color:#ffb3ad;font:12px/1.45 var(--mono);white-space:pre-wrap}
+.tablewrap{max-height:430px;overflow:auto}
+#log{height:240px}
+#src{height:300px}
+.runner{display:flex;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--muted)}.runner label{display:inline-flex;gap:5px;align-items:center}
+.badge-ci{font:600 12px var(--mono);padding:3px 10px;border-radius:4px;background:var(--panel2)}.badge-ci.ok{background:#173d24;color:#56d364}.badge-ci.bad{background:#4a1716;color:#ff7b72}
+</style></head><body><main>
+<h1>CI-style test runner</h1>
+<p class="lede">A pipeline view like GitHub Actions, running in the browser. It installs the project, checks syntax, then runs <b>vitest</b>, <b>jest</b>, <b>mocha</b> and <b>node:test</b>. Each runner's machine-readable output (vitest, jest and mocha JSON, node:test TAP) is merged into one report with failure diffs and timings, which you can export as <b>JUnit XML</b>. Toggle “Inject a bug” to see a red build.</p>
+<div class="badges"><span class="badge">npm: vitest 3, jest 30, mocha 11</span><span class="badge">node --test (built in)</span><span class="badge warn">vitest uses pool: "threads"</span><span class="badge">SDK: run({ onData }) · readFile · writeFile</span></div>
+<div class="toolbar"><button id="run" class="primary">Run pipeline</button><div class="runner" role="group" aria-label="Test runners"><label><input type="checkbox" id="r-vitest" checked> vitest</label><label><input type="checkbox" id="r-jest" checked> jest</label><label><input type="checkbox" id="r-mocha" checked> mocha</label><label><input type="checkbox" id="r-node" checked> node:test</label></div>
+  <label class="runner"><input type="checkbox" id="bug"> Inject a bug</label><button id="junit" disabled>Download JUnit XML</button><span class="spacer"></span><span id="ci" class="badge-ci" aria-live="polite">build: not run</span></div>
+<p id="status" class="status" role="status" aria-live="polite">Press “Run pipeline”. The first install downloads vitest, jest and mocha from npm.</p>
+<div class="layout">
+  <div class="grid">
+    <section class="panel" aria-labelledby="steps-title"><div class="head"><h2 id="steps-title">Pipeline</h2><span class="meta" id="total-time"></span></div><ul class="steps" id="steps"></ul></section>
+    <section class="panel" aria-labelledby="src-title"><div class="head"><h2 id="src-title">Project files</h2><select id="file" aria-label="File" style="margin-left:auto;padding:3px 8px;font-size:12px"></select><button id="save-file" style="padding:3px 8px;font-size:12px">Save</button></div><textarea id="src" class="code" spellcheck="false" aria-label="File source"></textarea></section>
+  </div>
+  <div class="grid">
+    <section class="panel" aria-labelledby="report-title"><div class="head"><h2 id="report-title">Test report</h2><span class="meta" id="report-meta"></span></div><div class="summary" id="summary"><span class="chip skip">No results yet</span></div>
+      <div class="tablewrap"><table class="report"><thead><tr><th scope="col">Runner</th><th scope="col">Test</th><th scope="col">Result</th><th scope="col">Time</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+    <section class="panel" aria-labelledby="log-title"><div class="head"><h2 id="log-title">Raw log</h2><span class="meta">kernel.run(cmd, { onData })</span></div><pre class="term" id="log" role="log" aria-label="Pipeline log"></pre></section>
+  </div>
+</div>
+<details class="howto"><summary>How this uses the SDK</summary><div>
+<pre class="code"><code>for (const step of pipeline) {
+  const t = performance.now();
+  const { code } = await kernel.run(step.command, { timeoutMs: 180000, onData: ({ data }) => log(data) });
+  step.result = { code, ms: performance.now() - t };
+  if (code !== 0 &amp;&amp; step.required) break;
+}
+const vitest = JSON.parse(kernel.readFile('reports/vitest.json'));     // Jest-compatible JSON
+const jest   = JSON.parse(kernel.readFile('reports/jest.json'));
+const mocha  = JSON.parse(kernel.readFile('reports/mocha.json'));
+const tap    = kernel.readFile('reports/node-test.tap');</code></pre>
+<p>Known limit: vitest's default <code>forks</code> pool hangs in this runtime, so the project config sets <code>pool: 'threads'</code>, which works in cross-origin-isolated pages. jest runs with its default config; its CommonJS tests use <code>jest.fn()</code> and fake timers. jest's native ESM mode (<code>--experimental-vm-modules</code>) was not tested.</p></div></details>
+<div id="compare"></div>
+</main>
+<script type="module">
+import { create } from '../o/embed/kernel.mjs';
+import { $, terminal, status, actions, describeError, ms, mountComparison, mountHeader, escapeHtml, download, stripAnsi } from './shared/kit.mjs';
+import { EXAMPLES } from './shared/compare-data.mjs';
+mountHeader('test-runner.html');
+mountComparison($('compare'), EXAMPLES.testRunner);
+
+const CART = `// Pricing helpers under test.
+export function lineTotal(item) {
+  if (!Number.isInteger(item.qty) || item.qty < 0) throw new RangeError('qty must be a non-negative integer');
+  return Math.round(item.price * item.qty * 100) / 100;
+}
+
+export function applyDiscount(amount, percent) {
+  if (percent < 0 || percent > 100) throw new RangeError('percent must be between 0 and 100');
+  return Math.round(amount * (100 - percent)) / 100;
+}
+
+export function cartTotal(items, { discount = 0 } = {}) {
+  const subtotal = items.reduce((sum, item) => sum + lineTotal(item), 0);
+  return applyDiscount(subtotal, discount);
+}
+
+export function formatMoney(amount, currency = 'USD', locale = 'en-US') {
+  return new Intl.NumberFormat(locale, { style: 'currency', currency }).format(amount);
+}
+`;
+const BUG = { from: 'return Math.round(amount * (100 - percent)) / 100;', to: 'return Math.floor(amount * (100 - percent)) / 100;' };
+const FILES = {
+  'package.json': JSON.stringify({ name: 'pricing', private: true, type: 'module', scripts: { test: 'vitest run', 'test:jest': 'jest', 'test:mocha': 'mocha "test/**/*.spec.cjs"', 'test:node': 'node --test test/node/' }, devDependencies: { vitest: '3.2.4', jest: '30.0.5', mocha: '11.7.1' } }, null, 2),
+  'vitest.config.js': "import { defineConfig } from 'vitest/config';\n\nexport default defineConfig({\n  test: {\n    include: ['src/**/*.test.js'],\n    pool: 'threads', // the default 'forks' pool is not supported in this runtime yet\n  },\n});\n",
+  'jest.config.cjs': "/** @type {import('jest').Config} */\nmodule.exports = {\n  testEnvironment: 'node',\n  testMatch: ['<rootDir>/test/jest/**/*.test.cjs'],\n};\n",
+  'src/cart.js': CART,
+  'src/shipping.cjs': "// Legacy CommonJS shipping service, tested with jest.\nconst RATES = { standard: 4.99, express: 14.99 };\nconst QUOTE_TTL_MS = 15 * 60 * 1000;\n\nfunction shippingCost(subtotal, method = 'standard') {\n  if (!Object.hasOwn(RATES, method)) throw new Error('unknown shipping method: ' + method);\n  return method === 'standard' && subtotal >= 50 ? 0 : RATES[method];\n}\n\nfunction createQuote(subtotal, method, onExpire) {\n  const quote = { amount: shippingCost(subtotal, method), method, expired: false };\n  setTimeout(() => { quote.expired = true; if (onExpire) onExpire(quote); }, QUOTE_TTL_MS);\n  return quote;\n}\n\nmodule.exports = { RATES, QUOTE_TTL_MS, shippingCost, createQuote };\n",
+  'src/cart.test.js': "import { describe, it, expect } from 'vitest';\nimport { lineTotal, applyDiscount, cartTotal, formatMoney } from './cart.js';\n\ndescribe('lineTotal', () => {\n  it('multiplies price by quantity', () => expect(lineTotal({ price: 2.5, qty: 4 })).toBe(10));\n  it('rounds to cents', () => expect(lineTotal({ price: 0.1, qty: 3 })).toBe(0.3));\n  it('rejects fractional quantities', () => expect(() => lineTotal({ price: 1, qty: 1.5 })).toThrow(RangeError));\n});\n\ndescribe('applyDiscount', () => {\n  it('takes a percentage off', () => expect(applyDiscount(80, 25)).toBe(60));\n  it('rounds half-cents up (12.35 at 10% → 11.12)', () => expect(applyDiscount(12.35, 10)).toBe(11.12));\n  it('rejects out-of-range percents', () => expect(() => applyDiscount(10, 120)).toThrow('between 0 and 100'));\n});\n\ndescribe('cartTotal', () => {\n  const cart = [{ price: 19.99, qty: 2 }, { price: 5, qty: 1 }];\n  it('sums line totals', () => expect(cartTotal(cart)).toBe(44.98));\n  it('applies a cart discount', () => expect(cartTotal(cart, { discount: 10 })).toBe(40.48));\n  it.todo('supports coupon codes');\n});\n",
+  'test/jest/shipping.test.cjs': "const { shippingCost, createQuote, QUOTE_TTL_MS } = require('../../src/shipping.cjs');\n\ndescribe('shipping (jest)', () => {\n  test('standard shipping is free from $50', () => expect(shippingCost(50)).toBe(0));\n  test('express is never free', () => expect(shippingCost(120, 'express')).toBe(14.99));\n  test('rejects unknown methods', () => expect(() => shippingCost(10, 'drone')).toThrow('unknown shipping method'));\n  test('quotes expire after 15 minutes', () => {\n    jest.useFakeTimers();\n    const onExpire = jest.fn();\n    createQuote(20, 'standard', onExpire);\n    jest.advanceTimersByTime(QUOTE_TTL_MS - 1);\n    expect(onExpire).not.toHaveBeenCalled();\n    jest.advanceTimersByTime(1);\n    expect(onExpire).toHaveBeenCalledWith(expect.objectContaining({ expired: true, amount: 4.99 }));\n    jest.useRealTimers();\n  });\n});\n",
+  'test/legacy.spec.cjs': "const assert = require('node:assert/strict');\n\ndescribe('legacy checkout (mocha)', () => {\n  let formatMoney;\n  before(async () => { ({ formatMoney } = await import('../src/cart.js')); });\n  it('formats US dollars', () => assert.equal(formatMoney(1234.5), '$1,234.50'));\n  it('formats euros for de-DE', () => assert.equal(formatMoney(1234.5, 'EUR', 'de-DE').replace(/\\s/g, ' '), '1.234,50 €'));\n  it.skip('formats yen (pending ICU data check)', () => {});\n});\n",
+  'test/node/totals.test.mjs': "import { test, describe } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { cartTotal, applyDiscount } from '../../src/cart.js';\n\ndescribe('totals (node:test)', () => {\n  test('empty cart is zero', () => assert.equal(cartTotal([]), 0));\n  test('100% discount is free', () => assert.equal(applyDiscount(42, 100), 0));\n  test('large carts stay exact', () => assert.equal(cartTotal(Array.from({ length: 100 }, () => ({ price: 0.07, qty: 3 }))), 21));\n  test('discount rounding matches finance (33.33 at 10%)', () => assert.equal(applyDiscount(33.33, 10), 30));\n});\n",
+};
+const kernel = create({ autostart: false, files: FILES, storageNamespace: 'test-runner-example' });
+const log = terminal($('log'));
+let installed = false, results = [];
+const ui = actions(['run', 'junit', 'save-file', 'bug'], error => { status($('status'), 'Error: ' + describeError(error), 'bad'); log.line(describeError(error)); });
+
+for (const f of Object.keys(FILES)) $('file').append(new Option(f, f));
+$('file').value = 'src/cart.js';
+const showFile = () => { $('src').value = (kernel.ready && kernel.readFile($('file').value)) ?? FILES[$('file').value]; };
+$('file').onchange = showFile; showFile();
+
+function pipeline() {
+  const steps = [
+    { id: 'install', name: 'Install dependencies', command: 'npm install', required: true, skip: () => installed },
+    { id: 'syntax', name: 'Syntax check', command: 'node --check src/cart.js && node --check src/shipping.cjs && node --check src/cart.test.js && node --check test/legacy.spec.cjs', required: true },
+  ];
+  if ($('r-vitest').checked) steps.push({ id: 'vitest', name: 'Unit tests · vitest', command: 'npx vitest run --reporter=json --outputFile=reports/vitest.json' });
+  if ($('r-jest').checked) steps.push({ id: 'jest', name: 'Service tests · jest', command: 'npx jest --ci --json --outputFile=reports/jest.json' });
+  if ($('r-mocha').checked) steps.push({ id: 'mocha', name: 'Integration tests · mocha', command: 'npx mocha --reporter json "test/**/*.spec.cjs" > reports/mocha.json' });
+  if ($('r-node').checked) steps.push({ id: 'node', name: 'Unit tests · node:test', command: 'node --test --test-reporter=tap test/node/ > reports/node-test.tap' });
+  return steps;
+}
+function renderSteps(steps) {
+  const icon = { pending: '○', running: '◌', passed: '✔', failed: '✖', skipped: '–' };
+  $('steps').innerHTML = steps.map(s => `<li class="st-${s.state || 'pending'}"><span class="icon" aria-hidden="true">${icon[s.state || 'pending']}</span><span>${escapeHtml(s.name)}<br><code>${escapeHtml(s.command)}</code></span><span>${s.ms !== undefined ? ms(s.ms) : s.state === 'skipped' ? (s.note || 'skipped') : ''}</span></li>`).join('');
+}
+
+/* ---- report parsers ---- */
+// vitest's JSON reporter writes jest's format, so one parser reads both.
+function fromVitest(json, runner = 'vitest') {
+  return json.testResults.flatMap(file => file.assertionResults.map(a => ({ runner, file: file.name.replace(/^\/project\//, ''), suite: a.ancestorTitles.join(' › '), name: a.title, status: a.status === 'pending' ? 'skipped' : a.status, ms: a.duration || 0, failure: a.failureMessages.map(stripAnsi).join('\n') })));
+}
+function fromMocha(json) {
+  const pending = new Set(json.pending.map(t => t.fullTitle));
+  return json.tests.map(t => ({ runner: 'mocha', file: (t.file || '').replace(/^\/project\//, ''), suite: t.fullTitle.slice(0, t.fullTitle.length - t.title.length).trim(), name: t.title, status: pending.has(t.fullTitle) ? 'skipped' : t.err && t.err.message ? 'failed' : 'passed', ms: t.duration || 0, failure: t.err && t.err.message ? [t.err.message, t.err.expected !== undefined ? 'expected: ' + JSON.stringify(t.err.expected) + '\nactual:   ' + JSON.stringify(t.err.actual) : ''].filter(Boolean).join('\n') : '' }));
+}
+function fromTap(text) {
+  const out = [], stack = []; let last = null, yaml = false, key = null;
+  for (const line of text.split('\n')) {
+    const indent = line.match(/^ */)[0].length, depth = Math.floor(indent / 4), body = line.slice(indent);
+    let m;
+    if ((m = /^# Subtest: (.*)$/.exec(body))) { stack[depth] = m[1]; stack.length = depth + 1; continue; }
+    if ((m = /^(not )?ok \d+ - (.*?)(?: # (SKIP|TODO)(?: .*)?)?$/.exec(body))) { last = { runner: 'node:test', file: 'test/node/', suite: stack.slice(0, depth).join(' › '), name: m[2], status: m[3] === 'SKIP' ? 'skipped' : m[3] === 'TODO' ? 'todo' : m[1] ? 'failed' : 'passed', ms: 0, failure: '', depth }; out.push(last); yaml = false; continue; }
+    if (!last) continue;
+    if (body === '---') { yaml = true; continue; }
+    if (body === '...') { yaml = false; key = null; continue; }
+    if (!yaml) continue;
+    const kv = /^ {2}(\w+): ?(.*)$/.exec(line.slice(depth * 4));
+    if (kv) { key = kv[1]; const v = kv[2].replace(/^'(.*)'$/, '$1').replace(/''/g, "'");
+      if (key === 'duration_ms') last.ms = Number(v); else if (key === 'type' && v === 'suite') last.suiteRow = true;
+      else if (['error', 'expected', 'actual'].includes(key) && last.status === 'failed') last.failure += (last.failure ? '\n' : '') + (key === 'error' ? '' : key + ': ') + (v === '|-' ? '' : v);
+      continue; }
+    if (key && /^ {4}/.test(line.slice(depth * 4)) && ['error', 'expected', 'actual'].includes(key)) last.failure += (last.failure ? '\n' : '') + line.slice(depth * 4 + 4);
+  }
+  return out.filter(r => !r.suiteRow);
+}
+
+function renderReport() {
+  const count = s => results.filter(r => r.status === s).length;
+  const failed = count('failed');
+  $('summary').innerHTML = `<span class="chip ok">✔ ${count('passed')} passed</span><span class="chip ${failed ? 'bad' : 'skip'}">✖ ${failed} failed</span><span class="chip skip">– ${count('skipped') + count('todo')} skipped/todo</span><span class="chip skip">${results.length} total</span>`;
+  const order = { failed: 0, passed: 1, todo: 2, skipped: 3 };
+  $('rows').innerHTML = results.slice().sort((a, b) => order[a.status] - order[b.status]).map(r => `<tr><td>${escapeHtml(r.runner)}</td><td>${r.suite ? `<small style="color:var(--muted)">${escapeHtml(r.suite)} ›</small> ` : ''}${escapeHtml(r.name)}${r.failure ? `<pre class="failure">${escapeHtml(r.failure.slice(0, 1500))}</pre>` : ''}</td><td class="r-${r.status}">${r.status}</td><td>${r.ms ? r.ms.toFixed(1) + ' ms' : ''}</td></tr>`).join('');
+  $('junit').disabled = !results.length;
+}
+function junitXml() {
+  const x = s => String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+  const byRunner = {};
+  for (const r of results) (byRunner[r.runner] ||= []).push(r);
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites>\n' + Object.entries(byRunner).map(([runner, list]) =>
+    `  <testsuite name="${x(runner)}" tests="${list.length}" failures="${list.filter(r => r.status === 'failed').length}" skipped="${list.filter(r => r.status === 'skipped' || r.status === 'todo').length}" time="${(list.reduce((s, r) => s + r.ms, 0) / 1000).toFixed(3)}">\n` +
+    list.map(r => `    <testcase classname="${x(r.suite || r.file)}" name="${x(r.name)}" time="${(r.ms / 1000).toFixed(3)}">${r.status === 'failed' ? `<failure message="${x(r.failure.split('\n')[0])}">${x(r.failure)}</failure>` : r.status === 'skipped' || r.status === 'todo' ? '<skipped/>' : ''}</testcase>`).join('\n') + '\n  </testsuite>').join('\n') + '\n</testsuites>\n';
+}
+
+$('run').onclick = () => ui.run(async () => {
+  const steps = pipeline(); renderSteps(steps); results = []; renderReport(); log.clear();
+  $('ci').textContent = 'build: running'; $('ci').className = 'badge-ci';
+  if (!kernel.ready) { status($('status'), 'Booting the runtime…'); await kernel.start(); await kernel.whenReady(); }
+  const source = kernel.readFile('src/cart.js') ?? CART;
+  const wanted = $('bug').checked ? source.replace(BUG.from, BUG.to) : source.replace(BUG.to, BUG.from);
+  if (wanted !== source) await kernel.writeFile('src/cart.js', wanted);
+  showFile();
+  await kernel.run('mkdir -p reports && rm -f reports/*');
+  const started = performance.now(); let failed = false;
+  for (const step of steps) {
+    if (step.skip && step.skip()) { step.state = 'skipped'; step.note = 'cached'; renderSteps(steps); continue; }
+    // A failed install or syntax check blocks the rest; test steps always all run.
+    if (steps.some(s => s.required && s.state === 'failed')) { step.state = 'skipped'; renderSteps(steps); continue; }
+    step.state = 'running'; renderSteps(steps); status($('status'), step.name + '…');
+    log.line('\n▶ ' + step.name + '\n$ ' + step.command);
+    const t = performance.now();
+    const r = await kernel.run(step.command, { timeoutMs: 240000, onData: ({ data }) => log.write(data) });
+    step.ms = performance.now() - t; step.code = r.code;
+    if (step.id === 'install' && r.code === 0) installed = true;
+    try {
+      if (step.id === 'vitest') results.push(...fromVitest(JSON.parse(kernel.readFile('reports/vitest.json'))));
+      if (step.id === 'jest') results.push(...fromVitest(JSON.parse(kernel.readFile('reports/jest.json')), 'jest'));
+      if (step.id === 'mocha') results.push(...fromMocha(JSON.parse(kernel.readFile('reports/mocha.json'))));
+      if (step.id === 'node') results.push(...fromTap(kernel.readFile('reports/node-test.tap') || ''));
+    } catch (error) { log.line('Could not read the ' + step.id + ' report: ' + error.message); if (r.code === 0) r.code = 1; }
+    step.state = r.code === 0 ? 'passed' : 'failed';
+    if (r.code !== 0) failed = true;
+    renderSteps(steps); renderReport();
+  }
+  const total = performance.now() - started;
+  $('total-time').textContent = 'total ' + ms(total);
+  $('report-meta').textContent = results.length + ' tests · ' + new Date().toLocaleTimeString();
+  $('ci').textContent = failed ? 'build: failing' : 'build: passing'; $('ci').className = 'badge-ci ' + (failed ? 'bad' : 'ok');
+  status($('status'), failed ? 'Pipeline failed. Failing tests are listed first in the report.' : 'Pipeline passed in ' + ms(total) + '.', failed ? 'bad' : 'ok');
+});
+$('save-file').onclick = () => ui.run(async () => { if (!kernel.ready) { await kernel.start(); await kernel.whenReady(); } await kernel.writeFile($('file').value, $('src').value); status($('status'), 'Saved ' + $('file').value + '. Run the pipeline again.', 'ok'); });
+$('junit').onclick = () => download('junit.xml', junitXml(), 'application/xml');
+renderSteps(pipeline()); for (const id of ['r-vitest', 'r-jest', 'r-mocha', 'r-node']) $(id).onchange = () => renderSteps(pipeline());
+window.addEventListener('pagehide', () => kernel.destroy(), { once: true });
+window.__example = { kernel, get results() { return results; }, fromTap, fromVitest, fromMocha, junitXml };
+</script></body></html>

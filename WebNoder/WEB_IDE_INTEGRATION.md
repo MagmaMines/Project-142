@@ -93,6 +93,18 @@ For the larger React → Vite proxy → Express → real sql.js WASM example, us
 `/examples/index.html`. That example includes an explicit stop/checkpoint and
 restore workflow; it is not merely an iframe of the existing IDE.
 
+Five complete product-style apps start at `/examples/gallery.html`:
+
+- a course playground with hidden `node:test` graders;
+- an Express 5 + SQLite REST API with an OpenAPI-driven tester;
+- a React + Vite mini IDE with Fast Refresh;
+- a Markdown docs-site builder;
+- a CI-style runner for vitest, jest, mocha and node:test.
+
+Each page ends with the same app written for WebContainers and NodePod, and a
+table of what was measured. Method and results are in `examples/README.md`.
+`npm run e2e:examples` drives all five in headless Chromium.
+
 ## 2. Choose your SDK delivery mode
 
 ### Self-hosted classic script

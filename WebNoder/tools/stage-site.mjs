@@ -4,14 +4,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { integrationDocs, browserEvidenceFiles } from "./sdk-files.mjs";
+import { integrationDocs, browserEvidenceFiles, exampleFiles } from "./sdk-files.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 export const publishedFiles = [
   "index.html",
   "coi-sw.js",
   "_headers",
-  "examples/index.html",
-  "examples/web-ide.html",
+  ...exampleFiles,
   "o/embed/kernel.mjs",
   "o/embed/webnoder-kernel.d.ts",
   ...[...integrationDocs, ...browserEvidenceFiles].map(file => "docs/" + file),
@@ -29,8 +28,7 @@ export function stageSite(destination = path.join(root, "dist/site")) {
     ["o/site/index.html", "index.html"],
     ["o/site/coi-sw.js", "coi-sw.js"],
     ["o/site/_headers", "_headers"],
-    ["examples/index.html", "examples/index.html"],
-    ["examples/web-ide.html", "examples/web-ide.html"],
+    ...exampleFiles.map(file => [file, file]),
     ["o/embed/kernel.mjs", "o/embed/kernel.mjs"],
     ["o/embed/webnoder-kernel.d.ts", "o/embed/webnoder-kernel.d.ts"],
     ...[...integrationDocs, ...browserEvidenceFiles].map(file => [file, "docs/" + file]),

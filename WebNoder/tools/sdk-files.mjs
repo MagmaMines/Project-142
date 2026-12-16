@@ -17,3 +17,11 @@ export const integrationDocs = [
   'docs/legal/LICENSE_CERTIFICATE_TEMPLATE.md', 'docs/browser-logos/NOTICE.md',
 ];
 export const browserEvidenceFiles = ['BROWSER_TEST_RESULTS.json'];
+/* Example apps (static HTML/ESM over the public SDK entry point). One list
+ * drives staging, the example server and the candidate package. */
+export const exampleFiles = [
+  'examples/index.html', 'examples/web-ide.html', 'examples/gallery.html',
+  'examples/playground.html', 'examples/rest-api.html', 'examples/react-ide.html',
+  'examples/docs-builder.html', 'examples/test-runner.html', 'examples/README.md',
+  'examples/shared/kit.css', 'examples/shared/kit.mjs', 'examples/shared/compare-data.mjs',
+];

@@ -41,8 +41,6 @@ groups, not a subjective quality rating.
 | Engine | Tested version | Verified groups | Result |
 | --- | --- | --- | --- |
 | <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★★★ | 14/14 acceptance suites passed |
-| <img src="docs/browser-logos/firefox.png" width="40" height="40" alt="Firefox logo"> | **Firefox** 159.0 | ★★★★★★★★ | 14/14 acceptance suites passed |
-| <img src="docs/browser-logos/webkit.png" width="40" height="40" alt="WebKit logo"> | **WebKit** 27.2 | ★★★★★★★★ | 14/14 acceptance suites passed |
 
 The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL
 persistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;
@@ -113,7 +111,10 @@ webnoder-standalone.html     the generated single-file reference IDE
 o/embed/                     the SDK: webnoder-kernel.js, ESM, types, adapters
 o/runtime/                   worker runtime, npm installer, kernel, preview bridge
 o/site/                      IDE source and the service worker (coi-sw.js)
-examples/                    web-ide.html (minimal IDE) and index.html (full app)
+examples/                    gallery.html: five complete apps (course playground,
+                             Express + SQLite API, React + Vite IDE, docs builder,
+                             CI test runner), each compared with WebContainers and
+                             NodePod; web-ide.html (minimal IDE); index.html (full app)
 test/                        unit, integration and browser acceptance suites
 tools/                       build, verification, reports and release tooling
 third_party/                 pinned third-party components and their licenses

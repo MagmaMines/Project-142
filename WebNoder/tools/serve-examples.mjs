@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { integrationDocs, browserEvidenceFiles } from './sdk-files.mjs';
+import { integrationDocs, browserEvidenceFiles, exampleFiles } from './sdk-files.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const routes = new Map([
   ['/', ['examples/index.html', 'text/html; charset=utf-8']],
@@ -14,8 +14,9 @@ const routes = new Map([
   ['/examples/index.html', ['examples/index.html', 'text/html; charset=utf-8']],
   ['/o/embed/webnoder-kernel.js', ['o/embed/webnoder-kernel.js', 'text/javascript; charset=utf-8']],
 ]);
+const exampleType = file => file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.mjs') ? 'text/javascript; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/plain; charset=utf-8';
 for (const prefix of ['', '/webnoder', '/WebNoder']) {
-  routes.set(prefix + '/examples/web-ide.html', ['examples/web-ide.html', 'text/html; charset=utf-8']);
+  for (const file of exampleFiles) routes.set(prefix + '/' + file, [file, exampleType(file)]);
   for (const name of ['kernel.mjs', 'webnoder-kernel.js']) routes.set(prefix + '/o/embed/' + name, ['o/embed/' + name, 'text/javascript; charset=utf-8']);
   for (const name of [...integrationDocs, ...browserEvidenceFiles]) routes.set(prefix + '/docs/' + name, [name, name.endsWith('.json') ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8']);
 }
@@ -33,5 +34,5 @@ export function createExampleServer() {
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || process.argv[2] || 8090);
-  createExampleServer().listen(port, '0.0.0.0', () => console.log('Runtime SDK example on port ' + port + ' /examples/index.html'));
+  createExampleServer().listen(port, '0.0.0.0', () => console.log('Runtime SDK examples on port ' + port + ' /examples/gallery.html'));
 }

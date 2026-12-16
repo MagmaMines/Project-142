@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Course playground with graded exercises · WebNoder SDK example</title>
+<link rel="stylesheet" href="shared/kit.css">
+<style>
+.layout{display:grid;grid-template-columns:240px minmax(0,1.35fr) minmax(0,1fr);gap:14px}
+@media(max-width:1100px){.layout{grid-template-columns:1fr}}
+.lessons{list-style:none;margin:0;padding:6px}
+.lessons button{display:flex;width:100%;text-align:left;gap:8px;align-items:center;border:1px solid transparent;background:none;padding:9px 10px;border-radius:8px}
+.lessons button[aria-current=true]{background:var(--panel2);border-color:var(--line)}
+.lessons .mark{width:20px;text-align:center;color:var(--muted)}.lessons .done .mark{color:var(--ok)}
+.lessons small{display:block;color:var(--muted);font-size:12px}
+.progress{height:6px;background:var(--panel2);border-radius:99px;overflow:hidden;margin:10px 12px 12px}.progress>div{height:100%;background:var(--ok);width:0;transition:width .3s}
+.brief{padding:12px 14px;border-bottom:1px solid var(--line);color:#c9d6e3}.brief h2{font-size:16px;margin:0 0 6px}.brief p{margin:4px 0}.brief code{font-size:12px}
+#editor{height:360px;flex:1}
+.checks{list-style:none;margin:0;padding:0}.checks li{padding:8px 12px;border-bottom:1px solid var(--line)}.checks li:last-child{border-bottom:0}
+.checks .ok::before{content:'✔ ';color:var(--ok)}.checks .bad::before{content:'✖ ';color:var(--bad)}
+.checks pre{margin:6px 0 0;color:#f0b4b0;font:12px/1.45 var(--mono);white-space:pre-wrap}
+.score{font-size:28px;font-weight:700}.score small{font-size:13px;color:var(--muted);font-weight:400}
+#output{height:190px}
+kbd{font:11px var(--mono);border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--muted)}
+</style></head><body><main>
+<h1>Course playground with graded exercises</h1>
+<p class="lede">An online Node.js course running entirely in the learner's browser. Each exercise is a file. <b>Run</b> executes it with <code>node</code>. <b>Submit</b> writes hidden <code>node:test</code> tests next to it and runs <code>node --test --test-reporter=tap</code>, and the TAP output becomes a per-check score. No grading server and no npm install are involved, and progress is kept in this browser.</p>
+<div class="badges"><span class="badge ok">Zero npm install</span><span class="badge">node:test · TAP</span><span class="badge">Infinite-loop safe (timeoutMs)</span><span class="badge">SDK: create · writeFile · run · on('stdout')</span></div>
+<div class="toolbar"><button id="boot" class="primary">Start runtime</button><span id="status" class="status" role="status" aria-live="polite">The runtime boots on demand (about 0.3 s, no network).</span></div>
+<div class="layout">
+  <section class="panel" aria-labelledby="lessons-title"><div class="head"><h2 id="lessons-title">Exercises</h2><span class="meta" id="progress-text">0 / 4</span></div>
+    <div class="progress" aria-hidden="true"><div id="progress-bar"></div></div>
+    <ul class="lessons" id="lessons"></ul></section>
+  <section class="panel" aria-labelledby="ex-title"><div class="brief" id="brief"></div>
+    <div class="head"><h2 id="ex-title">Your solution</h2><span class="meta" id="file-name"></span></div>
+    <textarea id="editor" class="code" spellcheck="false" aria-label="Exercise source code"></textarea>
+    <div class="toolbar" style="padding:10px 12px;margin:0;border-top:1px solid var(--line)">
+      <button id="run" title="Ctrl+Enter">Run <kbd>Ctrl ↵</kbd></button><button id="submit" class="primary" title="Ctrl+Shift+Enter">Submit for grading</button>
+      <span class="spacer"></span><button id="solution">Show solution</button><button id="reset">Reset</button></div></section>
+  <section class="panel" aria-labelledby="result-title"><div class="head"><h2 id="result-title">Grading</h2><span class="meta" id="grade-time"></span></div>
+    <div class="body"><div class="score" id="score" aria-live="polite">–<small> not graded yet</small></div></div>
+    <ul class="checks" id="checks" aria-label="Checks"></ul>
+    <div class="head" style="border-top:1px solid var(--line)"><h2>Output</h2></div><pre class="term" id="output" role="log" aria-label="Program output"></pre></section>
+</div>
+<details class="howto"><summary>How this uses the SDK</summary><div>
+<p>One kernel serves the whole course. Before each Run or Submit the editor contents are written with <code>kernel.writeFile()</code>. Grading writes the hidden test into <code>.grader/</code> just before running it, so learners never see the tests in the file list. A runaway loop hits <code>timeoutMs</code>. The SDK then stops the kernel, and the app starts it again and rewrites every exercise file from the editor state.</p>
+<pre class="code"><code>const { code, stdout } = await kernel.run('node --test --test-reporter=tap .grader/02.test.js', { timeoutMs: 10000 });
+const checks = parseTap(stdout); // [{ name, ok, error }]</code></pre></div></details>
+<div id="compare"></div>
+</main>
+<script type="module">
+import { create } from '../o/embed/kernel.mjs';
+import { $, terminal, status, actions, describeError, ms, mountComparison, mountHeader, escapeHtml } from './shared/kit.mjs';
+import { EXAMPLES } from './shared/compare-data.mjs';
+mountHeader('playground.html');
+mountComparison($('compare'), EXAMPLES.playground);
+
+/* ---- course content: brief, starter, reference solution, hidden tests ---- */
+const EXERCISES = [
+  { id: '01-slugify', title: 'Slugify a title', level: 'Strings',
+    brief: '<p>Write <code>slugify(title)</code>. It returns lowercase ASCII letters and digits joined by single dashes, with accents removed and no leading or trailing dash.</p><p><code>slugify("  Déjà vu, café! ")</code> → <code>"deja-vu-cafe"</code></p>',
+    starter: `function slugify(title) {\n  // TODO: lowercase, strip accents, join words with single dashes\n  return title;\n}\n\nmodule.exports = { slugify };\n\nif (require.main === module) {\n  console.log(slugify('Hello, World!'));\n  console.log(slugify('  Déjà vu, café! '));\n}\n`,
+    solution: `function slugify(title) {\n  return String(title)\n    .normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '')\n    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, '-')\n    .replace(/^-+|-+$/g, '');\n}\n\nmodule.exports = { slugify };\n\nif (require.main === module) {\n  console.log(slugify('Hello, World!'));\n  console.log(slugify('  Déjà vu, café! '));\n}\n`,
+    tests: `const test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { slugify } = require('/project/exercises/01-slugify.js');\ntest('lowercases and joins words with dashes', () => assert.equal(slugify('Hello World'), 'hello-world'));\ntest('drops punctuation', () => assert.equal(slugify('Hello, World!'), 'hello-world'));\ntest('collapses separators and trims the ends', () => assert.equal(slugify('  a -- b  '), 'a-b'));\ntest('removes accents', () => assert.equal(slugify('Déjà vu café'), 'deja-vu-cafe'));\ntest('keeps digits', () => assert.equal(slugify('Top 10 Tips'), 'top-10-tips'));\ntest('symbols only give an empty string', () => assert.equal(slugify('!!!'), ''));\n` },
+  { id: '02-sales-report', title: 'Sales report', level: 'Arrays & objects',
+    brief: '<p>Write <code>summarize(orders)</code> for <code>[{ customer, amount }]</code>. It returns <code>{ total, byCustomer, topCustomer }</code> with amounts rounded to cents. An empty list gives <code>topCustomer: null</code>. Do not mutate the input.</p>',
+    starter: `function summarize(orders) {\n  // TODO: add up the totals per customer and overall (round to cents)\n  return { total: 0, byCustomer: {}, topCustomer: null };\n}\n\nmodule.exports = { summarize };\n\nif (require.main === module) {\n  console.log(summarize([\n    { customer: 'ana', amount: 10.1 },\n    { customer: 'raj', amount: 20.2 },\n    { customer: 'ana', amount: 0.2 },\n  ]));\n}\n`,
+    solution: `function summarize(orders) {\n  const cents = n => Math.round(n * 100) / 100;\n  const byCustomer = {};\n  let total = 0;\n  for (const { customer, amount } of orders) {\n    byCustomer[customer] = cents((byCustomer[customer] || 0) + amount);\n    total = cents(total + amount);\n  }\n  let topCustomer = null;\n  for (const [name, sum] of Object.entries(byCustomer)) {\n    if (topCustomer === null || sum > byCustomer[topCustomer]) topCustomer = name;\n  }\n  return { total, byCustomer, topCustomer };\n}\n\nmodule.exports = { summarize };\n\nif (require.main === module) {\n  console.log(summarize([\n    { customer: 'ana', amount: 10.1 },\n    { customer: 'raj', amount: 20.2 },\n    { customer: 'ana', amount: 0.2 },\n  ]));\n}\n`,
+    tests: `const test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { summarize } = require('/project/exercises/02-sales-report.js');\nconst orders = () => Object.freeze([{ customer: 'ana', amount: 10.1 }, { customer: 'raj', amount: 20.2 }, { customer: 'ana', amount: 0.2 }].map(Object.freeze));\ntest('totals every order', () => assert.equal(summarize(orders()).total, 30.5));\ntest('groups by customer', () => assert.deepEqual(summarize(orders()).byCustomer, { ana: 10.3, raj: 20.2 }));\ntest('finds the top customer', () => assert.equal(summarize(orders()).topCustomer, 'raj'));\ntest('rounds to cents (0.1 + 0.2)', () => assert.equal(summarize([{ customer: 'x', amount: 0.1 }, { customer: 'x', amount: 0.2 }]).total, 0.3));\ntest('handles an empty list', () => assert.deepEqual(summarize([]), { total: 0, byCustomer: {}, topCustomer: null }));\ntest('does not mutate its input (frozen)', () => assert.doesNotThrow(() => summarize(orders())));\n` },
+  { id: '03-retry', title: 'Retry with backoff', level: 'Async',
+    brief: '<p>Write <code>async retry(fn, { retries = 3, baseMs = 100 })</code>. Call <code>fn(attempt)</code>. On failure wait <code>baseMs × 2^(attempt−1)</code> and try again. After <code>retries</code> retries, reject with the last error.</p>',
+    starter: `async function retry(fn, { retries = 3, baseMs = 100 } = {}) {\n  // TODO: call fn(attempt), back off exponentially, rethrow the last error\n  return fn(1);\n}\n\nmodule.exports = { retry };\n\nif (require.main === module) {\n  let calls = 0;\n  retry(async () => { if (++calls < 3) throw new Error('flaky'); return 'ok after ' + calls; }, { baseMs: 10 })\n    .then(console.log, error => console.error('failed:', error.message));\n}\n`,
+    solution: `async function retry(fn, { retries = 3, baseMs = 100 } = {}) {\n  let lastError;\n  for (let attempt = 1; attempt <= retries + 1; attempt++) {\n    try {\n      return await fn(attempt);\n    } catch (error) {\n      lastError = error;\n      if (attempt <= retries) await new Promise(resolve => setTimeout(resolve, baseMs * 2 ** (attempt - 1)));\n    }\n  }\n  throw lastError;\n}\n\nmodule.exports = { retry };\n\nif (require.main === module) {\n  let calls = 0;\n  retry(async () => { if (++calls < 3) throw new Error('flaky'); return 'ok after ' + calls; }, { baseMs: 10 })\n    .then(console.log, error => console.error('failed:', error.message));\n}\n`,
+    tests: `const test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { retry } = require('/project/exercises/03-retry.js');\ntest('returns the first success without retrying', async () => { let n = 0; assert.equal(await retry(async () => { n++; return 'v'; }, { baseMs: 1 }), 'v'); assert.equal(n, 1); });\ntest('retries until it succeeds', async () => { let n = 0; assert.equal(await retry(async () => { if (++n < 3) throw new Error('no'); return n; }, { baseMs: 1 }), 3); });\ntest('passes the attempt number', async () => { const seen = []; await retry(async a => { seen.push(a); if (a < 2) throw new Error('x'); }, { baseMs: 1 }); assert.deepEqual(seen, [1, 2]); });\ntest('rejects with the last error after the retries run out', async () => { let n = 0; await assert.rejects(retry(async () => { throw new Error('fail ' + ++n); }, { retries: 2, baseMs: 1 }), { message: 'fail 3' }); });\ntest('backs off exponentially', async () => { const at = []; await assert.rejects(retry(async () => { at.push(Date.now()); throw new Error('x'); }, { retries: 2, baseMs: 40 })); assert.ok(at[1] - at[0] >= 30, 'first wait ' + (at[1] - at[0]) + 'ms'); assert.ok(at[2] - at[1] >= 70, 'second wait ' + (at[2] - at[1]) + 'ms'); });\n` },
+  { id: '04-http-api', title: 'A JSON HTTP endpoint', level: 'node:http',
+    brief: '<p>Write <code>createApp()</code>, which returns an <code>http.Server</code>.<br><code>GET /health</code> → 200 <code>{"ok":true}</code><br><code>POST /echo</code> → 200 <code>{"received": body}</code>, or 400 <code>{"error":"invalid json"}</code><br>Anything else → 404 <code>{"error":"not found"}</code>. Send JSON with a <code>content-type</code> header.</p>',
+    starter: `const http = require('node:http');\n\nfunction createApp() {\n  return http.createServer((req, res) => {\n    // TODO: route GET /health and POST /echo, send JSON responses\n    res.end('todo');\n  });\n}\n\nmodule.exports = { createApp };\n\nif (require.main === module) {\n  const server = createApp().listen(4100, async () => {\n    const res = await fetch('http://localhost:4100/health');\n    console.log(res.status, await res.text());\n    server.close();\n  });\n}\n`,
+    solution: `const http = require('node:http');\n\nfunction createApp() {\n  const send = (res, status, body) => {\n    res.writeHead(status, { 'content-type': 'application/json' });\n    res.end(JSON.stringify(body));\n  };\n  return http.createServer((req, res) => {\n    if (req.method === 'GET' && req.url === '/health') return send(res, 200, { ok: true });\n    if (req.method === 'POST' && req.url === '/echo') {\n      let raw = '';\n      req.on('data', chunk => { raw += chunk; });\n      req.on('end', () => {\n        try { send(res, 200, { received: JSON.parse(raw) }); }\n        catch { send(res, 400, { error: 'invalid json' }); }\n      });\n      return;\n    }\n    send(res, 404, { error: 'not found' });\n  });\n}\n\nmodule.exports = { createApp };\n\nif (require.main === module) {\n  const server = createApp().listen(4100, async () => {\n    const res = await fetch('http://localhost:4100/health');\n    console.log(res.status, await res.text());\n    server.close();\n  });\n}\n`,
+    tests: `const { test, before, after } = require('node:test');\nconst assert = require('node:assert/strict');\nconst { createApp } = require('/project/exercises/04-http-api.js');\nconst base = 'http://localhost:4101';\nlet server;\nbefore(() => new Promise(resolve => { server = createApp().listen(4101, resolve); }));\nafter(() => new Promise(resolve => server.close(() => resolve())));\nconst post = body => fetch(base + '/echo', { method: 'POST', headers: { 'content-type': 'application/json' }, body });\ntest('GET /health returns {"ok":true}', async () => { const res = await fetch(base + '/health'); assert.equal(res.status, 200); assert.deepEqual(await res.json(), { ok: true }); });\ntest('responses declare application/json', async () => { const res = await fetch(base + '/health'); assert.match(res.headers.get('content-type') || '', /application\\/json/); await res.text(); });\ntest('POST /echo echoes the JSON body', async () => { const res = await post(JSON.stringify({ hello: 'नमस्ते', n: 2 })); assert.equal(res.status, 200); assert.deepEqual(await res.json(), { received: { hello: 'नमस्ते', n: 2 } }); });\ntest('invalid JSON is a 400', async () => { const res = await post('{nope'); assert.equal(res.status, 400); assert.deepEqual(await res.json(), { error: 'invalid json' }); });\ntest('unknown routes are a JSON 404', async () => { const res = await fetch(base + '/missing'); assert.equal(res.status, 404); assert.deepEqual(await res.json(), { error: 'not found' }); });\n` },
+];
+
+/* ---- learner progress (this browser only) ---- */
+const STORE = 'webnoder-course-progress-v1';
+const load = () => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } };
+const progress = Object.assign({ code: {}, scores: {} }, load());
+const save = () => { try { localStorage.setItem(STORE, JSON.stringify(progress)); } catch { /* storage blocked */ } };
+const fileOf = ex => 'exercises/' + ex.id + '.js';
+const codeOf = ex => progress.code[ex.id] ?? ex.starter;
+
+/* ---- one kernel for the whole course ---- */
+const files = Object.fromEntries(EXERCISES.map(ex => [fileOf(ex), codeOf(ex)]));
+const kernel = create({ autostart: false, files, storageNamespace: 'course-playground' });
+const out = terminal($('output'));
+let current = EXERCISES[0];
+const ui = actions(['boot', 'run', 'submit', 'reset', 'solution'], error => { status($('status'), 'Error: ' + describeError(error), 'bad'); out.line(describeError(error)); });
+for (const type of ['stdout', 'stderr']) kernel.on(type, ({ data }) => { if (streaming) out.write(data); });
+let streaming = false;
+
+async function ensureRuntime() {
+  if (kernel.ready) return;
+  const t = performance.now();
+  status($('status'), 'Starting the runtime…');
+  await kernel.start(); await kernel.whenReady();
+  // After a timeout stop, rewrite every file from the editor state.
+  for (const ex of EXERCISES) await kernel.writeFile(fileOf(ex), codeOf(ex));
+  status($('status'), 'Runtime ready in ' + ms(performance.now() - t) + '. Run executes your file; Submit grades it.', 'ok');
+}
+
+async function exec(command, { stream = true, timeoutMs = 10000 } = {}) {
+  streaming = stream;
+  try { return await kernel.run(command, { timeoutMs }); }
+  catch (error) {
+    if (error.code === 'ETIMEDOUT') {
+      out.line('\n⏱ Stopped after ' + timeoutMs / 1000 + ' s. Is there an infinite loop? Restarting the runtime…');
+      await ensureRuntime();
+      return { code: 124, stdout: '', stderr: 'timed out', timedOut: true };
+    }
+    throw error;
+  } finally { streaming = false; }
+}
+
+function storeEditor() { progress.code[current.id] = $('editor').value; save(); }
+
+/** TAP 13 from node --test: top-level `ok`/`not ok` lines plus the YAML `error:` block. */
+function parseTap(text) {
+  const checks = []; let last = null, inYaml = false, key = null;
+  for (const line of text.split('\n')) {
+    const m = /^(not )?ok \d+ - (.*?)(?: # (SKIP|TODO).*)?$/.exec(line);
+    if (m) { last = { name: m[2], ok: !m[1], error: '' }; checks.push(last); inYaml = false; continue; }
+    if (!last) continue;
+    if (/^ {2}---$/.test(line)) { inYaml = true; continue; }
+    if (/^ {2}\.\.\.$/.test(line)) { inYaml = false; key = null; continue; }
+    if (!inYaml) continue;
+    const kv = /^ {2}(\w+): ?(.*)$/.exec(line);
+    if (kv) { key = kv[1]; if (key === 'error') last.error = kv[2] === '|-' ? '' : kv[2].replace(/^'(.*)'$/, '$1').replace(/''/g, "'"); continue; }
+    if (key === 'error' && /^ {4}/.test(line)) last.error += (last.error ? '\n' : '') + line.slice(4);
+  }
+  return checks;
+}
+
+function renderLessons() {
+  const done = EXERCISES.filter(ex => progress.scores[ex.id]?.passed === progress.scores[ex.id]?.total && progress.scores[ex.id]?.total).length;
+  $('progress-text').textContent = done + ' / ' + EXERCISES.length + ' complete';
+  $('progress-bar').style.width = (100 * done / EXERCISES.length) + '%';
+  $('lessons').innerHTML = EXERCISES.map((ex, i) => { const s = progress.scores[ex.id]; const complete = s && s.total && s.passed === s.total;
+    return `<li class="${complete ? 'done' : ''}"><button data-id="${ex.id}" aria-current="${ex === current}"><span class="mark" aria-hidden="true">${complete ? '✔' : i + 1}</span><span>${escapeHtml(ex.title)}<small>${escapeHtml(ex.level)}${s ? ' · ' + s.passed + '/' + s.total : ''}</small></span></button></li>`; }).join('');
+  for (const b of $('lessons').querySelectorAll('button')) b.onclick = () => { storeEditor(); select(EXERCISES.find(ex => ex.id === b.dataset.id)); };
+}
+function renderScore(ex) {
+  const s = progress.scores[ex.id];
+  $('score').innerHTML = s ? `${s.passed}/${s.total}<small> checks passed${s.passed === s.total ? ' · complete 🎉' : ''}</small>` : '–<small> not graded yet</small>';
+}
+function select(ex) {
+  current = ex; $('brief').innerHTML = `<h2>${escapeHtml(ex.title)}</h2>${ex.brief}`; $('file-name').textContent = fileOf(ex);
+  $('editor').value = codeOf(ex); $('checks').innerHTML = ''; $('grade-time').textContent = ''; renderScore(ex); renderLessons();
+}
+
+$('boot').onclick = () => ui.run(ensureRuntime);
+$('run').onclick = () => ui.run(async () => {
+  storeEditor(); await ensureRuntime(); out.clear();
+  await kernel.writeFile(fileOf(current), $('editor').value);
+  out.line('$ node ' + fileOf(current));
+  const r = await exec('node ' + fileOf(current));
+  if (!r.timedOut) status($('status'), r.code === 0 ? 'Program exited 0.' : 'Program exited ' + r.code + '.', r.code === 0 ? 'ok' : 'bad');
+});
+$('submit').onclick = () => ui.run(async () => {
+  storeEditor(); await ensureRuntime(); out.clear();
+  await kernel.writeFile(fileOf(current), $('editor').value);
+  await kernel.writeFile('.grader/' + current.id + '.test.js', current.tests);
+  const t = performance.now();
+  const r = await exec('node --test --test-reporter=tap .grader/' + current.id + '.test.js', { stream: false, timeoutMs: 15000 });
+  await kernel.removeFile('.grader/' + current.id + '.test.js').catch(() => {});
+  const checks = r.timedOut ? [{ name: 'finishes within 15 s', ok: false, error: 'Timed out. Check for an infinite loop or a promise that never settles.' }] : parseTap(r.stdout);
+  if (!checks.length) checks.push({ name: 'test file loads', ok: false, error: (r.stderr || r.stdout || 'no TAP output').slice(0, 2000) });
+  const passed = checks.filter(c => c.ok).length;
+  progress.scores[current.id] = { passed, total: checks.length, at: Date.now() }; save();
+  $('checks').innerHTML = checks.map(c => `<li class="${c.ok ? 'ok' : 'bad'}">${escapeHtml(c.name)}${c.error ? `<pre>${escapeHtml(c.error)}</pre>` : ''}</li>`).join('');
+  $('grade-time').textContent = 'graded in ' + ms(performance.now() - t) + ' · exit ' + r.code;
+  renderScore(current); renderLessons();
+  out.line(r.stdout.split('\n').filter(l => l.startsWith('# ')).join('\n'));
+  status($('status'), passed === checks.length ? 'All checks passed.' : (checks.length - passed) + ' check(s) failing. Read the messages, fix and resubmit.', passed === checks.length ? 'ok' : 'bad');
+});
+$('reset').onclick = () => { if (!confirm('Reset this exercise to the starter code?')) return; delete progress.code[current.id]; delete progress.scores[current.id]; save(); select(current); };
+$('solution').onclick = () => { if (!confirm('Replace your code with the reference solution?')) return; $('editor').value = current.solution; storeEditor(); };
+$('editor').addEventListener('keydown', event => {
+  if (event.key === 'Tab') { event.preventDefault(); const el = event.target, s = el.selectionStart; el.setRangeText('  ', s, el.selectionEnd, 'end'); }
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); (event.shiftKey ? $('submit') : $('run')).click(); }
+});
+$('editor').addEventListener('input', () => { clearTimeout(window.__saveTimer); window.__saveTimer = setTimeout(storeEditor, 400); });
+select(current); ui.sync();
+window.addEventListener('pagehide', () => { storeEditor(); kernel.destroy(); }, { once: true });
+window.__example = { kernel, EXERCISES, parseTap };
+</script></body></html>

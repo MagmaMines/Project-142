@@ -26,6 +26,36 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 - Preview inspector methods validate the port and reject a non-integer port
   with `ERR_INVALID_ARG_VALUE` (previously a request to "port NaN").
 
+### Runtime fixes
+
+- **`node:test` runs tests and sets the exit code.** Test files now execute
+  their tests after the entry module evaluates. A failing test exits 1; before
+  this, test files exited 0 without running. The `spec`, `tap` and `dot`
+  reporters, `--test-name-pattern`, hooks, subtests, `skip`/`todo` and
+  `node --test` file discovery are supported.
+- **`node --check` only parses.** It used to run the file. It now checks
+  CommonJS or ES module syntax (top-level `await` allowed) without importing
+  anything, and exits 1 on a `SyntaxError`.
+- **`v8.serialize` / `v8.deserialize` use V8's wire format.** They were JSON,
+  which turned `Map`, `Set`, `Date`, typed arrays, `undefined` and cycles into
+  something else. Output is now byte-identical to Node.js 22 for those values,
+  and `v8.Serializer` / `v8.Deserializer` follow Node's API. This fixes jest's
+  on-disk cache, which broke every jest run after the first in a workspace.
+- **jest 30 works.** A `vm` context that carries copied host accessors
+  (jest-environment-node copies `performance`, `crypto` and others) no longer
+  throws `Illegal invocation` on read or on overwrite, so fake timers work.
+- A `worker_threads` `MessagePort` inside an IPC message serializes to `{}`, as
+  in Node.js, instead of throwing.
+- Known gap: vitest's default `forks` pool hangs. Set `pool: 'threads'`, which
+  needs a cross-origin-isolated page.
+
+### Examples
+
+- Five complete apps in `examples/` (start at `gallery.html`): a course
+  playground, an Express + SQLite REST API, a React + Vite IDE, a docs builder
+  and a CI test runner. Each one is compared with WebContainers and NodePod;
+  see `examples/README.md` for method and results.
+
 ### Browsers
 
 - Firefox and WebKit (Safari's engine) pass the full acceptance suite in CI
@@ -53,6 +83,8 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
    with `kernel.ready` or a `try`/`catch`.
 3. Commit `package-lock.json` in templates you ship if you want reproducible
    installs; use `npm update` to move to newer versions.
+4. Test files that relied on `node:test` exiting 0 now fail when a test
+   fails. That is the intended behaviour; fix the test or mark it `todo`.
 
 ### Storage compatibility: nothing to do
 

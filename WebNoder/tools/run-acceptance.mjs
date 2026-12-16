@@ -21,6 +21,7 @@ export const acceptanceSuites = [
   { id: 'react-api', file: 'react-express-e2e.cjs' },
   { id: 'react-api-ide', file: 'react-express-e2e.cjs', args: ['--ide'] },
   { id: 'sql-example', file: 'connected-example-e2e.cjs' },
+  { id: 'sdk-examples', file: 'sdk-examples-e2e.cjs' },
   { id: 'http-socket', file: 'http-socket-e2e.cjs' },
   { id: 'nuxt-dev', file: 'nuxt-dev-e2e.cjs' },
   { id: 'processes', file: 'processes-starter-e2e.cjs' },

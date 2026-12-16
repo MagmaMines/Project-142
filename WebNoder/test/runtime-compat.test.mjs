@@ -624,7 +624,8 @@ test('Writable cork/_writev, vm context isolation, and recursive node:test runne
     const doubled = vm.runInNewContext('out = base * 2', newCtx);
     const leakedNew = typeof globalThis.out;
 
-    // 3. node:test nested suites, t.test subtests, (t, done), skip/todo, run() reset
+    // 3. node:test nested suites, t.test subtests, (t, done), skip/todo, run() reset.
+    // t.fullName joins suite and test names with ' > ', as Node's does.
     nodeTest._root.length = 0;
     const trace = [];
     nodeTest.describe('outer', () => {
@@ -639,7 +640,7 @@ test('Writable cork/_writev, vm context isolation, and recursive node:test runne
       nodeTest.describe('inner', () => {
         nodeTest.it('subtest parent', async t => {
           await t.test('child step', sub => {
-            assert.equal(sub.fullName, 'subtest parent > child step');
+            assert.equal(sub.fullName, 'outer > inner > subtest parent > child step');
             trace.push('sub');
           });
         });
@@ -679,7 +680,7 @@ test('Writable cork/_writev, vm context isolation, and recursive node:test runne
   assert.deepEqual(result.vm, { sum: 42, a: 99, b: 42, leaked: 'undefined', doubled: 14, out: 14, leakedNew: 'undefined' });
   assert.deepEqual(result.run1, { passed: 4, failed: 0, skipped: 2 });
   assert.deepEqual(result.run2, { passed: 4, failed: 0, skipped: 2 });
-  assert.deepEqual(result.trace, ['sync pass', 'done callback', 'sub', 'sync pass', 'done callback', 'sub']);
+  assert.deepEqual(result.trace, ['outer > sync pass', 'done callback', 'sub', 'outer > sync pass', 'done callback', 'sub']);
   assert.deepEqual(result.onlyRun, { passed: 1, failed: 0, skipped: 0 });
   assert.deepEqual(result.onlyTrace, ['yes']);
 });

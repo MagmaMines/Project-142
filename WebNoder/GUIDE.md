@@ -650,9 +650,16 @@ byte-for-byte Node:
   and ends with it. A program that leaves a server listening keeps running in
   the background, so it gets neither event (`test/node-parity-regressions.test.mjs`
   compares all of this with real Node);
-- no native addons and no `node:test` reporter runner (the `test` module
-  surface exists and `describe`/`it`/`assert` drive the shell's own test
-  command).
+- no native addons. `node:test` is a real runner: test files run their tests
+  after the entry evaluates and exit 1 on failure, with the `spec`, `tap` and
+  `dot` reporters, `--test-name-pattern`, hooks, subtests, `skip`/`todo`, and
+  `node --test` file discovery (`test/node-test-runner.test.mjs`). Not
+  implemented: `--test-concurrency` (files run one after another), coverage
+  (`--experimental-test-coverage`), snapshots, and watch mode. `mock` covers
+  `mock.fn` and `mock.method` call tracking only; `mock.timers` does nothing.
+  vitest's default `forks` pool hangs; use `pool: 'threads'` in a
+  cross-origin-isolated page. jest 30 runs CommonJS suites, including fake
+  timers and its on-disk cache.
 
 Anything unsupported throws an explicit `Error` with a stable `code` instead of
 failing silently. `crypto.scrypt`/`scryptSync` (RFC 7914 Salsa20/8 + BlockMix),

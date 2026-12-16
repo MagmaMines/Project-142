@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { build as buildEmbed } from './build-embed.mjs';
-import { sdkFiles, integrationDocs, browserEvidenceFiles } from './sdk-files.mjs';
+import { sdkFiles, integrationDocs, browserEvidenceFiles, exampleFiles } from './sdk-files.mjs';
 import { root, verifyArtifact, ARTIFACT_NAME } from './build-standalone.mjs';
 import { run as auditNotices } from './third-party-notices.mjs';
 
@@ -19,7 +19,7 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const digest = crypto.createHash('sha256').update(html).digest('hex');
 const sourceEmbed = fs.readFileSync(path.join(root, 'o/embed/webnoder-kernel.js'));
 if (!sourceEmbed.equals(Buffer.from(buildEmbed()))) throw new Error('embed bundle is stale; run npm run build:runtime');
-const packagedSources = [...sdkFiles, ...integrationDocs, ...browserEvidenceFiles, 'examples/index.html', 'examples/web-ide.html'];
+const packagedSources = [...sdkFiles, ...integrationDocs, ...browserEvidenceFiles, ...exampleFiles];
 for (const file of packagedSources) if (!fs.statSync(path.join(root, file)).isFile()) throw new Error('missing SDK package file: ' + file);
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, 'webnoder-standalone.html'), html);
@@ -68,7 +68,9 @@ by it.
 Start with [WEB_IDE_INTEGRATION.md](WEB_IDE_INTEGRATION.md) and
 [API_REFERENCE.md](API_REFERENCE.md). The small example is
 [examples/web-ide.html](examples/web-ide.html); serve this directory over HTTP,
-not file://. The existing React/Express/SQLite demo is examples/index.html.
+not file://. Five complete apps (course playground, Express + SQLite API,
+React + Vite IDE, docs builder, CI test runner) start at examples/gallery.html,
+with comparisons in examples/README.md. The React/Express/SQLite demo is examples/index.html.
 Review ENTERPRISE_READINESS.md and the outer CANDIDATE-STATUS.txt before distribution.
 `);
 checksumFiles.push('sdk/package.json', 'sdk/README.md');
