@@ -1,0 +1,1829 @@
+# Needtofix.md: Operation Need to fix!
+
+A complete, line-by-line audit of this repository: every file, every line, every
+document, and the product used the way a person uses it in a browser. Each
+problem found is written down here, including small ones.
+
+## The rule for this operation (the owner's amendment)
+
+1. **Find and record only. Fix nothing.** During Operation Need to fix! no
+   problem is solved, even when the fix looks trivial. The only file this
+   operation writes is this one (plus temporary scratch files outside the
+   repository).
+2. Read the whole codebase A to Z: every tracked file, every line, every doc.
+   Generated files are checked for drift from their sources. Binaries and
+   lockfiles are checked for provenance and size, not read byte by byte.
+3. Use the product in real browsers: the IDE, the SDK and every example page.
+   Record what a person sees and feels, plus what the runtime does inside the
+   browser (requests, storage, service worker, frames, workers, console).
+4. Record every kind of problem:
+   - user-experience problems;
+   - human-interaction problems (keyboard, focus, screen readers, wording, error messages);
+   - enterprise-security problems;
+   - bugs;
+   - styling and presentation problems;
+   - competitor gaps and issues;
+   - typography and fonts;
+   - wrong or poor language;
+   - issues seen in browser actions taken by the runtime.
+5. Several sessions are expected. The coverage tracker at the end shows what has
+   been read. The work continues until every row says ✅.
+
+## How each finding is written
+
+`NTF-###` · **Severity** · **Category** · `file:line` (or the page and the action)
+
+- **What:** the problem, stated plainly.
+- **Evidence:** what was read, run or seen.
+- **Why it matters:** who is affected and how.
+
+Severity:
+
+| Level | Meaning |
+| --- | --- |
+| **S1 Critical** | Security exposure, data loss, legal exposure, or a core flow that is broken |
+| **S2 High** | A visible bug or false claim a customer will hit; enterprise blocker |
+| **S3 Medium** | Clear friction, inconsistency or fidelity gap with a workaround |
+| **S4 Low** | Polish: wording, styling, small UX papercuts |
+
+Categories: `UX` user experience · `HCI` human interaction and accessibility ·
+`SEC` enterprise security · `BUG` bugs · `STYLE` styling and presentation ·
+`COMP` competitors · `TYPE` typography and fonts · `LANG` language and wording ·
+`BROWSER` browser actions made by the runtime · `DOCS` documentation accuracy ·
+`OPS` build, CI, release and maintainability.
+
+## Session plan
+
+| Session | Scope | Status |
+| --- | --- | --- |
+| 1 | Repository root, CI, deployment config; all top-level docs; examples (code and in-browser walkthrough) | **done**: 52 files, NTF-001–134. The in-browser walkthrough was blocked (no browser in the sandbox) and moves to session 5 |
+| 2 | SDK: `o/embed/*` (kernel API template, ESM entry, types, adapters, SSO, workspace store), service worker `o/site/coi-sw.js` | not started |
+| 3 | Runtime part 1: `o/runtime/worker-runtime.js` lines 1–13,000 | not started |
+| 4 | Runtime part 2: `worker-runtime.js` 13,000–end; `frame-kernel.js`, `preview-bridge.js`, `stream-kit.js`, installer, other runtime files | not started |
+| 5 | IDE: `o/site/index.html` (the hand-written UI around the embedded runtime) used in browsers, plus the examples walkthrough carried over from session 1 and browser confirmation of NTF-129; `o/compat/*`, fixtures, templates; `tools/*` | not started |
+| 6 | Tests (`test/**`), third-party and licensing material, a competitor review (WebContainers, NodePod), final consolidation and ranking | not started |
+
+## Summary (updated each session)
+
+### After session 1: 134 findings (S1 0 · S2 22 · S3 64 · S4 48)
+
+**What was read:**
+- 52 of 391 tracked files:
+  - the repository root and CI;
+  - every top-level doc in `WebNoder/`;
+  - `docs/legal`, `docs/browser-logos`;
+  - all 12 files in `examples/`.
+- Generated artifacts were checked only for drift: `webnoder-standalone.html`, `BROWSER_TEST_RESULTS.json`, `package-lock.json`. All three are current.
+
+**No S1 (blocker) found yet.**
+
+**The S2 findings fall into four groups:**
+
+1. **Docs that tell integrators to call things that don't exist or don't work:**
+   - `kernel.exec()` in the SSO guide (NTF-096);
+   - `verified.backup.files` in the recovery guide, which silently boots an empty workspace (NTF-125);
+   - the `webnoder build` command (NTF-046);
+   - the native WASM profile described as working (NTF-108);
+   - `run()` semantics stated two ways (NTF-077).
+2. **Compatibility claims stronger than the evidence:**
+   - "all 55 built-ins / 100%" (NTF-001, NTF-041);
+   - EMBEDDING and GUIDE contradicting the report (NTF-078, NTF-079, NTF-102);
+   - current Astro and Nuxt unsupported (NTF-047);
+   - Next build needs about 3.5 GB (NTF-048);
+   - HMR only on loopback (NTF-049);
+   - no branded or mobile browser evidence (NTF-061);
+   - `process.version` breaks semver gates (NTF-132).
+3. **Security and operations:**
+   - no HSTS or framing protection (NTF-009);
+   - no signing, provenance or SBOM (NTF-016);
+   - a 10-minute boot timeout (NTF-017);
+   - loopback preview mode removes the isolation SECURITY.md promises (NTF-034);
+   - workspaces larger than backups can hold (NTF-093).
+4. **Legal and contact:**
+   - one marketing URL as the only security, legal and DMCA channel (NTF-022);
+   - dates ahead of the owner's calendar (NTF-003, owner to confirm the clock).
+
+**Main themes in the S3 and S4 findings:**
+- hand-maintained copies of generated numbers that have drifted (GUIDE, WEB_IDE_INTEGRATION, README tables);
+- accessibility: a Tab keyboard trap in the examples, 7–10 px text, eight contrast failures, CodeMirror 5;
+- copy-paste examples with unescaped runtime data in host HTML (NTF-116);
+- preview cookies persisted in plaintext and shared by port (NTF-133);
+- third-party notice gaps for Unicode-3.0 crates (NTF-127);
+- comparative claims against named competitors (NTF-119).
+
+**Carried to later sessions:**
+- The interactive browser walkthrough was blocked in this sandbox (no browser binary; Playwright CDN unreachable). It moves to session 5.
+- Line references written from memory were re-checked, and six were corrected (NTF-016, -021, -022, -030, -032, -033).
+
+## Coverage tracker
+
+Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session).
+
+### Repository root and CI (5 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `.github/workflows/release-candidate.yml` | ✅ read (S1) |  |
+| `.github/workflows/runtime-verify.yml` | ✅ read (S1) |  |
+| `LICENSE` | ✅ read (S1) |  |
+| `README.md` | ✅ read (S1) |  |
+| `netlify.toml` | ✅ read (S1) |  |
+
+### WebNoder top-level docs and config (29 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/.editorconfig` | ✅ read (S1) |  |
+| `WebNoder/.gitignore` | ✅ read (S1) |  |
+| `WebNoder/API_REFERENCE.md` | ✅ read (S1) |  |
+| `WebNoder/BROWSER_SUPPORT.md` | ✅ read (S1) |  |
+| `WebNoder/BROWSER_TEST_RESULTS.json` | ✅ read (S1) | generated: check drift only |
+| `WebNoder/CHANGELOG.md` | ✅ read (S1) |  |
+| `WebNoder/DEPLOYMENT.md` | ✅ read (S1) |  |
+| `WebNoder/EMBEDDING.md` | ✅ read (S1) |  |
+| `WebNoder/ENTERPRISE_READINESS.md` | ✅ read (S1) |  |
+| `WebNoder/FRAMEWORK_COMPATIBILITY_REPORT.md` | ✅ read (S1) | generated: check drift only |
+| `WebNoder/GUIDE.md` | ✅ read (S1) |  |
+| `WebNoder/LEGAL.md` | ✅ read (S1) |  |
+| `WebNoder/LICENSE` | ✅ read (S1) |  |
+| `WebNoder/LICENSING.md` | ✅ read (S1) |  |
+| `WebNoder/NODE_COMPATIBILITY_REPORT.md` | ✅ read (S1) | generated: check drift only |
+| `WebNoder/PERFORMANCE_REPORT.md` | ✅ read (S1) | generated: check drift only |
+| `WebNoder/PRIVATE_REGISTRIES_AND_SSO.md` | ✅ read (S1) |  |
+| `WebNoder/README.md` | ✅ read (S1) |  |
+| `WebNoder/SECURITY.md` | ✅ read (S1) |  |
+| `WebNoder/SECURITY_AUDIT.md` | ✅ read (S1) | generated: check drift only |
+| `WebNoder/SUPPORT_AND_SLA.md` | ✅ read (S1) |  |
+| `WebNoder/TERMS_OF_SERVICE.md` | ✅ read (S1) |  |
+| `WebNoder/THIRD_PARTY_NOTICES.md` | ✅ read (S1) | generated: check drift only |
+| `WebNoder/WEB_IDE_INTEGRATION.md` | ✅ read (S1) |  |
+| `WebNoder/WORKSPACE_RECOVERY.md` | ✅ read (S1) |  |
+| `WebNoder/netlify.toml` | ✅ read (S1) |  |
+| `WebNoder/package-lock.json` | ✅ read (S1) | binary or lockfile: check provenance |
+| `WebNoder/package.json` | ✅ read (S1) |  |
+| `WebNoder/webnoder-standalone.html` | ✅ read (S1) | generated: check drift only |
+
+### WebNoder/docs/ (6 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/docs/browser-logos/LICENSE.txt` | ✅ read (S1) |  |
+| `WebNoder/docs/browser-logos/NOTICE.md` | ✅ read (S1) |  |
+| `WebNoder/docs/browser-logos/chromium.png` | ✅ read (S1) | binary or lockfile: check provenance |
+| `WebNoder/docs/browser-logos/firefox.png` | ✅ read (S1) | binary or lockfile: check provenance |
+| `WebNoder/docs/browser-logos/webkit.png` | ✅ read (S1) | binary or lockfile: check provenance |
+| `WebNoder/docs/legal/LICENSE_CERTIFICATE_TEMPLATE.md` | ✅ read (S1) |  |
+
+### WebNoder/examples/ (12 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/examples/README.md` | ✅ read (S1) |  |
+| `WebNoder/examples/docs-builder.html` | ✅ read (S1) |  |
+| `WebNoder/examples/gallery.html` | ✅ read (S1) |  |
+| `WebNoder/examples/index.html` | ✅ read (S1) |  |
+| `WebNoder/examples/playground.html` | ✅ read (S1) |  |
+| `WebNoder/examples/react-ide.html` | ✅ read (S1) |  |
+| `WebNoder/examples/rest-api.html` | ✅ read (S1) |  |
+| `WebNoder/examples/shared/compare-data.mjs` | ✅ read (S1) |  |
+| `WebNoder/examples/shared/kit.css` | ✅ read (S1) |  |
+| `WebNoder/examples/shared/kit.mjs` | ✅ read (S1) |  |
+| `WebNoder/examples/test-runner.html` | ✅ read (S1) |  |
+| `WebNoder/examples/web-ide.html` | ✅ read (S1) |  |
+
+### WebNoder/o/compat/ (16 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/o/compat/brotli/LICENSE` | ⬜ not read |  |
+| `WebNoder/o/compat/brotli/brotli.js` | ⬜ not read |  |
+| `WebNoder/o/compat/brotli/brotli_wasm_bg.wasm` | ⬜ not read | binary or lockfile: check provenance |
+| `WebNoder/o/compat/framework-matrix.json` | ⬜ not read |  |
+| `WebNoder/o/compat/node-compat.json` | ⬜ not read |  |
+| `WebNoder/o/compat/node-path/path.js` | ⬜ not read |  |
+| `WebNoder/o/compat/node-path/prelude.js` | ⬜ not read |  |
+| `WebNoder/o/compat/node-querystring/internal-querystring.js` | ⬜ not read |  |
+| `WebNoder/o/compat/node-querystring/prelude.js` | ⬜ not read |  |
+| `WebNoder/o/compat/node-querystring/querystring.js` | ⬜ not read |  |
+| `WebNoder/o/compat/rollup-wasm/native.js` | ⬜ not read |  |
+| `WebNoder/o/compat/rollup-wasm/wasm-node/bindings_wasm.js` | ⬜ not read |  |
+| `WebNoder/o/compat/rollup-wasm/wasm-node/bindings_wasm_bg.wasm` | ⬜ not read | binary or lockfile: check provenance |
+| `WebNoder/o/compat/tailwind/lightningcss.cjs` | ⬜ not read |  |
+| `WebNoder/o/compat/tailwind/oxide.cjs` | ⬜ not read |  |
+| `WebNoder/o/compat/wasi/host.js` | ⬜ not read |  |
+
+### WebNoder/o/embed/ (18 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/o/embed/http-adapter.d.ts` | ⬜ not read |  |
+| `WebNoder/o/embed/http-adapter.mjs` | ⬜ not read |  |
+| `WebNoder/o/embed/kernel.mjs` | ⬜ not read |  |
+| `WebNoder/o/embed/next.d.ts` | ⬜ not read |  |
+| `WebNoder/o/embed/next.mjs` | ⬜ not read |  |
+| `WebNoder/o/embed/registry-proxy.d.ts` | ⬜ not read |  |
+| `WebNoder/o/embed/registry-proxy.mjs` | ⬜ not read |  |
+| `WebNoder/o/embed/server.d.ts` | ⬜ not read |  |
+| `WebNoder/o/embed/server.mjs` | ⬜ not read |  |
+| `WebNoder/o/embed/shared.mjs` | ⬜ not read |  |
+| `WebNoder/o/embed/sso.d.ts` | ⬜ not read |  |
+| `WebNoder/o/embed/sso.mjs` | ⬜ not read |  |
+| `WebNoder/o/embed/vite.d.ts` | ⬜ not read |  |
+| `WebNoder/o/embed/vite.mjs` | ⬜ not read |  |
+| `WebNoder/o/embed/webnoder-kernel-api.template.js` | ⬜ not read |  |
+| `WebNoder/o/embed/webnoder-kernel.d.ts` | ⬜ not read |  |
+| `WebNoder/o/embed/webnoder-kernel.js` | ⬜ not read | generated: check drift only |
+| `WebNoder/o/embed/workspace-store.js` | ⬜ not read |  |
+
+### WebNoder/o/fixtures/ (12 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/o/fixtures/nuxt-starter/app/app.vue` | ⬜ not read |  |
+| `WebNoder/o/fixtures/nuxt-starter/app/style.css` | ⬜ not read |  |
+| `WebNoder/o/fixtures/nuxt-starter/nuxt.config.ts` | ⬜ not read |  |
+| `WebNoder/o/fixtures/nuxt-starter/package-lock.json` | ⬜ not read | binary or lockfile: check provenance |
+| `WebNoder/o/fixtures/nuxt-starter/package.json` | ⬜ not read |  |
+| `WebNoder/o/fixtures/vite-starter/index.html` | ⬜ not read |  |
+| `WebNoder/o/fixtures/vite-starter/package-lock.json` | ⬜ not read | binary or lockfile: check provenance |
+| `WebNoder/o/fixtures/vite-starter/package.json` | ⬜ not read |  |
+| `WebNoder/o/fixtures/vite-starter/src/main.js` | ⬜ not read |  |
+| `WebNoder/o/fixtures/vite-starter/src/message.js` | ⬜ not read |  |
+| `WebNoder/o/fixtures/vite-starter/src/style.css` | ⬜ not read |  |
+| `WebNoder/o/fixtures/vite-starter/vite.config.mjs` | ⬜ not read |  |
+
+### WebNoder/o/ (1 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/o/netlify.toml` | ⬜ not read |  |
+
+### WebNoder/o/runtime/ (7 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/o/runtime/api.js` | ⬜ not read |  |
+| `WebNoder/o/runtime/boot-screen.js` | ⬜ not read |  |
+| `WebNoder/o/runtime/frame-kernel.js` | ⬜ not read |  |
+| `WebNoder/o/runtime/present.js` | ⬜ not read |  |
+| `WebNoder/o/runtime/preview-bridge.js` | ⬜ not read |  |
+| `WebNoder/o/runtime/stream-kit.js` | ⬜ not read |  |
+| `WebNoder/o/runtime/worker-runtime.js` | ⬜ not read |  |
+
+### WebNoder/o/site/ (3 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/o/site/_headers` | ⬜ not read |  |
+| `WebNoder/o/site/coi-sw.js` | ⬜ not read |  |
+| `WebNoder/o/site/index.html` | ⬜ not read |  |
+
+### WebNoder/test/ (unit and integration suites) (82 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/test/acceptance-runner.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/api-present.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/audit-regressions.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/browser-matrix.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/buffer-interop.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/builtins.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/cli.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/compat-report.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/crypto-asymmetric.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/crypto.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/degraded-browser.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/deploy-files.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/deployment.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/dev-runtime-compat.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/developer-apps.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/dns.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/embed.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/esm-loader.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/events-once.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/filesystem.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/frame-kernel-cleanup.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/frame-kernel-watchdog.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/framework-matrix.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/harness-ipc.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/http-loopback.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/ide-accessibility.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/ide-boot.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/installer.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/integrations.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/legal-docs.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/live-reload.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/merge-browser-evidence.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/native-fallback.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/network-policy.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/next-build-compat.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/node-cli-esm-vm.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/node-differential.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/node-fidelity.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/node-parity-regressions.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/node-prefix.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/node-test-runner.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/npm-lifecycle.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/npm-registry-cli.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/offline-shell.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/polyfills.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/preview-backend.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/preview-modules.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/preview-navigation.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/preview-storage-host.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/private-registry.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/production-npm.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/profiler-inspector.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/registry-proxy.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/release-hygiene.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/runtime-compat.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/runtime-pull-streams.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/sdk-reference.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/settle-console.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/shell-control-flow.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/shell.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/sso.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/standalone.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/stdio-normalization.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/storage-budget.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/storage-records.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/stream-kit.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/sw-cache-policy.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/sw-preview.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/templates.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/third-party-notices.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/timer-promises.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/tls-http2-loopback.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/tooling.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/typescript-resolution.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/v8-serialization.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/version.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/wasi.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/websocket-bridge.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/welcome.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/worker-threads.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/workspace-backup.test.mjs` | ⬜ not read |  |
+| `WebNoder/test/yarn-bun.test.mjs` | ⬜ not read |  |
+
+### WebNoder/test/browser/ (18 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/test/browser/connected-example-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/framework-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/helpers/launch.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/host-portability-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/http-socket-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/ide-accessibility-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/ide-launch-input-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/loading-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/next-build-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/nuxt-dev-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/processes-starter-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/react-express-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/sdk-examples-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/sync-process-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/vite-hmr-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/web-ide-starter-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/worker-threads-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/browser/workspace-recovery-e2e.cjs` | ⬜ not read |  |
+
+### WebNoder/test/embed/ (3 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/test/embed/api-contract-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/embed/embed-e2e.cjs` | ⬜ not read |  |
+| `WebNoder/test/embed/index.html` | ⬜ not read |  |
+
+### WebNoder/test/fixtures-wasi/ (3 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/test/fixtures-wasi/QUICKJS-LICENSE.txt` | ⬜ not read |  |
+| `WebNoder/test/fixtures-wasi/quickjs.wasm` | ⬜ not read | binary or lockfile: check provenance |
+| `WebNoder/test/fixtures-wasi/wasi-check.js` | ⬜ not read |  |
+
+### WebNoder/test/fixtures/ (56 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/test/fixtures/lockfiles/nuxt.package-lock.json` | ⬜ not read | binary or lockfile: check provenance |
+| `WebNoder/test/fixtures/lockfiles/react-express.package-lock.json` | ⬜ not read | binary or lockfile: check provenance |
+| `WebNoder/test/fixtures/node-fidelity/assert-partial.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-fidelity/assert.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-fidelity/console.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-fidelity/deep-equal.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-fidelity/errors.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-fidelity/golden.json` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-fidelity/inspect-corpus-a.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-fidelity/inspect-corpus-b.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-fidelity/inspect-mixed.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-fidelity/inspect.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-fidelity/positions-line1.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-fidelity/positions.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/console-constructor.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/console-format.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/dynamic-import/lib/loader.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/dynamic-import/lib/target.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/dynamic-import/main.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/dynamic-import/url.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/esm-live/a.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/esm-live/b.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/esm-live/cyc1.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/esm-live/cyc2.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/esm-live/main.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/event-emitter-async-resource.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/events-once-ducktyped.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/exit-after-tla.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/exit-after-uncaught.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/exit-in-exit.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/exit-lifecycle.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/exit-listener-throws.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/http-close-order.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/http-req-res.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/http2-trailers.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/listen-this.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/message-port-listeners.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/net-server-end.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/raw-http-bridge.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/read-stream-ranges.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/readable-batch.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/readable-from.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/readable-state.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/script.sh` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/stdin-lines.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/stdin-read.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/unref-timer.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/util-format.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/vm-compile-function.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/wire-headers-basic.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/wire-headers-commit.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/wire-headers-framing.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/worker-unref.cjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/node-parity/zlib-streams.mjs` | ⬜ not read |  |
+| `WebNoder/test/fixtures/rsa-2048.pem` | ⬜ not read |  |
+| `WebNoder/test/fixtures/rsa-2048.pub.pem` | ⬜ not read |  |
+
+### WebNoder/test/heavy-deps/ (56 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/test/heavy-deps/_shared/mock.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/backend/checks/apollo-graphql.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/backend/checks/auth-crypto.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/backend/checks/axios.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/backend/checks/express-stack.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/backend/checks/logging.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/backend/checks/mail-cli-fs.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/backend/checks/rxjs.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/backend/checks/validation.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/backend/checks/ws.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/backend/package.json` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/cloud-sdk/checks/ai-payments.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/cloud-sdk/checks/aws.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/cloud-sdk/checks/devtools-apis.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/cloud-sdk/checks/grpc.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/cloud-sdk/checks/storage-observability.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/cloud-sdk/package.json` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/data/checks/dates-utils.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/data/checks/db-drivers.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/data/checks/mongoose.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/data/checks/query-builders.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/data/checks/queues-cache.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/data/checks/serialization.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/data/checks/sqljs-drizzle.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/data/checks/typeorm-validators.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/data/package.json` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/documents/checks/data-formats.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/documents/checks/docx-archives.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/documents/checks/html-markdown.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/documents/checks/images-qr.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/documents/checks/pdf.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/documents/checks/spreadsheets.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/documents/checks/templates.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/documents/package.json` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/frontend-ssr/checks/css-in-js.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/frontend-ssr/checks/mdx-babel-i18n.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/frontend-ssr/checks/react-ssr.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/frontend-ssr/checks/svelte-preact-solid.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/frontend-ssr/checks/vue-ssr.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/frontend-ssr/package.json` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/checks/compilers.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/checks/css-tooling.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/commands.json` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/.prettierrc.json` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/eslint.config.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/jest.config.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/rollup.config.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/src/app.ts` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/src/lib.ts` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/src/sum.test.ts` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/test/math.spec.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/test/strings.test.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/tsconfig.json` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/vitest.config.mjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/files/webpack.config.cjs` | ⬜ not read |  |
+| `WebNoder/test/heavy-deps/tooling/package.json` | ⬜ not read |  |
+
+### WebNoder/test/helpers/ (3 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/test/helpers/embedded.mjs` | ⬜ not read |  |
+| `WebNoder/test/helpers/installer-harness.mjs` | ⬜ not read |  |
+| `WebNoder/test/helpers/runtime.mjs` | ⬜ not read |  |
+
+### WebNoder/test/types/ (2 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/test/types/enterprise-usage.ts` | ⬜ not read |  |
+| `WebNoder/test/types/sdk-usage.ts` | ⬜ not read |  |
+
+### WebNoder/third_party/ (17 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/third_party/brotli-wasm-crates.txt` | ⬜ not read |  |
+| `WebNoder/third_party/components.json` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/brotli-wasm.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/codemirror.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/esbuild.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/go.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/noble-hashes.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/nodejs.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/pako-zlib.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/pako.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/rollup.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/rust-brotli-BSD-3-Clause.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/rust-brotli-MIT.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/semver.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/xterm-addon-fit.txt` | ⬜ not read |  |
+| `WebNoder/third_party/licenses/xterm.txt` | ⬜ not read |  |
+| `WebNoder/third_party/rollup-wasm-crates.txt` | ⬜ not read |  |
+
+### WebNoder/tools/ (42 files)
+
+| File | Status | Notes |
+| --- | --- | --- |
+| `WebNoder/tools/_extract-templates.mjs` | ⬜ not read |  |
+| `WebNoder/tools/browser-matrix.mjs` | ⬜ not read |  |
+| `WebNoder/tools/browser-support.mjs` | ⬜ not read |  |
+| `WebNoder/tools/build-embed.mjs` | ⬜ not read |  |
+| `WebNoder/tools/build-runtime.mjs` | ⬜ not read |  |
+| `WebNoder/tools/build-standalone.mjs` | ⬜ not read |  |
+| `WebNoder/tools/check-docs.mjs` | ⬜ not read |  |
+| `WebNoder/tools/check.mjs` | ⬜ not read |  |
+| `WebNoder/tools/compat-report.mjs` | ⬜ not read |  |
+| `WebNoder/tools/consumer-smoke.mjs` | ⬜ not read |  |
+| `WebNoder/tools/deploy-files.mjs` | ⬜ not read |  |
+| `WebNoder/tools/doctor.mjs` | ⬜ not read |  |
+| `WebNoder/tools/e2e-nextjs-browser.cjs` | ⬜ not read |  |
+| `WebNoder/tools/engine-probe.cjs` | ⬜ not read |  |
+| `WebNoder/tools/framework-core.mjs` | ⬜ not read |  |
+| `WebNoder/tools/framework-matrix.mjs` | ⬜ not read |  |
+| `WebNoder/tools/gen-brotli.mjs` | ⬜ not read |  |
+| `WebNoder/tools/gen-compat-shims.mjs` | ⬜ not read |  |
+| `WebNoder/tools/gen-node-path.mjs` | ⬜ not read |  |
+| `WebNoder/tools/gen-node-querystring.mjs` | ⬜ not read |  |
+| `WebNoder/tools/gen-rollup-compat.mjs` | ⬜ not read |  |
+| `WebNoder/tools/gen-wasi.mjs` | ⬜ not read |  |
+| `WebNoder/tools/heavy-deps.mjs` | ⬜ not read |  |
+| `WebNoder/tools/merge-browser-evidence.mjs` | ⬜ not read |  |
+| `WebNoder/tools/node-differential-checks.mjs` | ⬜ not read |  |
+| `WebNoder/tools/node-differential.mjs` | ⬜ not read |  |
+| `WebNoder/tools/node-fidelity.mjs` | ⬜ not read |  |
+| `WebNoder/tools/package-release.mjs` | ⬜ not read |  |
+| `WebNoder/tools/probe-crypto.cjs` | ⬜ not read |  |
+| `WebNoder/tools/probe-install-timing.cjs` | ⬜ not read |  |
+| `WebNoder/tools/probe-next-start.mjs` | ⬜ not read |  |
+| `WebNoder/tools/reports.mjs` | ⬜ not read |  |
+| `WebNoder/tools/run-acceptance.mjs` | ⬜ not read |  |
+| `WebNoder/tools/run-all-commands.mjs` | ⬜ not read |  |
+| `WebNoder/tools/sdk-files.mjs` | ⬜ not read |  |
+| `WebNoder/tools/serve-examples.mjs` | ⬜ not read |  |
+| `WebNoder/tools/serve-static.mjs` | ⬜ not read |  |
+| `WebNoder/tools/stage-site.mjs` | ⬜ not read |  |
+| `WebNoder/tools/standalone-smoke.mjs` | ⬜ not read |  |
+| `WebNoder/tools/sync-embedded.mjs` | ⬜ not read |  |
+| `WebNoder/tools/third-party-notices.mjs` | ⬜ not read |  |
+| `WebNoder/tools/version.mjs` | ⬜ not read |  |
+
+
+## Findings
+
+
+### Session 1 — repository root, CI, deployment, top-level docs
+
+#### NTF-001 · "All 55 Node.js built-in modules" leaves out real built-ins
+- **Severity:** S2 · **Category:** DOCS
+- **Where:**
+  - `WebNoder/README.md:18`;
+  - `NODE_COMPATIBILITY_REPORT.md:9-11`;
+  - `tools/compat-report.mjs:35-39`;
+  - `tools/reports.mjs:91`.
+- **What:**
+  - The README says "All 55 Node.js built-in modules".
+  - The report says 55 were scored from "Node's own `builtinModules` list, not the runtime's", and that none are absent.
+- **Evidence:**
+  - Node 22.22.3's public `builtinModules` has **54** entries, and `test` is not one of them. `compat-report.mjs:39` adds `'test'` by hand to reach 55.
+  - The other prefix-only built-ins, `node:sqlite` and `node:sea`, are not added. `ENTERPRISE_READINESS.md:99` says `node:sqlite` is **not supported**.
+  - About 13 of the 54 are subpaths, such as `fs/promises`, `path/posix` and `stream/web`, rather than separate modules.
+  - `crypto/webcrypto` is listed as "skipped" in `o/compat/node-compat.json` and is not mentioned in the report.
+- **Why it matters:**
+  - "All", "none absent" and "Node's own list" are all inaccurate.
+  - A buyer who checks with `require('node:sqlite')` will find the gap, and then distrust the rest of the claims.
+
+#### NTF-002 · "43 framework templates" are not 43 templates, or 43 frameworks
+- **Severity:** S3 · **Category:** DOCS / LANG
+- **Where:** `WebNoder/README.md:26`; source `WebNoder/o/compat/framework-matrix.json`
+- **What:** The figure comes from the 43 `results` entries in the framework matrix. Those entries are package smoke scenarios, not templates.
+- **Evidence:**
+  - Several entries are libraries, not frameworks: `zod`, `chalk`, `dotenv`, `yargs`, `prettier`, `eslint`, `mocha`, `chokidar`, `postcss`, `sass`, `typescript`, `babel`.
+  - Nine entries are sub-scenarios of a single tool: `vite`, `vite-dev-transform`, `vite-http-dev-server`, `vite-production-build`, `vite-cli-production-build`, `vite-react-production-build`, `vite-react-dev-server`, `vite-hmr-websocket` and `vite-hmr-invalidation`.
+  - No template files exist.
+- **Why it matters:** This is misleading marketing language. "43 package and framework scenarios" would be accurate.
+
+#### NTF-003 · Generated reports, commits and the Terms are dated in the future
+- **Severity:** S2 · **Category:** OPS / DOCS (legal date: user decision)
+- **Where:**
+  - `WebNoder/TERMS_OF_SERVICE.md:3` (Effective date 2026-12-16);
+  - `WebNoder/NODE_COMPATIBILITY_REPORT.md:3`, `FRAMEWORK_COMPATIBILITY_REPORT.md:3`, `PERFORMANCE_REPORT.md:3`, `SECURITY_AUDIT.md:3` (generated 2026-12-16);
+  - `o/compat/framework-matrix.json:2` (2026-12-04);
+  - git commit dates from `d2d0921` to `9ec2872`.
+- **What:**
+  - The machine that built and committed this work runs on a clock that says 2026-12-16. On the owner's calendar it is 2026-11-28.
+  - Re-checked in session 1: the sandbox `date -u` still prints 2026-12-16 and the newest commit is dated 2026-12-16T16:31Z, while the owner's calendar still says 2026-11-28.
+  - **Owner to confirm which clock is right.** If the owner's date is right, everything below applies. If the sandbox date is right, this finding drops to an S4 reproducibility issue: only the last point would remain.
+- **Same problem elsewhere:** `examples/README.md:31` and `examples/shared/compare-data.mjs:10` say the comparisons were measured "in December 2026".
+- **Evidence:** `date -u` in the build sandbox printed `Wed Dec 16 2026`. `git log` shows commits dated 2026-12-16, and the earliest commit is dated 2026-11-27.
+- **Why it matters:**
+  - A Terms of Service whose effective date is still in the future is not yet in force by its own wording.
+  - Reports "generated" on a future date look fabricated to an auditor.
+  - Report timestamps come from wall-clock time, not from the commit (`SOURCE_DATE_EPOCH` is not used), so they are also not reproducible.
+  - Changing the Terms date is a legal field, so it needs the owner.
+
+#### NTF-004 · Docs don't follow LEGAL.md's own trademark-notice policy
+- **Severity:** S4 · **Category:** LANG / DOCS
+- **Where:** `WebNoder/LEGAL.md:26`. Policy: "With this notice on first use in customer-facing documents". Docs affected:
+  - `API_REFERENCE.md:507`: the notice is placed at the end, not at first use;
+  - `CHANGELOG.md`, `DEPLOYMENT.md`, `ENTERPRISE_READINESS.md`, `LICENSING.md`, `NODE_COMPATIBILITY_REPORT.md`, `THIRD_PARTY_NOTICES.md`, `WEB_IDE_INTEGRATION.md`: these use "Node.js" with no notice at all.
+- **What:** The policy says to put the notice at first use, but most docs don't follow it. Many docs also say bare "Node" where the policy says to write "Node.js". Examples: `API_REFERENCE.md:5` ("not full native Node"), `:52`, `:489`; `GUIDE.md` (about 30 times); `NODE_COMPATIBILITY_REPORT.md` (about 18 times).
+- **Why it matters:** The documents break their own published trademark policy. It is low risk, but a trademark reviewer will notice.
+
+#### NTF-005 · "Supported on your Browsers": odd heading wording and capitalisation
+- **Severity:** S4 · **Category:** LANG
+- **Where:** `WebNoder/README.md:35`
+- **What:** The heading has an unneeded "your", and "Browsers" is capitalised mid-sentence. "Browser support" would be clearer and would match the linked `BROWSER_SUPPORT.md`.
+
+#### NTF-006 · Star ratings stand for test groups, which confuses readers
+- **Severity:** S3 · **Category:** STYLE / UX
+- **Where:** `WebNoder/README.md:38-45`
+- **What:**
+  - The table shows 8 stars per engine, explained as "8 tested groups, not a subjective quality rating".
+  - The next column says "14/14 acceptance suites".
+  - So two different counts, 8 groups and 14 suites, sit side by side.
+- **Why it matters:**
+  - Readers know stars as ratings, so all-full stars read as "8/8 quality".
+  - The README has to add a disclaimer to undo that reading.
+  - A screen reader announces "black star" eight times.
+  - A checkmark list of groups, or "8/8 groups", would carry the same information.
+
+#### NTF-007 · Cryptic top-level source directory name `o/`
+- **Severity:** S4 · **Category:** DOCS / OPS
+- **Where:** `WebNoder/README.md:113-115`; directory `WebNoder/o/`
+- **What:** All product source lives under a one-letter directory `o/`, which gives a new developer no hint of what is inside it. The README has to explain it.
+
+#### NTF-008 · Duplicated deployment config and licence with drift risk
+- **Severity:** S3 · **Category:** OPS
+- **Where:** `netlify.toml` and `WebNoder/netlify.toml`; `LICENSE` and `WebNoder/LICENSE`
+- **What:**
+  - The two `netlify.toml` files differ only by `base = "WebNoder"`, and every header rule is duplicated.
+  - The two `LICENSE` files are byte-identical copies.
+  - No CI check keeps either pair in sync.
+- **Why it matters:**
+  - A security header added to one `netlify.toml` and not the other ships silently, depending on which base Netlify is configured with.
+  - A licence edit made to one copy creates two different licences.
+
+#### NTF-009 · No HSTS and no framing protection on the hosted site
+- **Severity:** S2 · **Category:** SEC
+- **Where:** `netlify.toml:13-22`; IDE CSP `o/site/index.html:8`
+- **What:**
+  - The IDE sets its CSP through `<meta http-equiv>` only.
+  - The `frame-ancestors` directive is **ignored when delivered by meta**, by the CSP spec.
+  - The `/*` header set has no CSP header, no `X-Frame-Options` and no `Strict-Transport-Security`.
+- **Why it matters:**
+  - Any site can frame the hosted IDE and clickjack its UI: install, clear cache, Help actions, and workspace deletion if it exists.
+  - Without HSTS the first visit can be downgraded.
+  - Enterprise security reviews check response headers, not meta tags.
+
+#### NTF-010 · `Cross-Origin-Resource-Policy: same-origin` on every file
+- **Severity:** S4 · **Category:** SEC / BUG (design note)
+- **Where:** `netlify.toml:18`
+- **What:**
+  - Every file gets CORP `same-origin`, including `webnoder-kernel.js`.
+  - A third-party page that loads the SDK from the hosted site with a plain `<script src>` (a no-cors request) is blocked by the browser.
+  - The docs expect self-hosting (`API_REFERENCE.md:20`), so this is probably intended, but nothing states it.
+  - Anyone trying the README "Quick look" against the demo URL gets an opaque failure.
+- **Why it matters:** A short note in `DEPLOYMENT.md` saying "do not hot-link the SDK" would prevent confused support tickets.
+
+#### NTF-011 · netlify comment says "two headers" but three are set
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `netlify.toml:10-12`
+- **What:** The comment says "Without these two headers the IDE still boots…". The block sets COOP, COEP and CORP: three cross-origin headers, and seven headers in total.
+
+#### NTF-012 · Build Node version floats while reproducible builds are claimed
+- **Severity:** S3 · **Category:** OPS
+- **Where:** `netlify.toml:8` (`NODE_VERSION = "22"`); `.github/workflows/*.yml` (`node-version: 22`)
+- **What:**
+  - Builds use whatever Node 22.x is current.
+  - The product compares itself with Node **22.22.3**: `README.md:20` says so, and `process.version` reports it.
+  - `ENTERPRISE_READINESS.md:136` claims that "builds are reproducible with SHA-256 manifests".
+- **Why it matters:**
+  - A minor Node bump can change test baselines; the differential tests compare against host Node.
+  - It can also change build tool output, so the same commit is not guaranteed to produce the same artefacts.
+
+#### NTF-013 · GitHub Actions pinned by tag, not by commit SHA
+- **Severity:** S3 · **Category:** SEC / OPS
+- **Where:** `.github/workflows/runtime-verify.yml:24,25,54,55,101,102,124`; `release-candidate.yml:25,26,43`
+- **What:** `actions/checkout@v7`, `actions/setup-node@v7` and `actions/upload-artifact@v7` are mutable tags.
+- **Why it matters:** This is a supply-chain risk. A moved or compromised tag runs in the release workflow that builds the candidate bundle. Enterprise and OpenSSF Scorecard reviews expect SHA pins.
+
+#### NTF-014 · CI runs twice for every PR push, and runs on every branch
+- **Severity:** S4 · **Category:** OPS
+- **Where:** `.github/workflows/runtime-verify.yml:3-6`
+- **What:** The workflow triggers on `push` (any branch) and on `pull_request`. Every push to a PR branch therefore runs the full suite twice: verify plus three browser jobs, up to about 135 job-minutes per push. `concurrency` is keyed by `github.ref`, which differs between the push and PR events, so it doesn't deduplicate them.
+
+#### NTF-015 · Browser jobs don't depend on the verify job
+- **Severity:** S4 · **Category:** OPS
+- **Where:** `.github/workflows/runtime-verify.yml:50-52,93-95` (no `needs:`)
+- **What:** The browser jobs start even when unit verification fails, which spends up to 90 minutes on a known-bad commit.
+
+#### NTF-016 · Release candidate has no signing, provenance or SBOM
+- **Severity:** S2 · **Category:** SEC / OPS
+- **Where:** `.github/workflows/release-candidate.yml`; `ENTERPRISE_READINESS.md:135`
+- **What:**
+  - The internal candidate is an unsigned artefact with a checksum manifest.
+  - It has no Sigstore/cosign signature, no SLSA provenance (`actions/attest-build-provenance`) and no SBOM.
+  - `ENTERPRISE_READINESS.md:136` lists these as still required, so the gap is admitted.
+  - Nothing tracks the gap: there is no issue or milestone for it.
+- **Why it matters:** Licensees who redistribute WebNoder under OEM terms (`LICENSING.md:21`) cannot verify where the bits came from.
+
+#### NTF-017 · `bootTimeoutMs` defaults to 10 minutes
+- **Severity:** S2 · **Category:** UX
+- **Where:** `WebNoder/API_REFERENCE.md:40`; `o/embed/webnoder-kernel-api.template.js:379-386,468`
+- **What:**
+  - When a host page's CSP blocks the srcdoc bootstrap, `whenReady()` hangs for **600 s** before `ERR_KERNEL_BOOT_TIMEOUT` fires.
+  - The docs tell integrators to lower it themselves.
+  - The same 600 s default is used by `waitForServer` (`:992`) and by the asset decompressor timeout (`:1555`).
+- **Why it matters:**
+  - A ten-minute silent spinner is the most common first-run failure for an integrator with a strict CSP.
+  - A healthy boot takes seconds. A shorter default, or an early CSP self-check, would turn this into an immediate, explained error.
+
+#### NTF-018 · `waitForServer` default timeout isn't documented
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `WebNoder/API_REFERENCE.md:186`; code `webnoder-kernel-api.template.js:992`
+- **What:** The table lists `timeoutMs` without its default. The code default is 600000 ms, so a server that never starts blocks for 10 minutes. The `intervalMs` default (250) isn't listed either.
+
+#### NTF-019 · Error-handling checklist mentions `ENOSPC`, which the SDK never produces
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `WebNoder/API_REFERENCE.md:496`
+- **What:** The checklist says "`EFBIG` / `ENOSPC`: surface workspace budget errors". No `ENOSPC` string exists in the SDK template or its `.d.ts`, and the error code tables (`:415-486`) don't list it. Integrators may write handlers for a code that never arrives. Session 2 should confirm whether the runtime raises it internally.
+
+#### NTF-020 · Security-report acknowledgement depends on the reporter's support plan
+- **Severity:** S3 · **Category:** SEC (commercial: owner decision)
+- **Where:** `SECURITY.md:13-15`; `SUPPORT_AND_SLA.md:45`
+- **What:**
+  - A vulnerability report is acknowledged within the reporter's plan S1 time, which is 8 business hours on Standard.
+  - Reporters without a plan wait up to **5 business days**.
+  - Most vulnerability reporters are outside researchers with no plan, so the slowest tier is the one that normally applies.
+- **Why it matters:**
+  - Industry norm is acknowledgement within 1 to 3 days, whoever reports.
+  - The speed at which a vulnerability is triaged should not depend on who found it, because the exposure is the same for every licensee.
+
+#### NTF-021 · SLA has no explicit time zone or holiday calendar for "business hours"
+- **Severity:** S3 · **Category:** DOCS (commercial: owner decision)
+- **Where:** `SUPPORT_AND_SLA.md:43-51`
+- **What:** "Business hours, Monday to Friday" doesn't say whose time zone or which public holidays apply. The S1 Standard target of "8 business hours" can therefore mean anything from the same day to three calendar days. The SLA figures themselves are still unconfirmed by the owner (an open item).
+
+#### NTF-022 · Contact for every legal, security and sales channel is one marketing URL
+- **Severity:** S2 · **Category:** SEC / DOCS
+- **Where:**
+  - `SECURITY.md:5-6`; `LEGAL.md:5,65,75`; `LICENSING.md:9,43`; `SUPPORT_AND_SLA.md:4,43`; `TERMS_OF_SERVICE.md:5,22,91`; `LICENSE:18,83`.
+- **What:** Every channel says "through <https://beyoneer.xyz> with the subject …". That covers sales, security reports, DMCA notices, certificate checks and support. A website has no "subject". There is no security mailbox, no `security.txt`, no PGP key and no designated DMCA agent address.
+- **Why it matters:**
+  - Security researchers look for `/.well-known/security.txt` or a `security@` address.
+  - The DMCA safe harbour (17 U.S.C. § 512(c)(2)) requires a designated agent with contact details.
+  - `LEGAL.md` lists the § 512(c)(3) elements, but gives nowhere concrete to send them.
+  - Whether the site has a contact page is an open user item.
+
+#### NTF-023 · GitHub's private vulnerability reporting isn't mentioned or enabled
+- **Severity:** S4 · **Category:** SEC
+- **Where:** `SECURITY.md`
+- **What:** The repository is on GitHub, but SECURITY.md doesn't point to GitHub's "Report a vulnerability" (private advisory) flow, which would give a confidential channel with no extra infrastructure. Verify the repository setting in a later session.
+
+#### NTF-024 · LICENSE forbids running the code, but the repository ships runnable public demos and CI
+- **Severity:** S3 · **Category:** DOCS (legal wording: owner and counsel decision)
+- **Where:** `LICENSE:21-26`; `netlify.toml` (public IDE deployment); `TERMS_OF_SERVICE.md:24-30`
+- **What:**
+  - LICENSE §2 grants no right to "run" the software.
+  - The same repository deploys a public hosted IDE.
+  - The Terms of Service let visitors *use* that hosted demo. They also say "These Terms do not give you a license to the Software", which leaves unclear whether using the demo is "use of the Software" under LICENSE §1.
+- **Why it matters:** The documents need a single clear sentence such as "use of the hosted demo under the Terms is permitted". It is flagged for counsel, not fixed.
+
+#### NTF-025 · ToS liability cap of "the amount you paid (if any)" is effectively zero
+- **Severity:** S4 · **Category:** DOCS (legal: counsel decision)
+- **Where:** `TERMS_OF_SERVICE.md:70-71`
+- **What:** For a free demo the cap is zero. Some jurisdictions, including Indian consumer law and EU unfair-terms rules, may not enforce a total exclusion, and the clause has no carve-out for liability that cannot be excluded by law. It needs counsel review (an open item), not a change by the agent.
+
+#### NTF-026 · ToS has no governing-law, privacy or contact-for-notices clause
+- **Severity:** S3 · **Category:** DOCS (legal: counsel decision)
+- **Where:** `TERMS_OF_SERVICE.md` §10
+- **What:**
+  - LICENSE §10 says governing law is set in the Agreement, but hosted-demo users have no Agreement, so the ToS needs its own clause.
+  - There is no privacy notice, even though the service is a website that receives IP addresses through its host.
+  - `ENTERPRISE_READINESS.md:140` says a privacy policy is still required.
+  - The operator is "the Beyoneer XYZ team", which is not a legal entity name.
+
+#### NTF-027 · "Beyoneer XYZ team" as the copyright holder and licensor
+- **Severity:** S3 · **Category:** DOCS (legal: owner decision)
+- **Where:** `LICENSE:2,7`; `LEGAL.md:3`; `LICENSING.md:3`
+- **What:** A "team" is not a legal person that can own copyright or sign agreements. LICENSE §1 requires "a written license agreement signed by Beyoneer XYZ", but a counterparty can't tell which entity signs.
+- **Why it matters:** Enterprise procurement will ask which company is the counterparty. Legal fields are left for the owner.
+
+#### NTF-028 · LEGAL.md says CI blocks unattributed third-party code: an overclaim
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `LEGAL.md:57-58`
+- **What:** "CI fails if a shipped file contains third-party code without attribution." CI can only check known markers listed in `third_party/components.json` (the `markers` and `regions` fields). It cannot detect *unknown* copied code. Session 6 should verify this against `tools/third-party-notices.mjs`. The sentence should say "contains a known component without its notice".
+
+#### NTF-029 · Node.js version mismatch inside the notices
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `THIRD_PARTY_NOTICES.md:21`; `third_party/components.json` (Node.js `version: v22.12.0`)
+- **What:** The Node.js row is versioned v22.12.0, but its own description says the util.inspect and assert ports are taken "at v22.22.3". The table's version column therefore lists one version for code taken from two releases. The runtime's compatibility target is 22.22.3.
+
+#### NTF-030 · ENTERPRISE_READINESS.md is a changelog-style log, not a readiness statement
+- **Severity:** S3 · **Category:** DOCS / LANG
+- **Where:** `WebNoder/ENTERPRISE_READINESS.md:8-72`
+- **What:**
+  - Most of the file is dense change notes, for example "Shell `&` starts an isolated worker process rather than treating `&` as a Node argument…".
+  - The notes are written for the developers who did the work and use internal phrases: "connected application", "pixel-logo loading component", "false readiness".
+  - Line 48 says "Remote CI execution must still be confirmed after pushing", which is stale: CI is green.
+  - The "Release gates still required" table, the content an enterprise reader actually wants, sits at line 131.
+  - The file title "Runtime readiness: engineering evidence, not certification" doesn't match the file name.
+- **Why it matters:** A procurement reader sees a defensive engineering diary instead of a short readiness matrix.
+
+#### NTF-031 · Unicode quote characters mixed with ASCII in docs
+- **Severity:** S4 · **Category:** TYPE
+- **Where:** `ENTERPRISE_READINESS.md:91` uses "example’s" (U+2019), while the rest of the file uses straight `'`.
+- **What:** Typographic inconsistency. It is a small sign of text pasted from different sources. A full-repository scan is pending for session 6.
+
+#### NTF-032 · SECURITY.md: the runtime frame CSP needs `'unsafe-inline'` and `'unsafe-eval'`, with no compensating guidance
+- **Severity:** S3 · **Category:** SEC
+- **Where:** `SECURITY.md:44-46`
+- **What:** The limit is stated honestly, but there is no guidance on what an integrator should do about it: serve the runtime from a separate origin, or not run it in the same origin as authentication cookies. `previewOrigin` exists (`API_REFERENCE.md:47`) but isn't linked from here as the mitigation.
+
+#### NTF-033 · SECURITY.md claims the runtime can't reach the host page's storage; the claim needs a test reference
+- **Severity:** S4 · **Category:** SEC / DOCS
+- **Where:** `SECURITY.md:20-22`
+- **What:** The claim is that code cannot reach the host DOM, cookies, `localStorage` or IndexedDB, because the iframe is opaque. The design supports the claim, but SECURITY.md cites no test, while `SECURITY_AUDIT.md` claims to be "generated from the code". Verify in session 2 that a test asserts `document.cookie` and `localStorage` access throws inside the frame.
+
+#### NTF-034 · SECURITY.md promises isolation that the loopback preview mode removes
+- **Severity:** S2 · **Category:** SEC / DOCS
+- **Where:** `SECURITY.md:20-22` against `SECURITY_AUDIT.md:13,42-46`; gate `swPreviewEnabled()` in `o/site/index.html`
+- **What:**
+  - Customer-facing SECURITY.md says project code "cannot reach the host page's DOM, cookies, `localStorage` or IndexedDB".
+  - SECURITY_AUDIT.md admits an exception. When the IDE is served from `localhost`, `127.0.0.1` or `::1` with the service worker active, the preview frame is **same-origin with `allow-scripts allow-same-origin`**.
+  - That combination lets the framed document remove its own sandbox, and read the IDE's IndexedDB workspaces and any same-origin data.
+  - SECURITY.md never mentions the exception.
+- **Why it matters:**
+  - Developers running the IDE locally are the main users of that mode, and they install arbitrary npm packages.
+  - A malicious package's preview code then gets the IDE origin.
+  - The customer document should state the exception, or the mode should be opt-in. That is a fix decision for after the operation.
+
+#### NTF-035 · SECURITY_AUDIT.md, "generated from the code", misstates the preview sandbox
+- **Severity:** S3 · **Category:** DOCS / SEC
+- **Where:** `SECURITY_AUDIT.md:12` against `o/site/index.html:124`
+- **What:**
+  - The audit shows `<iframe id="preview" sandbox="allow-scripts">`, but the real attribute is `sandbox="allow-scripts allow-forms"`.
+  - `ENTERPRISE_READINESS.md:25-27` confirms forms were enabled on purpose.
+  - The audit text appears to be a hard-coded string in `tools/reports.mjs` (verify in session 5).
+- **Why it matters:** SECURITY.md:50 cites this audit as "generated from the code". An auditor who diffs it against the real code finds a mismatch in the very first row.
+
+#### NTF-036 · IDE CSP allows `data:` scripts and framing of any http(s) origin
+- **Severity:** S3 · **Category:** SEC
+- **Where:** `o/site/index.html:8`
+- **What:**
+  - `script-src` includes `data:` as well as `blob:`, `'unsafe-inline'` and `'unsafe-eval'`.
+  - `frame-src` allows `http: https:`, which means every origin.
+  - `'unsafe-inline'` already weakens the policy. `data:` scripts and unrestricted `frame-src` remove the remaining containment value that `SECURITY_AUDIT.md:35-38` claims for network origins.
+- **Why it matters:** Session 5 needs to confirm whether the IDE actually loads `data:` scripts. If it doesn't, `data:` is unneeded attack surface.
+
+#### NTF-037 · IDE CSP `connect-src` may block private registries in the hosted IDE
+- **Severity:** S3 · **Category:** BUG (to verify in session 5)
+- **Where:** `o/site/index.html:8` (`connect-src 'self' https://registry.npmjs.org`)
+- **What:**
+  - Customer docs (`PRIVATE_REGISTRIES_AND_SSO.md`, `API_REFERENCE.md:366-371`) say npm in the workspace honours `.npmrc` registries.
+  - The IDE document's CSP only allows the public registry and the page's own origin.
+  - If any registry request is made from the IDE document, as opposed to from the runtime frame with its own CSP, a JFrog or GitHub Packages registry is blocked.
+
+#### NTF-038 · SECURITY_AUDIT checklist pads the list with rows that aren't product controls
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `SECURITY_AUDIT.md:29,31`
+- **What:**
+  - "Timing-safe secret comparison: constant-time loop in `crypto.timingSafeEqual`" describes the runtime's emulation of a Node API, not a security control of WebNoder.
+  - "Error handling: Preserves errors" isn't a security control either.
+- **Why it matters:** Padding a security checklist reduces the credibility of the real rows.
+
+#### NTF-039 · Performance report doesn't measure the real browser cold start of an 8.24 MiB single HTML file
+- **Severity:** S3 · **Category:** UX / DOCS
+- **Where:** `PERFORMANCE_REPORT.md:6-16`
+- **What:**
+  - "Worker runtime boot 85 ms" is a Node `vm` boot, and the parse time is `node --check`.
+  - Neither measures what a user waits for: downloading 4.68 MiB gzipped, parsing 8.24 MiB of HTML and inline script, decompressing 11.76 MiB of esbuild.wasm, and starting the frame and worker.
+  - Lines 59-61 admit time-to-first-paint isn't measured.
+- **Why it matters:**
+  - The most noticeable performance property of the product, first load on a normal connection or laptop, has no number.
+  - Session 5's browser walkthrough should measure it.
+
+#### NTF-040 · Performance report's promise about cross-run numbers isn't kept
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `PERFORMANCE_REPORT.md:64-65` against `:34-41`
+- **What:**
+  - The report promises: "Where a number above comes from a different machine or run (the framework matrix), the table says so and quotes the run's timestamp."
+  - The install table quotes no timestamp.
+  - It also labels rows "framework" when it means package (dotenv, chalk, postcss; see NTF-002).
+
+#### NTF-041 · AsyncLocalStorage has "no async propagation", but the module is scored 100%
+- **Severity:** S2 · **Category:** BUG / DOCS (verify against the runtime in session 3 or 4)
+- **Where:** `NODE_COMPATIBILITY_REPORT.md:58,132`
+- **What:**
+  - The status table says "`AsyncLocalStorage` is synchronous-scope based (no async propagation)".
+  - Real users of ALS need its context to survive `await`, timers and promises. Examples: Next.js request context (`headers()`, `cookies()`), Nitro/Nuxt `useEvent`, OpenTelemetry, pino and cls-based ORMs.
+  - Without async propagation these packages silently read `undefined` after the first `await`.
+  - `async_hooks` still shows **100.0%**, because the census counts names, not behaviour.
+- **Why it matters:**
+  - This is a silent wrong-result bug class in popular server frameworks.
+  - If the statement is stale, because the runtime now propagates, the report is wrong instead. Either way something needs fixing.
+
+#### NTF-042 · Runtime modules export more names than Node, with no check for extra names
+- **Severity:** S3 · **Category:** BUG / COMP
+- **Where:** `NODE_COMPATIBILITY_REPORT.md:54-110` (the runtime / node column)
+- **What:**
+  - Many modules expose far more keys than Node does: `https` 17 against 6, `http2` 32 against 11, `cluster` 29 against 16, `constants` 302 against 235, `fs` 147 against 106, `console` 39 against 25, `test` 25 against 15.
+  - The census only checks for missing names.
+  - Extra names leak internals, and break code that does feature detection (`if ('x' in https)`) or that snapshots module keys.
+  - `NODE_COMPATIBILITY_REPORT.md:127` says a `zlib.promises` that does **not** exist in Node is also exposed.
+- **Why it matters:** "Identical to Node" fidelity is claimed. Session 3 or 4 should list the extra keys per module.
+
+#### NTF-043 · Internal requirement-list wording in a customer report
+- **Severity:** S4 · **Category:** LANG
+- **Where:** `NODE_COMPATIBILITY_REPORT.md:112-116`
+- **What:** The heading "Status of the requirement list, honestly" and the phrase "maps the requested API areas" refer to an internal task list the reader never saw. "Honestly" in a heading suggests the other sections are not honest.
+
+#### NTF-044 · The crypto row is one 1,300-character table cell
+- **Severity:** S4 · **Category:** STYLE
+- **Where:** `NODE_COMPATIBILITY_REPORT.md:126`
+- **What:**
+  - The single crypto row has a long list of algorithms with random bolding.
+  - The **Missing** items are buried at the end of the cell.
+  - Rendered on GitHub, the row is a wall of text that forces horizontal or vertical scanning, and the gaps a buyer needs (DSA, encrypted PEM, sync rsa-pss) are the hardest part to find.
+
+#### NTF-045 · Labels in the generated reports are inconsistent
+- **Severity:** S4 · **Category:** STYLE / LANG
+- **Where:** `NODE_COMPATIBILITY_REPORT.md:5-17`; `PERFORMANCE_REPORT.md`
+- **What:**
+  - Table headers are in lower case (`field | value`, `metric | value`, `module | coverage`), while the hand-written docs use sentence case.
+  - "Node 22.22.3" and "Node v22.22.3" are both used, as are "behaviours" and "behavior" (British and US spelling); for example `ENTERPRISE_READINESS.md` uses US "behavior", and the reports use British "behaviour".
+  - The docs need a single style guide. The full spelling scan is in session 6.
+
+#### NTF-046 · Report documents a `webnoder build` command that doesn't exist
+- **Severity:** S2 · **Category:** DOCS / BUG
+- **Where:** `FRAMEWORK_COMPATIBILITY_REPORT.md:84`; source `tools/reports.mjs:223`
+- **What:**
+  - The report says "Production preview: Supported. `webnoder build` output can be previewed…".
+  - A search of the runtime, the IDE and the tools finds no `webnoder` command handler: the only `'webnoder'` strings are `os.hostname()` and `userInfo().username`.
+  - The row has no evidence column entry, unlike every other row.
+- **Why it matters:** This is a claimed feature with no implementation, and a user who types it gets "command not found".
+
+#### NTF-047 · Current Astro (6.x) and Nuxt (≥ 4.5) aren't supported
+- **Severity:** S2 · **Category:** COMP / UX
+- **Where:**
+  - `FRAMEWORK_COMPATIBILITY_REPORT.md:81-82`;
+  - `tools/framework-matrix.mjs:709`;
+  - `ENTERPRISE_READINESS.md:116`.
+- **What:**
+  - Astro 6 is excluded because it requires Node `>=22.23.4` and the runtime reports `v22.22.3`.
+  - Nuxt `>=4.5.0` needs `@rolldown/binding-wasm32-wasi` worker threads and is "blocked".
+  - The supported versions are pinned older releases.
+  - `npm create astro@latest` and `npx nuxi init` fetch the latest version, so a new user's first project fails.
+- **Why it matters:**
+  - Competitors that run a newer Node baseline (WebContainers) don't hit this engine gate.
+  - The README advertises "Nuxt" with no version caveat (`README.md:26`).
+
+#### NTF-048 · A Next.js production build needs about 3.5 GB of renderer memory
+- **Severity:** S2 · **Category:** UX
+- **Where:** `FRAMEWORK_COMPATIBILITY_REPORT.md:80`
+- **What:**
+  - The report says a production webpack build "peaks around 3.5 GB of renderer memory".
+  - That is close to the per-tab memory ceiling on many machines, and above what typical 8 GB laptops, Chromebooks and every mobile device can give a tab.
+  - The README advertises "Next.js builds" (`README.md:26`) with no hardware caveat.
+- **Why it matters:** "Aw, Snap" tab crashes lose unsaved work, and no in-product warning has been found yet (check in session 5).
+
+#### NTF-049 · HMR works only on loopback hosts, not on the hosted deployment
+- **Severity:** S2 · **Category:** COMP / UX
+- **Where:** `FRAMEWORK_COMPATIBILITY_REPORT.md:83,93-97`
+- **What:**
+  - Browser DOM HMR needs the same-origin service-worker preview path, and that path is only enabled on `localhost`, `127.0.0.1` or `::1`.
+  - Hosted users, the Netlify deployment and any customer deploying to a real domain, get full reloads at best.
+  - It was verified "once, out-of-band (not part of `npm test`)", so it isn't regression-tested.
+- **Why it matters:**
+  - Edit-and-see-update is the core dev-server experience.
+  - The only mode that has it is the mode with the same-origin security exception (NTF-034).
+
+#### NTF-050 · Report tables are unreadable: raw build logs inside table cells
+- **Severity:** S3 · **Category:** STYLE
+- **Where:** `FRAMEWORK_COMPATIBILITY_REPORT.md:19-63`
+- **What:**
+  - The "what ran" column embeds raw console output, including box-drawing characters (`┃`, `┗`) and a timestamp ("[2:54:40 AM]") in the remix row.
+  - It includes deprecation warnings that have nothing to do with WebNoder, such as "The CJS build of Vite's Node API is deprecated" and five React Router v7 future-flag warnings.
+  - The column is padded to more than 1,000 characters per row, so on GitHub the table needs heavy horizontal scrolling.
+- **Why it matters:** A buyer reading "what each row proves" sees warning spam instead of a one-line summary.
+
+#### NTF-051 · Garbled, self-contradicting sentence about the `vite` command
+- **Severity:** S4 · **Category:** LANG
+- **Where:** `FRAMEWORK_COMPATIBILITY_REPORT.md:97-99`
+- **What:** The text says "the limited compatibility shell's `vite` command may route to its preview runtime; the vite command runs the Vite dev server through the browser runtime's virtual HTTP layer." The two clauses disagree, so the reader can't tell what `vite` does.
+
+#### NTF-052 · A half-built "native browser-WASM profile" is referenced as a product feature
+- **Severity:** S3 · **Category:** DOCS / UX
+- **Where:** `FRAMEWORK_COMPATIBILITY_REPORT.md:84,107-110`
+- **What:**
+  - The report says the native profile "exports `dist`/`.next`/`.output` as a ZIP", as if it worked.
+  - The same page says the profile's "runtime package acquisition is still blocked in the audited browser environment".
+  - "Audited browser environment" is internal jargon.
+- **Why it matters:** Readers can't tell whether the native profile exists. Session 5 should find out whether the IDE exposes a profile switch and what it does today.
+
+#### NTF-053 · React Server Components: the docs name only the env var; Node's flag is also supported
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `FRAMEWORK_COMPATIBILITY_REPORT.md:76` against `o/runtime/worker-runtime.js:18039-18048`
+- **What:** The report says RSC needs `WEBNODER_REACT_SERVER=1`. The runtime comment says `--conditions react-server` also works, as in Node, and that standard flag is what users will try. The custom env var is a WebNoder-only knob that a ported project won't know about.
+
+#### NTF-054 · Two different `os.userInfo()` and `hostname()` implementations
+- **Severity:** S3 · **Category:** BUG (verify in session 3)
+- **Where:**
+  - `o/runtime/worker-runtime.js:3326-3335`: `uid: 0, gid: 0`, `homedir: '/'`, with no `shell`;
+  - `o/runtime/worker-runtime.js:11813`: `uid: 1000, gid: 1000`, `shell: '/bin/sh'`;
+  - the same block is copied into `o/site/index.html:3785-3794`.
+- **What:** Two `os` shapes exist in the code. Depending on which path a module loads, a program sees itself as root (uid 0) or as an ordinary user (uid 1000). Tools such as npm refuse or change behaviour when running as root.
+- **Why it matters:** This produces inconsistent results across code paths. It also shows the runtime source is duplicated into the IDE HTML, which is drift risk.
+
+#### NTF-055 · BROWSER_SUPPORT.md calls itself "the single record of CI run history" but is stale
+- **Severity:** S3 · **Category:** DOCS
+- **Where:** `BROWSER_SUPPORT.md:18-19,21-30,39-47,77-91`
+- **What:**
+  - It lists "Firefox 159: 19 of 21 CI runs green" and "WebKit 27.2: 15 of 17".
+  - The newest run listed is 49747505409 (`fdc26f6`). The later green runs on this branch (49787010351, 49843576538, 49847143738 on `9ec2872`) are missing.
+  - The table at `:80` is introduced as "Latest runs" but covers `1736482` → `fe06a42`, which are weeks-old commits.
+- **Why it matters:** The README's star block is generated from the evidence JSON, but this hand-maintained history drifts from it with every push. A "single record" that is out of date is worse than having none.
+
+#### NTF-056 · BROWSER_SUPPORT.md is an engineering diary, not a support statement
+- **Severity:** S3 · **Category:** DOCS / STYLE / LANG
+- **Where:** `BROWSER_SUPPORT.md:15-200`
+- **What:**
+  - A customer looking for "does it work in Safari 18 / Edge / iOS" reads instead a list of run IDs, commit hashes, test-harness races and debugging stories, such as "Playwright's Firefox visibility check calls it hidden".
+  - The structure is broken:
+    - a stray paragraph sits mid-list (`:18-19`);
+    - about 130 lines are indented under the WebKit bullet although they cover all engines;
+    - "Chromium" gets one vague bullet ("consult the JSON") while Firefox and WebKit get dozens of lines.
+  - There is no table of browser, minimum version and status, and no statement on branded Chrome, Edge, Safari, iOS or Android.
+
+#### NTF-057 · The IDE prompts for persistent storage on boot in Firefox
+- **Severity:** S3 · **Category:** BROWSER / HCI
+- **Where:** `BROWSER_SUPPORT.md:111-118` (the code is in `o/site/index.html`, to be confirmed in session 5)
+- **What:**
+  - Boot calls `navigator.storage.persist()` without waiting for the answer.
+  - In Firefox that opens a **permission prompt on first load**, before the user has done anything.
+  - The fix only stopped the IDE from *waiting* on the prompt. The prompt itself still appears.
+- **Why it matters:** An unexplained permission prompt at first paint looks like a dark pattern and trains users to click "Block". The request should come from the user, for example from the storage panel's button.
+
+#### NTF-058 · The service worker picks the COEP value by user-agent sniffing
+- **Severity:** S3 · **Category:** BROWSER / BUG (verify in session 2)
+- **Where:** `BROWSER_SUPPORT.md:174-178`; `o/site/coi-sw.js`
+- **What:**
+  - Preview documents get `credentialless` on Chromium and Firefox and `require-corp` on "WebKit engines (Safari and every iOS browser)".
+  - The page decides which engine it's on, presumably from the UA string.
+  - UA strings can be spoofed or frozen, and desktop-mode iPad Safari presents a macOS UA.
+  - WebKit is shipping `credentialless` support, and a UA rule won't notice when it arrives.
+- **Why it matters:** A feature probe, or simply always using `require-corp`, avoids misdetection that blanks the preview.
+
+#### NTF-059 · On Firefox, npm metadata caching is silently disabled
+- **Severity:** S4 · **Category:** BROWSER / UX
+- **Where:** `BROWSER_SUPPORT.md:95-98`
+- **What:** Reading `self.caches` in an opaque-origin worker throws on Firefox, so the packument cache treats this as "no cache". Every install on Firefox re-downloads registry metadata, and the user isn't told that installs are slower on Firefox.
+
+#### NTF-060 · Keystrokes typed right after clicking into the preview go to the editor
+- **Severity:** S4 · **Category:** HCI / BUG
+- **Where:** `BROWSER_SUPPORT.md:193-199`
+- **What:**
+  - On Chromium 159 or later, with out-of-process sandboxed iframes, keys typed within milliseconds of the click "reached the IDE editor before focus moved into the out-of-process frame".
+  - The **test** was changed to wait ("no person clicks and types that fast").
+  - Automation tools, assistive technology such as switch access or voice typing, and fast typers can still lose input or type into the wrong file. The product was not changed.
+
+#### NTF-061 · No browser evidence for branded browsers, mobile, touch or real Safari
+- **Severity:** S2 · **Category:** BROWSER / COMP
+- **Where:** `BROWSER_SUPPORT.md:3-5,211-212`; `README.md:37-46`
+- **What:**
+  - All evidence is from headless Linux Playwright builds (Chromium 158, Firefox 159, WebKit 27.2).
+  - None comes from Chrome, Edge, Safari on macOS or iOS, Android Chrome, touch input or small viewports.
+  - The README still presents a "Supported on your Browsers" table, and the Safari device test is an open user item.
+- **Why it matters:** Enterprise buyers standardise on Chrome or Edge and Safari. Headless WebKit on Linux is not Safari: it doesn't use the same graphics, media or storage-eviction policies.
+
+#### NTF-062 · CHANGELOG has one entry, no dates and no history before rc.6
+- **Severity:** S3 · **Category:** DOCS / OPS
+- **Where:** `WebNoder/CHANGELOG.md:1-5`; `package.json:3` (`3.0.0-rc.6`)
+- **What:**
+  - The version is a major 3 at release candidate 6, but the changelog only contains rc.6.
+  - There's no 1.x, 2.x or rc.1–rc.5 entry, no release dates, no git tags (`git tag` is empty), and no comparison links.
+  - `SUPPORT_AND_SLA.md:66-68` promises support for "the previous minor release" and to list breaking changes "before release". No previous release is recorded, so that promise can't be checked.
+
+#### NTF-063 · `node:test` reporters: the CHANGELOG and the compatibility report disagree
+- **Severity:** S3 · **Category:** DOCS
+- **Where:** `CHANGELOG.md:31-35` against `NODE_COMPATIBILITY_REPORT.md:136`
+- **What:**
+  - The CHANGELOG says "the `spec`, `tap` and `dot` reporters, `--test-name-pattern` … and `node --test` file discovery are supported".
+  - The report says "no child-process `--test` CLI isolation or reporters".
+  - One of them is wrong, and the report is generated from a hand-written string in `tools/reports.mjs`.
+
+#### NTF-064 · An emulated `SharedArrayBuffer` on non-isolated pages fools feature detection
+- **Severity:** S3 · **Category:** BUG / BROWSER (verify in session 3)
+- **Where:** `CHANGELOG.md:49-56`
+- **What:**
+  - On a page without COOP/COEP the runtime defines a `SharedArrayBuffer` global that is **not shared** between workers.
+  - Libraries that check `typeof SharedArrayBuffer !== 'undefined'` before using real cross-thread shared memory now take the shared path. Examples: piscina and tinypool's atomics paths, wasm-threads loaders, `@ffmpeg/ffmpeg` and esbuild.
+  - Those libraries then silently see no updates from other threads, or deadlock in `Atomics.wait`, instead of falling back.
+  - The fix that made vitest work also changed the signal everything else relies on.
+- **Correction from GUIDE.md:429-434:** without isolation, an untimed `Atomics.wait` throws `ERR_WEBNODER_ATOMICS_WAIT` instead of freezing, and tinypool and piscina need `useAtomics: false`.
+- **Why it matters:**
+  - Pools that check `typeof SharedArrayBuffer` now **fail with a WebNoder-specific error** where on a real non-shared platform they would have fallen back.
+  - Code that writes to a "shared" buffer and reads it from another worker without waiting still silently sees stale data.
+  - Session 3 should check this, and whether the emulation could be opt-in.
+
+#### NTF-065 · "No WCAG 2.2 A/AA violations" is claimed from axe-core alone
+- **Severity:** S4 · **Category:** HCI / DOCS
+- **Where:** `CHANGELOG.md:100-101`
+- **What:**
+  - Automated axe checks cover only part of WCAG; Deque's own estimate is about 57% of issues by volume.
+  - Focus order, meaningful sequence, keyboard traps in CodeMirror and xterm, contrast of syntax themes, reflow at 320 px and screen-reader announcement of terminal output all need manual testing.
+  - The sentence reads as conformance.
+- **Why it matters:** Session 5 does a manual keyboard and screen-reader pass. The claim should read "axe-core found no violations".
+
+#### NTF-066 · `package.json` description says "Node-compatible"
+- **Severity:** S4 · **Category:** LANG
+- **Where:** `WebNoder/package.json:5`
+- **What:** `LEGAL.md:20-23` requires "Node.js-compatible" and never bare "Node" for the product. The description also says "browser-native runtime library", while the README says "Node.js-compatible runtime that runs entirely in the browser". The tagline isn't consistent.
+
+#### NTF-067 · `engines.node >=18.17` is never tested
+- **Severity:** S4 · **Category:** OPS
+- **Where:** `WebNoder/package.json:8-10`; workflows use Node 22 only
+- **What:**
+  - The host adapters (`webnoder/vite`, `next`, `server`, `sso`, `registry-proxy`) run in the customer's Node server and declare support for Node 18.17 or later.
+  - CI never runs on 18 or 20.
+  - Node 18 reached end of life in April 2025.
+  - The adapters may use Node 20-only or 22-only APIs, such as `fetch` streaming or `crypto.subtle` details. Verify in session 2.
+
+#### NTF-068 · `.gitignore` pattern `.env.*` also ignores `.env.example`
+- **Severity:** S4 · **Category:** OPS
+- **Where:** `WebNoder/.gitignore:5`
+- **What:** The usual `.env.example` template (needed for the SSO and registry-proxy setup in `PRIVATE_REGISTRIES_AND_SSO.md`) can't be committed without `git add -f`. There is no `!.env.example` exception. There's also no root `.gitignore`.
+
+#### NTF-069 · DEPLOYMENT.md describes build-manifest references that no longer exist
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `DEPLOYMENT.md:110-113` against the manifest inside `webnoder-standalone.html`
+- **What:**
+  - The doc says the manifest lists "three references it cannot embed (`coi-sw.js`, `/native-kernel.mjs`, `/node_modules/@wasmer/sdk/`)".
+  - The real manifest's `external` array has **one** entry, `coi-sw.js`.
+  - The `@wasmer/sdk` mention suggests a third-party component that isn't in `THIRD_PARTY_NOTICES.md`.
+
+#### NTF-070 · DEPLOYMENT.md lists notices as a "remaining release gate"; other docs say done
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `DEPLOYMENT.md:80-82` against `ENTERPRISE_READINESS.md:136`
+- **What:** DEPLOYMENT says the candidate doesn't "clear the remaining commercial release gates (third-party notices and browser sign-off)". ENTERPRISE_READINESS says the notices are "Done: generated and audited in CI", and all three engines are 14/14. The two documents give different release status.
+
+#### NTF-071 · Hosting guidance covers Netlify only
+- **Severity:** S3 · **Category:** DOCS / UX
+- **Where:** `DEPLOYMENT.md:3-28`
+- **What:**
+  - The only deployment recipe is Netlify, plus the Node adapters in API_REFERENCE.
+  - There are no header snippets for nginx, Apache, Caddy, IIS, Cloudflare Pages or Workers, Vercel, S3 with CloudFront, Azure Static Web Apps or GitHub Pages.
+  - GitHub Pages **cannot** set COOP/COEP at all, and this isn't mentioned.
+- **Why it matters:** Enterprises self-host behind their own reverse proxy. The headers are the number-one setup failure (SUPPORT_AND_SLA lists COOP/COEP misconfiguration as not covered), so the docs should make the setup easy.
+
+#### NTF-072 · "Powered by Beyoneer.xyz" is shown in customers' app previews
+- **Severity:** S3 · **Category:** UX / COMP (commercial: owner decision)
+- **Where:** `DEPLOYMENT.md:46-51`; `o/runtime/boot-screen.js`
+- **What:**
+  - The loading screen in every port-preview iframe carries a "Powered by Beyoneer.xyz" footer.
+  - The only opt-out is `loading: false`, which also removes the whole loading UI.
+  - `LICENSING.md:21` sells OEM licences with "white-label options", but no API exists to rebrand or remove just the footer.
+- **Why it matters:** OEM customers' end users will see a third-party brand inside the customer's product.
+
+#### NTF-073 · Internal wording in a customer doc: "supplied black pixel logo screen, green/blue message"
+- **Severity:** S4 · **Category:** LANG
+- **Where:** `DEPLOYMENT.md:46-48`
+- **What:** "Supplied" refers to how the design was handed to the developer, not to anything the customer needs. The colours and segment details are design notes, not deployment information.
+
+#### NTF-074 · The IDE's own help contradicts the docs on lifecycle scripts
+- **Severity:** S3 · **Category:** DOCS / UX
+- **Where:** `o/site/index.html:35204` (Help → Quick start) against `ENTERPRISE_READINESS.md:42-44`, `SECURITY.md:28` and `SECURITY_AUDIT.md:26`
+- **What:**
+  - The in-product help says "install lifecycle hooks … are not supported".
+  - ENTERPRISE_READINESS says "npm lifecycle scripts use the nearest manifest/package cwd, local-bin PATH…".
+  - SECURITY.md says "Install lifecycle scripts do not run unless requested", which implies they can run.
+  - The three statements conflict, and the one the user actually sees is in the product.
+
+#### NTF-075 · IDE type at 7–8 px
+- **Severity:** S3 · **Category:** TYPE / HCI
+- **Where:** `o/site/index.html:52` (the main stylesheet)
+- **What:**
+  - Thirteen rules set text at **7–8 px** and 27 at 9 px.
+  - The 7–8 px rules include: `.preview-placeholder .eyebrow` 7 px; `.statusbar`, `.runtime-status`, `.save-status` and `.status-ports` 8 px on mobile; `.eyebrow`, `.subtle-chip` and `.preview-footnote` 8 px; `.terminal-heading .command-status` 8 px; `.process-state` and `.process-parent` 8 px.
+  - The save state, runtime status and port list are the status information users most need, and on phones they are 8 px.
+- **Why it matters:**
+  - This is below any readable size. Many platform guidelines put the minimum around 11 px.
+  - It fails the spirit of WCAG 1.4.4 and 1.4.12 at default zoom, which axe-core doesn't catch.
+  - Low contrast compounds it. For example, `.package-summary` (`#6b7589` on the `#171920` explorer, 10 px) is **3.79:1**, below the AA minimum of 4.5:1. The axe pass covered only 13 states, so session 5 should run a full contrast sweep.
+
+#### NTF-076 · The "Hosting & release" button turns into a cryptic "RC" label at widths under 1180 px
+- **Severity:** S4 · **Category:** UX / STYLE
+- **Where:** `o/site/index.html:52` (`#hosting{font-size:0}` and `#hosting:after{content:"RC"}` in `@media(max-width:1180px)`); button at `:89`
+- **What:**
+  - On a common 1024–1179 px laptop or tablet width, the top-bar button shows only "RC" in amber.
+  - A sighted user can't tell what "RC" opens.
+  - The screen-reader name stays "Hosting & release", so visual and spoken labels differ (WCAG 2.5.3, Label in Name).
+  - Under 760 px the button is hidden entirely (`.hide-small`).
+- **Also:** the font stack starts with `Inter`, which isn't shipped ("no extra font downloads"). Rendering depends on whether the user happens to have Inter installed, so metrics differ between machines.
+
+#### NTF-077 · EMBEDDING and API_REFERENCE disagree on whether `run('node server.js')` resolves
+- **Severity:** S2 · **Category:** DOCS / BUG
+- **Where:** `EMBEDDING.md:85-87,190` against `API_REFERENCE.md:147-149`
+- **What:**
+  - EMBEDDING says `run('node server.js')` "**resolves once the entry file is evaluated**, even if the program keeps a server listening".
+  - Its dev-server example says `kernel.run('npm run dev')` "resolves when vite is up".
+  - API_REFERENCE says "A foreground server command may never resolve while serving normally", and tells you to use `&`.
+- **Why it matters:**
+  - This is the single most important control-flow fact for an integrator.
+  - Following EMBEDDING means `await kernel.run('node server.js')` hangs forever.
+  - Following API_REFERENCE gives a background process. Session 2 should test which is true.
+
+#### NTF-078 · EMBEDDING "What you do NOT get" contradicts the compatibility report
+- **Severity:** S2 · **Category:** DOCS
+- **Where:** `EMBEDDING.md:209-226` against `NODE_COMPATIBILITY_REPORT.md:126-130`
+- **What:** EMBEDDING says:
+  - "`net.Socket`, `dgram`, `tls` … throw `ERR_VIRTUAL_OS`-family errors". The report says all three work over virtual loopback. `ERR_VIRTUAL_OS` occurs once in the whole runtime.
+  - "No TLS as a server, no X.509 certificate parsing, no RSA-PSS … `generateKeyPairSync` throws". The report lists `https.createServer`, `X509Certificate` (the runtime has it at `worker-runtime.js:6279`), RSA-PSS and in-house `generateKeyPairSync('rsa')`.
+  - "See `README.md → Node compatibility`". That README section doesn't exist.
+- **Why it matters:** The SDK's main embedding guide undersells some capabilities and points to a missing reference. Buyers reading two docs get opposite answers.
+
+#### NTF-079 · EMBEDDING says COOP/COEP "only unlock the IDE's WASIX profile"
+- **Severity:** S2 · **Category:** DOCS
+- **Where:** `EMBEDDING.md:269-271`
+- **What:**
+  - In reality, isolation enables `SharedArrayBuffer`, real `worker_threads` shared memory and synchronous `child_process`.
+  - `BROWSER_SUPPORT.md:64-67` says sync calls fail with `ERR_NOT_SUPPORTED` without COOP/COEP.
+  - `netlify.toml:10-12` and `API_REFERENCE.md:256-258` say the same.
+  - The "WASIX profile" is the blocked native profile (NTF-052).
+- **Why it matters:** An integrator who believes this sentence skips the headers. They then get `ERR_NOT_SUPPORTED` from `execSync`, and an emulated SharedArrayBuffer (NTF-064).
+
+#### NTF-080 · EMBEDDING's preview guidance predates `mountPreview`
+- **Severity:** S3 · **Category:** DOCS
+- **Where:** `EMBEDDING.md:192-200` against `:93-97`
+- **What:**
+  - The dev-server section says to render the preview yourself: "request each asset with `kernel.http()` and build a `srcdoc` page… see `#previewBridgeSource` in `o/site/index.html`".
+  - It also says "There is no service worker in the embed; that part of the IDE is not included".
+  - The same file documents `kernel.mountPreview()`, which does exactly that.
+  - Pointing customers at an anchor inside the 35k-line IDE source is not integration guidance.
+
+#### NTF-081 · EMBEDDING's API summary is a stale partial copy of API_REFERENCE
+- **Severity:** S3 · **Category:** DOCS
+- **Where:** `EMBEDDING.md:42-89,154-172`
+- **What:**
+  - The options table lists 5 of the 13 options: it is missing `network`, `hostFetch`, `storageNamespace`, `loading`, `previewOrigin`, `profiler` and `registries`.
+  - `run()` is shown as returning `{code, stdout, stderr, cwd}`, without `outputTruncated`, and without the `signal` and `maxOutputChars` options.
+  - The global is said to carry 6 members. The same file's line 388 says it also carries `WorkspaceStore`, `createBackup` and `validateBackup`.
+  - `writeFileBytes` takes a "base64 string" here, but a "supported binary-wire string" in API_REFERENCE.
+  - `pkgprogress` is mentioned as an event (`:164`) but appears nowhere in API_REFERENCE.
+- **Why it matters:** Two API descriptions drift apart. The doc tooling checks links, not content.
+
+#### NTF-082 · Workspace budget default: 64 MiB, or up to 20 GiB?
+- **Severity:** S3 · **Category:** DOCS
+- **Where:** `EMBEDDING.md:230-233` against `PERFORMANCE_REPORT.md:54-55`
+- **What:**
+  - EMBEDDING says the workspace budget is "64 MiB / 20,000 entries by default".
+  - The performance report says `max(64 MiB, min(20 GiB, origin quota / 2))`, with a per-file cap of `min(256 MiB, workspace / 4)`.
+  - Integrators sizing projects get answers that differ by more than 100×. The npm install budgets (64 MiB / 256 MiB / 512 MiB) aren't in API_REFERENCE at all.
+
+#### NTF-083 · Duplicated words: "without `DecompressionStream` without `DecompressionStream`"
+- **Severity:** S4 · **Category:** LANG
+- **Where:** `EMBEDDING.md:255-256`
+- **What:** "On engines without `DecompressionStream` / without `DecompressionStream` the esbuild wasm is gunzipped…" A phrase is repeated across the line break.
+
+#### NTF-084 · Stale sizes in EMBEDDING
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `EMBEDDING.md:26-28`
+- **What:**
+  - The doc says the bundle is "approximately 7 MiB (check the current build output)", the worker runtime is 1.17 MiB and the frame kernel 23 KB.
+  - Current files: `webnoder-kernel.js` is **7.49 MiB**, `worker-runtime.js` **2.74 MiB** and `frame-kernel.js` **80 KB**.
+  - "(check the current build output)" is an editing note left in customer text.
+
+#### NTF-085 · The language floor "Chrome/Edge 85+, Firefox 79+, Safari 14+" reads as browser support
+- **Severity:** S3 · **Category:** BROWSER / DOCS
+- **Where:** `EMBEDDING.md:299-303`
+- **What:**
+  - Only JavaScript *syntax* is checked against these versions. Nothing runs on them.
+  - The platform APIs the docs rely on arrived much later, for example `DecompressionStream`, which Safari only shipped in 16.4.
+  - The previews need multiple import maps, and `checkVisibility()` and `credentialless` COEP are newer still.
+  - A reader will take "Safari 14+" as supported, but no evidence exists below the three tested engine versions (158 / 159 / 27.2).
+
+#### NTF-086 · A hard limit of 8 virtual processes, including the shell
+- **Severity:** S3 · **Category:** UX / COMP
+- **Where:** `o/runtime/frame-kernel.js:48,810`; `EMBEDDING.md:225-226`; `worker-runtime.js:26474`
+- **What:**
+  - `MAX_PROCESSES = 8` covers the shell, the dev server, a test runner and its pool workers.
+  - vitest's `forks` pool defaults to the CPU count minus one, so Next's jest-worker build pool or `concurrently` with three scripts can exhaust it, failing with `EAGAIN`.
+  - The cap isn't in API_REFERENCE or the IDE help, and isn't configurable through `limits`.
+- **Also:** `process.virtualOS` is a non-standard property added to `process`, frozen with `version: '0.1.0'`. It's an internal API leaking into user space (see NTF-042).
+
+#### NTF-087 · `.d.ts` types `state` as a plain `string`
+- **Severity:** S3 · **Category:** TYPE (typing)
+- **Where:** `o/embed/webnoder-kernel.d.ts:269,275,304,326`
+- **What:**
+  - `kernel.state`, the `state` event payload and `diagnostics().state` are typed `string`.
+  - The docs list a closed set: `idle`, `booting`, `ready`, `stopped`, `destroyed`, `failed`.
+  - `diagnostics()` returns `Record<string, boolean>` and `Record<string, string | boolean>` for `capabilities` and `support`, even though the keys are documented.
+- **Why it matters:** TypeScript users get no exhaustiveness checks or autocompletion for the most-switched-on value in the SDK. Session 2 should do a full `.d.ts` review.
+
+#### NTF-088 · The SDK puts preview `localStorage` into the host page's own `localStorage`
+- **Severity:** S3 · **Category:** SEC / BUG (verify in session 2)
+- **Where:** `EMBEDDING.md:114-127`
+- **What:**
+  - Each preview port gets up to 2 MiB per area, "persisted in namespaced host storage".
+  - Browsers give an origin about 5 MiB of `localStorage` in total.
+  - Two or three previews, or one storage-heavy app, can fill the **host application's** quota, breaking the integrator's own `localStorage.setItem` with `QuotaExceededError`.
+  - Untrusted project code therefore controls up to 2 MiB per port of data written under the host origin. Prefixes isolate the reads, but nothing caps the total across ports.
+
+#### NTF-089 · The integration guide repeats the inflated headline numbers
+- **Severity:** S3 · **Category:** DOCS
+- **Where:** `WEB_IDE_INTEGRATION.md:31-35`
+- **What:** The guide says "all 55 Node.js built-in modules are present" and "43 framework templates run". This is the same problem as NTF-001 and NTF-002, in the guide OEM buyers read first. The matching text appears three times: README, this guide and the report.
+
+#### NTF-090 · There's no SDK distribution channel for licensees
+- **Severity:** S3 · **Category:** UX / OPS (commercial: owner decision)
+- **Where:** `WEB_IDE_INTEGRATION.md:130-149`
+- **What:**
+  - To use the SDK from a bundler, a licensee must clone this repository, run `npm run build:runtime` and `npm run release:candidate`, then `npm install /absolute/path/...`.
+  - There's no private npm registry, signed tarball download or versioned URL.
+  - Licensees without a **Source** licence (`LICENSING.md:22`) can't build it at all.
+  - Building from a local path also gives them no update channel for the "updates released during the term" promised in `LICENSING.md:54`.
+
+#### NTF-091 · Wrong cross-references in the integration guide
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `WEB_IDE_INTEGRATION.md:249,315-316`
+- **What:**
+  - "See EMBEDDING.md for exact adapter options and CSP requirements": the adapter options table is in `API_REFERENCE.md:262-275`. EMBEDDING only lists the adapters in three lines.
+  - Both references are plain text, not links, unlike the rest of the guide.
+
+#### NTF-092 · No PTY, terminal-resize or Ctrl-C API for terminal integrations
+- **Severity:** S3 · **Category:** COMP / UX
+- **Where:** `WEB_IDE_INTEGRATION.md:212-216`; `API_REFERENCE.md:146`
+- **What:**
+  - The SDK offers `sendInput` and output events but "not a PTY".
+  - There's no `resize(cols, rows)`, so `process.stdout.columns` doesn't follow the integrator's xterm.
+  - There's no documented way to deliver SIGINT for Ctrl-C to the foreground process without `kill`.
+  - There's no raw-mode contract either, so Ink, inquirer and prompts arrow-key UIs, and `vite`'s keyboard shortcuts, may not work.
+- **Why it matters:** WebContainers' `spawn()` returns a process with `resize()` and a TTY-backed shell (jsh). Every web IDE wires xterm resize. Session 3 should verify `setRawMode` and `columns`.
+
+#### NTF-093 · A workspace can grow larger than a backup can hold
+- **Severity:** S2 · **Category:** BUG / UX (verify in session 2)
+- **Where:** `WORKSPACE_RECOVERY.md:113-116` against `PERFORMANCE_REPORT.md:54-55`
+- **What:**
+  - Checkpoints are capped at **64 MiB in total and 16 MiB per file**, with base64 overhead counted, so the real binary limit is about 12 MiB per file.
+  - The live workspace allows `max(64 MiB, min(20 GiB, quota/2))` in total and `min(256 MiB, workspace/4)` per file.
+  - A user can build a 20 MiB SQLite file or a project of 100 MiB and more, and then `createWorkspaceBackup` or Export fails.
+  - That is the moment they try to save their work, which is the worst time to discover a limit.
+- **Why it matters:** This risks data loss. Nothing warns the user while the workspace grows past what can be backed up.
+
+#### NTF-094 · Binary files are marked by a string prefix that text files can also contain
+- **Severity:** S3 · **Category:** BUG (verify in session 3)
+- **Where:** `WORKSPACE_RECOVERY.md:115`
+- **What:**
+  - Binary files are stored as strings with the prefix `__WEBNODER_WASM64__:`.
+  - A *text* file whose content starts with that literal string would be decoded as base64 binary on read or restore. Examples: documentation about WebNoder, or a test fixture like this audit.
+  - The name "WASM64" is also misleading: it is used for every binary type, not only WebAssembly.
+
+#### NTF-095 · WORKSPACE_RECOVERY says recovery is tested only in Chromium
+- **Severity:** S4 · **Category:** DOCS
+- **Where:** `WORKSPACE_RECOVERY.md:132`
+- **What:** The doc says "`npm run e2e:recovery` uses actual Chromium IndexedDB". `BROWSER_SUPPORT.md` shows the recovery suite passing on Firefox and WebKit too. The doc undersells its own evidence, and the two documents disagree.
+
+#### NTF-096 · The recommended SSO pattern calls a method that doesn't exist: `kernel.exec()`
+- **Severity:** S2 · **Category:** DOCS / BUG
+- **Where:** `PRIVATE_REGISTRIES_AND_SSO.md:74`
+- **What:**
+  - Pattern A, labelled "recommended" for "Production, enterprises", ends with `await kernel.exec('npm install @acme/design-system react')`.
+  - The SDK has no `exec` method: it's absent from the `.d.ts`, the template and API_REFERENCE. The method is `run()`.
+- **Why it matters:** The first copy-pasted line in the enterprise guide throws `TypeError: kernel.exec is not a function`. `docs:check` only validates links, so no tool catches it.
+
+#### NTF-097 · Pattern C requires registries to allow CORS from the `null` origin
+- **Severity:** S3 · **Category:** SEC / DOCS
+- **Where:** `PRIVATE_REGISTRIES_AND_SSO.md:28`
+- **What:**
+  - "Registry needs CORS: Yes, for the sandbox origin". The kernel frame is an opaque origin, so requests carry `Origin: null`.
+  - The registry would have to send `Access-Control-Allow-Origin: null` or `*`, with credentials.
+  - Allowing `null` is a known anti-pattern: any sandboxed iframe or `data:` page on the internet also gets `null`.
+  - The doc doesn't explain this, so an admin following it would weaken their registry for everyone.
+
+#### NTF-098 · Where does `~/.npmrc` live when only `/project` and `/tmp` exist?
+- **Severity:** S3 · **Category:** BUG (verify in session 3)
+- **Where:** `PRIVATE_REGISTRIES_AND_SSO.md:25,119-129`; `EMBEDDING.md:72-75`; `worker-runtime.js:3335` (`homedir: '/'`)
+- **What:**
+  - Pattern C stores tokens in `~/.npmrc` and runs `npm config set` and `npm login --auth-token`.
+  - The home directory is reported as `/`, sometimes, depending on which `os` copy is loaded (NTF-054).
+  - The SDK rejects every path outside `/project` and `/tmp` with `EPERM`.
+  - So either `npm config set` fails, or the file lands somewhere unexpected, possibly inside `/project`, where it would be included in exports and checkpoints (`WORKSPACE_RECOVERY.md:105`) along with the token.
+
+#### NTF-099 · `setRegistries()` after boot can't reach a registry the kernel must contact directly
+- **Severity:** S3 · **Category:** BUG / DOCS
+- **Where:** `PRIVATE_REGISTRIES_AND_SSO.md:245-246` against `API_REFERENCE.md:192`
+- **What:**
+  - API_REFERENCE promotes `setRegistries()` "after SSO sign-in or a tenant switch".
+  - The SSO guide's limits say the kernel CSP "is fixed at boot: a registry the kernel must reach directly (not relayed) has to be configured before `start()`".
+  - A tenant switch to a new registry host with `relay: 'kernel'` silently can't connect.
+  - API_REFERENCE doesn't mention the limit, and it's unclear whether `setRegistries` returns an error.
+
+#### NTF-100 · Upstream 401/403 become an opaque 502
+- **Severity:** S4 · **Category:** UX / OPS
+- **Where:** `PRIVATE_REGISTRIES_AND_SSO.md:235-236`
+- **What:**
+  - Hiding upstream details is good for security.
+  - But an expired server-side token then looks like a gateway outage ("502") to developers, and npm retries 5xx responses with backoff.
+  - There's no documented server log hook or diagnostic id an admin could use to tell "expired token" from "registry down".
+
+#### NTF-101 · Entra ID group overage isn't addressed
+- **Severity:** S3 · **Category:** SEC / BUG (verify in session 2)
+- **Where:** `PRIVATE_REGISTRIES_AND_SSO.md:151`
+- **What:**
+  - Microsoft Entra omits the `groups` claim when a user belongs to more than about 200 groups (JWT overage). It sends `_claim_names` and `_claim_sources` instead.
+  - With `allowedGroups`, those users, often senior engineers and admins in large enterprises, are denied or behave unpredictably.
+  - The doc doesn't mention overage or the Graph lookup fallback. Session 2 should read `sso.mjs`.
+
+#### NTF-102 · GUIDE contradicts itself and the compatibility report on networking, wasi and cluster
+- **Severity:** S2 · **Category:** DOCS
+- **Where:** `GUIDE.md:317-319,321-324,426-427` against `GUIDE.md:618-644` and `NODE_COMPATIBILITY_REPORT.md:129-135`
+- **What:** The GUIDE's "remaining behavioural boundaries" table and nearby text disagree with the report, and with the GUIDE's own later section:
+
+  | Topic | GUIDE says | Contradicted by |
+  | --- | --- | --- |
+  | `dns`, `tls`, `http2` | "honest stubs with stable codes (`ENOTSUP`)", and "real networking needs the native browser-WASM profile" | The report says tls and http2 work as virtual loopback |
+  | `wasi` | "socket syscalls return `ENOSYS`" | The report lists loopback `sock_accept`, `sock_recv` and related calls |
+  | `cluster` | "there is no … multi-process cluster in a worker" | The report says "`cluster` is real: `fork()` spawns a `VirtualNodeWorker`" |
+  | Framework limits | bounded by "real threads"; "the single-threaded worker runtime" | `GUIDE.md:638-642` itself describes real sibling-worker `worker_threads` |
+
+- **Why it matters:** The behaviour guide is the document the README links for "how the runtime behaves". Readers can't tell which capabilities exist.
+
+#### NTF-103 · Framework versions and counts differ between the GUIDE and the report
+- **Severity:** S3 · **Category:** DOCS
+- **Where:** `GUIDE.md:249,359,368,378` against `FRAMEWORK_COMPATIBILITY_REPORT.md:14-15`
+- **What:**
+
+  | Item | GUIDE | Report or elsewhere |
+  | --- | --- | --- |
+  | Coverage | "closing the gap to 99.3%" | 100% everywhere else |
+  | Installed packages | 2,314 | 2,282 |
+  | hono | 4.13.21 | 4.13.23 |
+  | **next** | **15.5.29**, described as "loads `next` … compiling JSX via `transformSync`" | **16.4.3**, with full build and start |
+
+- **Why it matters:** The GUIDE table is a hand-maintained copy of a generated report, and it drifted.
+
+#### NTF-104 · Test matrices install "latest" versions, so results aren't reproducible
+- **Severity:** S3 · **Category:** OPS
+- **Where:** `GUIDE.md:383` (mocha, stylelint, chokidar, prettier and eslint at "latest"); `GUIDE.md:445` (heavy-deps installs the **latest** releases)
+- **What:**
+  - Matrix rows that float to the newest version make `matrix:check` and the heavy-deps results depend on the day they're run.
+  - A green run can't be reproduced later, and a red run may be caused by an upstream publish rather than a WebNoder regression.
+  - This contradicts the lockfile-pinning the CHANGELOG advertises for user projects.
+
+#### NTF-105 · `mock.timers` "does nothing", despite "anything unsupported throws"
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `GUIDE.md:658-659` against `:666`
+- **What:**
+  - `node:test`'s `mock.timers` is a silent no-op.
+  - A test that calls `mock.timers.enable()` and then `tick(1000)` passes or fails for the wrong reason.
+  - `--test-concurrency` is also silently ignored, with files run serially.
+  - The same section promises "Anything unsupported throws an explicit `Error` with a stable `code` instead of failing silently".
+- **Why it matters:** A silent no-op in a test framework produces false greens, which is the worst kind of failure for a CI runner (see the CI example app).
+
+#### NTF-106 · Process limits are stated three different ways
+- **Severity:** S3 · **Category:** DOCS
+- **Where:**
+  - `GUIDE.md:704`: "three resident process groups; extra groups wait";
+  - `GUIDE.md:618` and `EMBEDDING.md:225`: 8 processes; the ninth fails with `EAGAIN`, not waits;
+  - `GUIDE.md:639`: "up to 16 concurrent threads";
+  - `frame-kernel.js:48`: `MAX_THREADS = 32`.
+- **What:** Integrators can't plan around limits when the docs give 3, 8, 16 and 32, and say both "wait" and "fail".
+
+#### NTF-107 · `kernel.shell()` in GUIDE is the IDE's internal API, not the SDK
+- **Severity:** S3 · **Category:** DOCS
+- **Where:** `GUIDE.md:168`; `o/site/index.html:19458` (`api.shell`)
+- **What:**
+  - The terminal section says "`kernel.shell('cat missing')` still throws".
+  - `shell()` exists only on the IDE's `window.WebNoder` API. The SDK kernel has `run()`, which **resolves** with a non-zero code rather than throwing (`API_REFERENCE.md:129-131`).
+  - The GUIDE is linked as the behaviour reference for SDK integrators, so they get the wrong error model.
+
+#### NTF-108 · GUIDE presents the native browser-WASM profile as working
+- **Severity:** S2 · **Category:** DOCS / UX
+- **Where:** `GUIDE.md:13-23,109,117-118,572-573` against `FRAMEWORK_COMPATIBILITY_REPORT.md:107-110`
+- **What:**
+  - The GUIDE opens with "Two runtimes" and says the native profile (a "portable Node build in WASM", with "real npm/pnpm inside the VM") "activates when the page is cross-origin isolated and the host serves the runtime origin".
+  - It describes native HMR and a 1500 ms native reload delay.
+  - The framework report says its "runtime package acquisition is still blocked" and must not be used as evidence.
+  - The IDE has "Install" and "Build" top-bar buttons with ids `nativeInstall` and `nativeBuild` (`index.html:89`). What do they do today? Session 5 will check.
+- **Why it matters:** The first section of the main guide describes a feature that doesn't work.
+
+#### NTF-109 · GUIDE claims all text meets 4.5:1 contrast; measured counter-example
+- **Severity:** S3 · **Category:** HCI / DOCS
+- **Where:** `GUIDE.md:545-546`
+- **What:** The GUIDE says "Display: text meets 4.5:1 contrast". `.package-summary` is #6b7589 on #171920 at 10 px, which measures **3.79:1** (NTF-075). The claim rests on axe passes in 13 states, which don't render every component.
+
+#### NTF-110 · The editor is CodeMirror 5, which is no longer developed
+- **Severity:** S3 · **Category:** COMP / SEC / HCI
+- **Where:** `GUIDE.md:558-562`; `THIRD_PARTY_NOTICES.md` (CodeMirror 5.65.16)
+- **What:**
+  - CodeMirror 5 is in legacy maintenance; all development is on CodeMirror 6.
+  - The GUIDE admits screen readers don't get the rich structure CodeMirror 6 provides.
+  - Competing IDEs use Monaco or CodeMirror 6, which handle large files, bidirectional text and accessibility better.
+  - An unmaintained editor dependency is also an enterprise security-review flag.
+  - No screen-reader testing with NVDA, JAWS, VoiceOver or TalkBack has been done (`GUIDE.md:563-565`).
+
+#### NTF-111 · Hostnames like `p3000.example.com` silently break the IDE
+- **Severity:** S4 · **Category:** BUG / DOCS
+- **Where:** `GUIDE.md:601-604`
+- **What:**
+  - With subdomain previews, any host whose first label matches `p<port>[-id]` is routed to that virtual port.
+  - The GUIDE warns not to host the IDE on such a name, but the router doesn't detect the mistake.
+  - Real hostnames such as `p1-staging` or `p2p.company.com` are plausible.
+  - The pattern also matches more than intended. Verify in session 2.
+
+#### NTF-112 · The GUIDE's "Node compatibility" intro undercuts its own fidelity claims
+- **Severity:** S4 · **Category:** LANG
+- **Where:** `GUIDE.md:608-609` against `GUIDE.md:228-236` and `NODE_COMPATIBILITY_REPORT.md:16`
+- **What:** One section says the runtime "aims at 'modules load and common code paths work', not byte-for-byte Node". Another section of the same guide advertises "byte for byte" output fidelity, 86 of 86 checks. Both can be true for different scopes, but as written they read as a contradiction.
+
+#### NTF-113 · Licence certificates are trivially forgeable, and the issuing procedure ships to customers
+- **Severity:** S3 · **Category:** SEC (commercial: owner decision)
+- **Where:** `docs/legal/LICENSE_CERTIFICATE_TEMPLATE.md:16,40-45,49-55`; `package.json:106` (shipped in the SDK `files`)
+- **What:**
+  - Certificate IDs follow a guessable sequential pattern, `WN-YYYY-NNNN`.
+  - The certificate is a PDF with a handwritten-style signature line.
+  - Verification is by contacting a website, with no verification URL, digital signature or QR code.
+  - Anyone can fill in the public template and show it to an auditor.
+  - The internal procedure ("How we issue certificates": the licence register and renewal calendar) is included in the customer package.
+- **Why it matters:** The certificate is described as "proof of license" for auditors and procurement (`LICENSING.md:36-40`). A proof that anyone can produce from the public template proves nothing. This is noted, not fixed; it's an owner decision.
+
+#### NTF-114 · Certificate template lists "Beyoneer XYZ team" as the licensor
+- **Severity:** S4 · **Category:** DOCS (legal: owner decision)
+- **Where:** `docs/legal/LICENSE_CERTIFICATE_TEMPLATE.md:18`
+- **What:** This is the same legal-entity problem as NTF-027, on the document auditors will file. It has no company registration number and no registered address.
+
+#### NTF-115 · Example editors trap the Tab key with no way out (WCAG 2.1.2)
+- **Severity:** S3 · **Category:** HCI
+- **Where:** `examples/playground.html` (editor `keydown`: `if (event.key === 'Tab') { event.preventDefault(); … }`); `examples/react-ide.html:117`
+- **What:**
+  - Tab always inserts two spaces. There's no Esc-then-Tab escape, no toggle and no hint.
+  - A keyboard-only user who tabs into the editor can't tab out of it to Run, Submit or the results. Shift+Tab is captured too, because `event.key` is still `'Tab'`.
+  - This is a WCAG 2.1.2 "No Keyboard Trap" failure (Level A).
+  - The examples are offered as code to copy ("Copy what you need into your own app", `kit.mjs:3`), so integrators will copy the trap too.
+  - The reference IDE's CodeMirror is configured differently (see the GUIDE accessibility section). The examples weren't covered by the 13-state axe sweep.
+
+#### NTF-116 · Runtime-supplied data is put into host-page HTML without escaping
+- **Severity:** S3 · **Category:** SEC
+- **Where:**
+  - `examples/rest-api.html:215`: `<span class="verb v-${e.verb}">${e.verb}</span>`, where `verb` is a key of the OpenAPI JSON returned **by the virtual server**, and the user edits that server's source in the page;
+  - `examples/test-runner.html:165`: `<td class="r-${r.status}">${r.status}</td>`, where `status` is copied from vitest or jest JSON written by code running in the kernel.
+- **What:**
+  - Every other field is passed through `escapeHtml`, but these two aren't.
+  - A server whose spec contains `"paths":{"/x":{"<img src=x onerror=alert(document.domain)>":{}}}` runs script **on the host page's origin**.
+  - That is exactly the boundary the SDK sells: untrusted project code in the kernel, trusted host page (SECURITY.md threat model).
+  - In the demo it's self-XSS, but these files are the copy-paste templates for integrators.
+- **Also:** jest statuses `disabled` and `focused` aren't in the `order` map (the sort gets `NaN`) and aren't counted in the summary chips, so "passed + failed + skipped ≠ total".
+
+#### NTF-117 · Example dependency versions differ between pages
+- **Severity:** S4 · **Category:** DOCS / OPS
+- **Where:** `examples/index.html:31` against `react-ide.html:63` and `rest-api.html`
+
+  | Package | `index.html` | Other pages |
+  | --- | --- | --- |
+  | vite | 6.4.6 | 7.1.3 (`react-ide.html`) |
+  | `@vitejs/plugin-react` | 4.7.0 | 5.0.2 (`react-ide.html`) |
+  | react | 19.1.0 | 19.1.1 (`react-ide.html`) |
+  | sql.js | 1.17.0 | 1.13.0 (`rest-api.html`) |
+
+- **What:**
+  - The README and comparison tables say "Vite 7". The original demo runs Vite 6.
+  - None of the projects ship a lockfile, so transitive dependencies float, and "pinned npm dependencies" (`index.html:16`) is only partly true.
+  - This links to NTF-104: unpinned measurements.
+
+#### NTF-118 · The original demo (`examples/index.html`) uses a different, older integration style
+- **Severity:** S4 · **Category:** DOCS / BUG
+- **Where:** `examples/index.html:9,75,101,107,136`
+- **What:** It differs from every other example and from the documented recommendation (`import { create } from 'webnoder'`):
+  - **Script and globals:** it loads the classic `<script src=webnoder-kernel.js>` global and leaks `window.kernel` and `window.demoFiles`.
+  - **Restore skips verification:** it restores checkpoints with `setFiles(checkpoint.backup.files)` instead of `restoreWorkspace()`, so the SHA-256 integrity check that WORKSPACE_RECOVERY recommends is bypassed.
+  - **Teardown:** it destroys the kernel on `beforeunload` instead of `pagehide`. `beforeunload` doesn't fire reliably on mobile, and it disables the back/forward cache. The other pages use `pagehide` plus a `pageshow` reload.
+  - **Shared input field:** one field is used for both "Execute" (a command) and "Send stdin".
+  - **"Container" wording:** it calls the runtime a "container" ("Start container & install demo"). The docs say "kernel" or "runtime", and the word invites confusion with the competitor *WebContainers*.
+
+#### NTF-119 · Comparison tables measure the competitor under worse conditions, and the benchmark was written by the vendor
+- **Severity:** S3 · **Category:** LANG / LEGAL (comparative advertising: owner decision)
+- **Where:** `examples/README.md:31-55`; `shared/compare-data.mjs:10,35-38,47-49`
+- **What:**
+  - **Different conditions:**
+    - WebNoder ran in a real browser (Chromium 158).
+    - NodePod ran in its headless Node mode, which its own docs say isn't the browser build.
+    - Failures like "tinypool startup error" and "esbuild-wasm https import" may come from the headless host rather than NodePod. The README admits this in part, but the tables show a red ✖ "Fails".
+  - **Vendor-written suite:** "WebNoder Node differential suite (137 checks) · NodePod 91/137" scores a competitor on a test suite written by the vendor and tuned to its own runtime.
+  - **Named competitors:** the comparisons name products (WebContainers, NodePod) on public pages, and the WebContainers cells rely on paraphrased vendor docs dated "Oct 2026".
+  - **No reproduction:** no reproduction script for the NodePod runs is shipped. Only WebNoder's e2e test is.
+- **Why it matters:** Comparative claims about a named competitor carry legal risk in several jurisdictions, and readers will check how fair the comparison is. The README's "the fair counterpart" (line 32) invites that scrutiny.
+
+#### NTF-120 · The course playground's backoff check can fail correct code on slow devices
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `examples/playground.html` (CHECKS `'03-retry'` › "backs off exponentially")
+- **What:**
+  - The check times two full grader round-trips (`kernel.http` → driver → learner code), each in the page, and requires `two - one ≥ 90 ms`.
+  - If the *first* run is slowed by 40 ms or more (GC, a cold iframe, a busy CI box with 2 CPUs, or a low-end Chromebook), the difference falls below 90, and the correct reference solution fails.
+  - It also runs within the 10 s grading budget, alongside all the other checks.
+- **Why it matters:** A grader that fails correct answers for timing reasons is worse than no check. Measure the gaps between the timestamps of the recorded `fn` calls instead; the driver already records calls.
+
+#### NTF-121 · Using the playground's "Show solution" still counts as completion
+- **Severity:** S4 · **Category:** UX (product)
+- **Where:** `examples/playground.html` (`$('solution').onclick`, `progress.scores`)
+- **What:** "Show solution" then "Submit" marks the exercise "complete 🎉", with no record that the solution was revealed. `window.__example` also exports `CHECKS` (the answer key) as a global, and the README is honest that scores are client-side. For a "course playground" template, this deserves at least a "solution viewed" flag.
+
+#### NTF-122 · Docs-builder example writes an invalid sitemap, and its server crashes on malformed URLs
+- **Severity:** S4 · **Category:** BUG
+- **Where:** `examples/docs-builder.html` (the BUILD `sitemap.xml` line; the SERVE `decodeURIComponent(...)`)
+- **What:**
+  - The `<loc>/getting-started.html</loc>` values are relative. The sitemaps.org protocol requires absolute URLs, so search engines reject the file.
+  - Also, `decodeURIComponent` throws `URIError` on a request like `/%E0`. The exception is thrown inside the `request` handler and isn't caught, so it kills the static server, and the preview shows a broken iframe until the next build.
+  - Headings with the same text get duplicate `id`s, which breaks the TOC anchors.
+
+#### NTF-123 · React IDE tabs are incomplete ARIA tabs
+- **Severity:** S4 · **Category:** HCI
+- **Where:** `examples/react-ide.html:92`
+- **What:**
+  - The buttons have `role="tab"` and `aria-selected`, but there's no `role="tablist"` container, no `tabpanel` and no `aria-controls`.
+  - There's no arrow-key handling or roving `tabindex`.
+  - Screen readers announce "tab 1 of 1" inconsistently. `kit.mjs:76-88` implements the pattern correctly for the Compare section, so the two parts of the same kit disagree.
+
+#### NTF-124 · The REST example's "OpenAPI" document isn't valid OpenAPI 3.0.3
+- **Severity:** S4 · **Category:** BUG / DOCS
+- **Where:** `examples/rest-api.html` (SERVER `app.get('/api/openapi.json', …)`)
+- **What:**
+  - It declares `openapi: '3.0.3'`, but no operation has the **required** `responses` object.
+  - It puts a non-standard `example` key directly on Operation objects. Extensions must be named `x-…`.
+  - Swagger UI, Redocly, Postman import and openapi-generator either reject the file or warn about it.
+  - The page advertises an "OpenAPI-driven tester", and people will copy the spec shape.
+  - Also, `title LIKE '%' + q + '%'` doesn't escape `%` and `_`, so searching for "100%" matches everything. That's minor.
+
+#### NTF-125 · WORKSPACE_RECOVERY's alternative boot path uses a property that doesn't exist, so it silently boots an empty workspace
+- **Severity:** S2 · **Category:** DOCS / BUG
+- **Where:** `WORKSPACE_RECOVERY.md:45` against `o/embed/webnoder-kernel.d.ts:264`
+- **What:**
+  - The doc says `WebNoderKernel.create({ files: verified.backup.files })` "is another boot path".
+  - But `validateBackup()` returns a `WorkspaceBackup` itself, which has `.files` and no `.backup`. So `verified.backup.files` throws a `TypeError`.
+  - If the code is "fixed" with optional chaining (`verified.backup?.files`), `files` becomes `undefined` and the kernel boots the default empty project.
+  - The user believes they restored, but the workspace is empty. If they then save a checkpoint, it **overwrites the last good generation** in `WorkspaceStore`.
+  - The correct form is `{ files: verified.files }`.
+- **Why it matters:** The data-recovery guide is where a wrong property name does the most damage.
+
+#### NTF-126 · The `coop`/`coep`/`corp` options of the serving middleware silently ignore typos
+- **Severity:** S3 · **Category:** SEC / DX
+- **Where:** `API_REFERENCE.md:276-277`
+- **What:**
+  - A misspelt value such as `coep: 'require-cors'` or `coep: 'credentialles'` silently becomes the default with no warning.
+  - An operator who *meant* to relax or tighten isolation (`credentialless` for third-party embeds, or `same-site` CORP) gets a different policy, and nothing tells them.
+  - It's documented, but documenting a silent failure doesn't make it safe. Security-relevant configuration should fail closed or at least log a warning.
+
+#### NTF-127 · The Rust crate lists say "each crate is MIT or Apache-2.0", but some are Unicode-3.0 or BSL-1.0
+- **Severity:** S3 · **Category:** COMP / LEGAL (counsel review)
+- **Where:** `THIRD_PARTY_NOTICES.md:1289-1291` (crates in the Rollup WASM parser) and the brotli-wasm crate paragraph (~line 499)
+- **What:**
+  - The sentence "Each crate is MIT, Apache-2.0, or dual-licensed MIT/Apache-2.0" is wrong for crates in the list itself:
+    - `icu_collections`, `icu_locale_core`, `icu_normalizer` (+ `_data`), `icu_properties` (+ `_data`), `icu_provider`, `litemap`, `potential_utf`, `tinystr`, `writeable`, `yoke`, `zerofrom`, `zerotrie` and `zerovec` are **Unicode-3.0**;
+    - `unicode-ident` is (MIT OR Apache-2.0) AND Unicode-3.0;
+    - `ryu` is Apache-2.0 OR BSL-1.0.
+  - Unicode-3.0 requires its copyright and permission notice to appear in the documentation of the copies. That notice isn't reproduced.
+  - The crates are listed only by name with no per-crate copyright lines. Under the MIT option, each crate's copyright notice must be included. The Apache-2.0 option can cover dual-licensed crates, but only if the notices say Apache-2.0 was chosen.
+  - The list also mixes in build-time and proc-macro crates ("it also lists build-time proc-macro crates") and Windows-only crates (`windows-sys`), so it doesn't say which crates are actually linked.
+- **Verified OK at the same time:**
+  - brotli-wasm 3.0.1 has **no NOTICE file** upstream (`npm pack` lists LICENSE, README and pkg.* only), so Apache §4(d) adds no extra duty;
+  - the shipped `o/compat/brotli/brotli_wasm_bg.wasm` sha256 `6d5e77ad…de90` is byte-identical to upstream `pkg.node`.
+
+#### NTF-128 · The Node.js notice heading gives v22.12.0, but the adapted ports come from v22.22.3
+- **Severity:** S4 · **Category:** COMP / DOCS
+- **Where:** `THIRD_PARTY_NOTICES.md:15,544-548`
+- **What:**
+  - The component is "Node.js … v22.12.0", and its licence link points at `v22.12.0/LICENSE`.
+  - The same row says the util.inspect, comparisons and assert ports were adapted "at v22.22.3", and the runtime reports `v22.22.3` (GUIDE:428).
+  - Two upstream versions are shipped under one version label. The SBOM-style table should list both, or the files should be re-based.
+
+#### NTF-129 · Static contrast sweep of the IDE CSS: seven more text styles below 4.5:1
+- **Severity:** S3 · **Category:** HCI
+- **Where:** `o/site/index.html:52` (IDE stylesheet)
+- **Method:**
+  - Parsed every rule that sets `color`. Each colour was paired with the background of its own rule, or else the background of the nearest container rule (`.editor-empty` → `--editor`, `.terminal-panel` → `#101218`, `.tabs` → `#171920`, `.new-project` → `#1d212b`, `.preview-panel` → `#15181f`).
+  - Computed WCAG 2.x contrast ratios. The script is reproduced in the session-1 notes.
+  - Icons were judged against 3:1 (non-text), and they pass.
+  - This is a static check. Session 5 must confirm it in the browser, because backgrounds can be overridden by state classes.
+
+  | Selector | Foreground | Background | Ratio | Size |
+  | --- | --- | --- | --- | --- |
+  | `.preview-footnote` | #596e6c | #15181f | **3.27** | 9 px |
+  | `.new-project>span` | #6d7a8b | #1d212b | **3.68** | — |
+  | `.editor-empty>span` | #667083 | #12141b | **3.69** | 10 px |
+  | `.package-summary` | #6b7589 | #171920 | **3.79** | 10 px (NTF-075) |
+  | `.safe-code-note` | #667786 | ~#15181f | **≈3.85** | 9 px |
+  | `.run-button kbd` | #2b6554 | #71e2c1 (accent) | **4.32** | 10 px |
+  | `.xterm-fg-9.xterm-dim` (bright red, SGR 2) | #ef2929 | #101218 | **4.47** | terminal |
+
+- **What:**
+  - These are all small text (9–10 px), so the 4.5:1 threshold applies; the large-text 3:1 exemption doesn't.
+  - The xterm "dim" blends were tuned to be about 4.5 (see the CSS comment). All the others pass narrowly at 4.55–4.6, but bright-red dim misses.
+  - `.editor-empty>.icon` (#3d5460 on #12141b) is **2.31:1**. That's fine only if the icon is purely decorative.
+- **Why it matters:** The GUIDE claims "text meets 4.5:1 contrast" (NTF-109), and the EU Accessibility Act and Section 508 procurement both test against WCAG AA.
+- **Session-1 blocker:** an interactive Chromium/Playwright walkthrough wasn't possible in this sandbox. No browser binary is cached, and the Playwright CDN isn't reachable. It moves to session 5 (UI), to run via the CI browser job or a machine with browsers.
+
+#### NTF-130 · Browser evidence doesn't record which Chromium binary or launch flags produced it
+- **Severity:** S3 · **Category:** OPS / DOCS
+- **Where:** `BROWSER_TEST_RESULTS.json` (`environment`: platform, arch, node, playwright only); `test/browser/helpers/launch.cjs:11-19`
+- **What:**
+  - The launcher picks Chromium from one of three sources:
+    1. `WEBNODER_CHROMIUM`;
+    2. Playwright's download, if present;
+    3. otherwise **`@sparticuz/chromium`**, a stripped-down headless build packaged for AWS Lambda.
+  - It always adds `--no-sandbox --disable-gpu`. CI adds `--enable-features=IsolateSandboxedIframes --site-per-process`.
+  - None of this is recorded in the evidence file. A "Chromium 158.0.8127.0 · 14/14" result could come from the Lambda build on a laptop just as easily as from the CI Playwright build.
+  - The SDK hash does match the current bundle (`sdkSha256 1b676c0f…` = `sha256(o/embed/webnoder-kernel.js)`), so the evidence isn't stale. Only its provenance is missing.
+- **Why it matters:** BROWSER_SUPPORT and the browser logos present this file as the evidence. An auditor needs to know which build and flags it covers. `--no-sandbox` and `--disable-gpu` mean the run doesn't match a real user's browser configuration.
+
+#### NTF-131 · The verify gate accepts 98.5% compatibility while every document claims 100%
+- **Severity:** S4 · **Category:** OPS / DOCS
+- **Where:** `package.json:25` (`compat-report.mjs --fail-under 0.985`) against `NODE_COMPATIBILITY_REPORT.md` and the README ("100%")
+- **What:**
+  - A regression that drops built-in coverage to 98.5% still passes `npm run verify` and CI, while the docs keep saying 100%.
+  - The README and reports are generated from the report, but the badge text and many hand-written claims (GUIDE, WEB_IDE_INTEGRATION) aren't.
+  - Either the gate should be 1.0 or the claims should say "≥ 98.5% enforced".
+- **Verified OK at the same time:**
+  - `build-standalone.mjs --check` reports the artifact is current and self-consistent (8.24 MiB, sha256 `49c44c4e…`);
+  - `third-party-notices.mjs --check` passes;
+  - `package-lock.json` has 6 entries, all from `registry.npmjs.org` and all with `integrity`;
+  - the three browser logos are byte-identical to `alrra/browser-logos@58881b84` (`src/<engine>/<engine>_64x64.png`, checked by sha256 through the GitHub API).
+
+#### NTF-132 · `process.version` is `v22.22.3-webnoder`, which semver reads as a pre-release, so version checks fail
+- **Severity:** S2 · **Category:** BUG / COMP
+- **Where:** `o/runtime/worker-runtime.js:2631` (`version:'v22.22.3-webnoder'`); disclosed in `GUIDE.md:426-428`
+- **What:**
+  - Under semver, `-webnoder` is a **pre-release tag**, and pre-releases never satisfy ordinary ranges.
+  - Measured with npm's bundled semver:
+
+    | Expression | Result |
+    | --- | --- |
+    | `satisfies(v, '>=18')` | **false** |
+    | `satisfies(v, '^22.0.0')` | **false** |
+    | `lt(v, '22.22.3')` | **true** |
+    | `satisfies(v, '>=18.17', { includePrerelease: true })` | true |
+
+  - Any package or CLI that gates on `process.version` therefore decides it's on an unsupported or *older* Node. This includes engine checkers, "please upgrade Node" guards, and framework CLIs that compare `process.version` with `engines.node`.
+  - `process.versions.node` (`'22.22.3'`) is clean, so code using that works. Code using `process.version` doesn't.
+  - Disclosing the suffix in the GUIDE doesn't stop the breakage.
+- **Why it matters:** Version gates run first, before anything else, so a wrong result blocks the whole program. A build-metadata form (`v22.22.3+webnoder`) is ignored by semver comparisons and would keep the disclosure. `process.release` and `versions.webnoder` already carry the identity.
+
+#### NTF-133 · Preview cookies are stored in plaintext Cache Storage and shared by port across projects
+- **Severity:** S3 · **Category:** SEC
+- **Where:** `o/site/coi-sw.js:402-437` (`swCookieJars` keyed by **port**; persisted to `caches` as JSON at `__webnoder_state__/preview-cookies`); `GUIDE.md:586-588`
+- **What:**
+  - **Plaintext, readable by the page:** every preview `Set-Cookie`, including `HttpOnly` ones, is written as JSON into Cache Storage on the IDE origin. Any script on that origin can read it with `caches.open()`, so HttpOnly isn't enforced.
+  - **Session cookies outlive the session:** cookies without `Expires` or `Max-Age` should die with the browser session, but they persist on disk across restarts.
+  - **Shared between projects:** the jar is keyed by virtual port only. Project A's login cookie for `localhost:3000` is sent to project B when B also serves on port 3000.
+  - Expiry and `Max-Age` are honoured (`swParseCookie`), and there's a manual `clear-preview-cookies` message. Neither covers the points above.
+- **Why it matters:** Developers test auth flows in previews. Long-lived session tokens left on disk in a shared jar are exactly what an enterprise security review flags.
+
+#### NTF-134 · Host-to-virtual requests are capped at 1 MiB, which breaks upload testing
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/embed/webnoder-kernel-api.template.js:822` (`EFBIG 'Virtual request body exceeds 1 MiB.'`); `GUIDE.md:703` ("preview request bodies: 1 MiB")
+- **What:**
+  - Any file upload above 1 MiB, from the preview or through `kernel.http()`, fails with `EFBIG`. That covers multer, busboy or formidable endpoints (multer is in `test/heavy-deps/backend`), image uploads and CSV imports.
+  - The limit **is** documented (`API_REFERENCE.md:200`, `EMBEDDING.md:227`, `GUIDE.md:703`), but it isn't configurable. There's no option on `create()` or `http()`.
+  - Preview *pages* get 16 MiB and host responses get 8 MiB, so the asymmetry is deliberate, but upload workflows are common for the Express demos the examples showcase.
+  - The ask is a documented, configurable limit, or streaming request bodies.
