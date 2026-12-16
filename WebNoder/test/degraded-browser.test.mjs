@@ -153,7 +153,10 @@ test('http.get to a virtual server works with no browser network', async () => {
 
 test('WebAssembly and WASI work in a worker without SharedArrayBuffer', async () => {
   const { sync } = await degraded();
-  assert.equal(sync('typeof SharedArrayBuffer'), 'undefined');
+  /* The page hides SharedArrayBuffer; programs get the unshared stand-in
+   * (Node always has the global), an ArrayBuffer subclass unlike a real one. */
+  assert.equal(sync('typeof SharedArrayBuffer'), 'function');
+  assert.equal(sync('new SharedArrayBuffer(4) instanceof ArrayBuffer'), true);
   const result = sync(`(() => {
     const module = new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));
     const instance = new WebAssembly.Instance(module);

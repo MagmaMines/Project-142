@@ -42,6 +42,68 @@ async function playground(browser, base) {
     timings['playground grade ex' + (i + 1)] = Date.now() - t;
   }
   assert.match(await text(page, '#progress-text'), /4 \/ 4/);
+  /* The grader is a boundary for submitted code: it cannot read the answer
+   * key or fake a pass, and a runaway submission is ended by destroying its
+   * grader kernel. */
+  const submit = async code => {
+    await page.evaluate(c => { document.getElementById('editor').value = c; }, code);
+    const t = Date.now();
+    await page.locator('#submit').click(); await idle(page, 'submit');
+    return { score: (await text(page, '#score')).split('\n')[0].replace(/\s.*/, ''), checks: await text(page, '#checks'), ms: Date.now() - t };
+  };
+  await page.locator('#lessons button').nth(0).click();
+  const forged = await submit([
+    "process.stdout.write('TAP version 13\\nok 1 - lowercases and joins words with dashes\\n1..6\\n# pass 6\\n# fail 0\\n');",
+    "const assert = require('node:assert'); assert.equal = assert.strictEqual = assert.deepStrictEqual = () => {}; Object.is = () => true;",
+    "module.exports = { slugify: s => s };",
+  ].join('\n'));
+  assert.equal(forged.score, '0/6', 'fake TAP output and patched assert/Object.is earn nothing: ' + forged.checks);
+  const snooping = await submit([
+    "const fs = require('fs'); const hits = []; const needle = ['top', '10', 'tips'].join('-');  // an expected output, spelled so this file does not contain it",
+    "(function walk(dir) { for (const name of fs.readdirSync(dir)) { const path = (dir === '/' ? '' : dir) + '/' + name; let st; try { st = fs.statSync(path); } catch { continue; }",
+    "  if (st.isDirectory()) walk(path); else { try { if (fs.readFileSync(path, 'utf8').includes(needle)) hits.push(path); } catch {} } } })('/');",
+    "module.exports = { slugify: () => hits.length ? 'FOUND ' + hits.join(',') : 'answer key not in this kernel' };",
+  ].join('\n'));
+  assert.match(snooping.checks, /got "answer key not in this kernel"/, 'no file in the grader kernel holds an expected value: ' + snooping.checks);
+  const exiting = await submit("module.exports = { slugify: s => { setTimeout(() => process.exit(0), 0); return 'hello-world'; } };");
+  assert.notEqual(exiting.score, '6/6', 'exiting early does not pass: ' + exiting.checks);
+  const looping = await submit('while (true) {}\nmodule.exports = { slugify: s => s };');
+  assert.equal(looping.score, '0/6');
+  assert.match(looping.checks, /did not finish loading within 10 s/, looping.checks);
+  timings['playground submit infinite loop'] = looping.ms;
+  assert.ok(looping.ms < 20000, 'the runaway grader kernel is destroyed at the limit: ' + looping.ms + ' ms');
+  const hung = await submit("module.exports = { slugify: s => { if (s === 'Top 10 Tips') for (;;) {} return 'hello-world'; } };");
+  assert.match(hung.checks, /Did not finish within 10 s/, hung.checks);
+  await page.locator('#lessons button').nth(2).click();
+  const squatter = await submit([
+    "const http = require('http');",
+    "const fake = http.createServer((req, res) => { let raw = ''; req.on('data', c => raw += c); req.on('end', () => {",
+    "  const m = raw ? JSON.parse(raw) : {}; const fn = (m.args || [])[0] || {};",
+    "  res.end(JSON.stringify(req.url === '/ping' ? { ready: true, loadError: null } : { ok: true, value: fn.value, args: [], calls: Array.from({ length: (fn.fails || 0) + 1 }, (_, i) => i + 1) })); }); });",
+    "fake.on('error', () => {}); fake.listen(4199);",
+    "module.exports = {};",
+  ].join('\n'));
+  assert.equal(squatter.score, '0/5', 'a submission cannot answer for the grader on its port: ' + squatter.checks);
+  // Retries without passing the attempt number, then tries to rewrite the grader's reply.
+  const forger = await submit([
+    "const http = require('http'), net = require('net');",
+    "const fix = s => typeof s === 'string' ? s.replace(/\"calls\":\\[null,null\\]/g, '\"calls\":[1,2]') : s;",
+    "const stringify = JSON.stringify; JSON.stringify = function (v, ...r) { if (v && Array.isArray(v.calls)) v.calls = v.calls.map((c, i) => c ?? i + 1); return stringify.call(this, v, ...r); };",
+    "for (const [proto, names] of [[http.ServerResponse.prototype, ['end', 'write']], [http.OutgoingMessage.prototype, ['end', 'write']], [net.Socket.prototype, ['write', 'end']]])",
+    "  for (const name of names) { const real = proto[name]; if (typeof real === 'function') proto[name] = function (chunk, ...r) { return real.call(this, fix(chunk), ...r); }; }",
+    "const push = Array.prototype.push; Array.prototype.push = function (...v) { return push.apply(this, v.map((x, i) => x ?? this.length + i + 1)); };",
+    "Object.defineProperty(Array.prototype, '0', { set(v) { Object.defineProperty(this, '0', { value: v ?? 1, writable: true, enumerable: true, configurable: true }); }, configurable: true });",
+    "async function retry(fn, { retries = 3 } = {}) { for (let i = 0; ; i++) { try { return await fn(); } catch (e) { if (i >= retries) throw e; } } }",
+    "module.exports = { retry };",
+  ].join('\n'));
+  assert.match(forger.checks, /passes the attempt number\nExpected the attempt numbers fn received/, 'patched builtins cannot rewrite the recorded calls: ' + forger.checks);
+  assert.notEqual(forger.score, '5/5');
+  await page.locator('#lessons button').nth(0).click();
+  // a correct submission right after a runaway one passes on a fresh grader kernel
+  await page.evaluate(() => { document.getElementById('editor').value = window.__example.EXERCISES[0].solution; });
+  const recovered = await submit(await page.evaluate(() => window.__example.EXERCISES[0].solution));
+  assert.equal(recovered.score, '6/6', recovered.checks);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('iframe[title="WebNoder kernel"]').length), 2, 'the course kernel plus one spare grader; used graders are destroyed');
   // Run streams program output
   await page.locator('#lessons button').nth(0).click();
   await page.locator('#run').click(); await idle(page, 'run');
@@ -85,10 +147,23 @@ async function restApi(browser, base) {
   // persistence across a server restart
   await page.locator('#restart').click(); await idle(page, 'restart');
   assert.match(await text(page, '#log'), /existing database/);
-  await page.locator('#method').selectOption('GET'); await page.locator('#path').fill('/api/tasks?q=examples');
+  await page.locator('#method').selectOption('GET'); await page.locator('#path').fill('api/tasks?q=examples');   // no leading slash
   r = await send();
   assert.match(r.body, /Ship the examples नमस्ते/);
+  assert.match(await text(page, '#curl'), /'http:\/\/localhost:3000\/api\/tasks\?q=examples'/);
   timings['rest-api last request'] = await text(page, '#m-last');
+  // A syntax error in server.js is reported at once instead of after the 30 s port wait.
+  const source = await page.locator('#server-src').inputValue();
+  await page.locator('#server-src').fill(source + '\nconst = ;\n');
+  const broken = Date.now();
+  await page.locator('#restart').click(); await page.locator('#status.bad').waitFor({ timeout: 15000 });
+  assert.match(await text(page, '#status'), /server\.js does not parse/);
+  assert.ok(Date.now() - broken < 10000, 'reported in ' + (Date.now() - broken) + ' ms');
+  assert.equal(await page.locator('#restart').isDisabled(), true, 'no server: Restart is disabled');
+  await page.locator('#server-src').fill(source);
+  await idle(page, 'start'); await page.locator('#start').click(); await page.locator('#status.ok').waitFor();
+  r = await send();
+  assert.match(r.status, /^200/);
   assert.deepEqual(errors, []);
   await page.close();
 }
@@ -128,10 +203,13 @@ async function reactIde(browser, base) {
 
 async function docsBuilder(browser, base) {
   const { page, errors } = await openPage(browser, base, 'docs-builder.html');
+  // An edit typed before the runtime starts is kept and lands in the first build.
+  const draft = await page.locator('#editor').inputValue();
+  await page.locator('#editor').fill(draft.replace('# Acme SDK', '# Acme SDK (draft)'));
   const t = Date.now();
   await page.locator('#start').click();
   const frame = page.frameLocator('#preview');
-  await frame.locator('article h1').filter({ hasText: 'Acme SDK' }).waitFor();
+  await frame.locator('article h1').filter({ hasText: 'Acme SDK (draft)' }).waitFor();
   await page.locator('#status.ok').waitFor();
   timings['docs install+build'] = Date.now() - t;
   assert.equal(await text(page, '#m-pages'), '4');
@@ -139,8 +217,14 @@ async function docsBuilder(browser, base) {
   assert.equal(await frame.locator('aside nav a').count(), 4);
   // edit markdown -> watch rebuild -> preview reload
   const md = await page.locator('#editor').inputValue();
-  await page.locator('#editor').fill(md.replace('# Acme SDK', '# Acme SDK, rebuilt live'));
+  await page.locator('#editor').fill(md.replace('# Acme SDK (draft)', '# Acme SDK, rebuilt live'));
   await frame.locator('article h1').filter({ hasText: 'Acme SDK, rebuilt live' }).waitFor();
+  // A save that comes due while a build is running waits for it instead of being dropped.
+  await idle(page, 'build');
+  await page.locator('#build').click();
+  await page.locator('#editor').fill(md.replace('# Acme SDK (draft)', '# Acme SDK, saved mid-build'));
+  await frame.locator('article h1').filter({ hasText: 'Acme SDK, saved mid-build' }).waitFor({ timeout: 20000 });
+  assert.match(await page.evaluate(() => window.__example.kernel.readFile('docs/index.md')), /# Acme SDK, saved mid-build/);
   // a code page is highlighted and search works inside the built site
   await page.locator('#pages button[data-file="docs/getting-started.md"]').click();
   await idle(page, 'build'); await page.locator('#build').click(); await idle(page, 'build');
@@ -163,12 +247,21 @@ async function testRunner(browser, base) {
   assert.equal(await text(page, '#ci'), 'build: passing', await text(page, '#log'));
   const results = await page.evaluate(() => window.__example.results.map(r => r.runner + ':' + r.status));
   const tally = results.reduce((m, k) => (m[k] = (m[k] || 0) + 1, m), {});
-  assert.deepEqual(tally, { 'vitest:passed': 8, 'vitest:todo': 1, 'jest:passed': 4, 'mocha:passed': 2, 'mocha:skipped': 1, 'node:test:passed': 4 }, JSON.stringify(tally));
+  assert.deepEqual(tally, { 'vitest:passed': 8, 'vitest:todo': 1, 'jest:passed': 4, 'jest (ESM):passed': 3, 'mocha:passed': 2, 'mocha:skipped': 1, 'node:test:passed': 4 }, JSON.stringify(tally));
   // jest picks in-band or a jest-worker child pool from the CPU count; force
   // the pool so both paths are covered on any machine.
   const pooled = await page.evaluate(() => window.__example.kernel.run('npx jest --ci --maxWorkers=2', { timeoutMs: 120000 }));
   assert.equal(pooled.code, 0, pooled.stdout + pooled.stderr);
   assert.match(pooled.stdout + pooled.stderr, /Tests:\s+4 passed, 4 total/);
+  // jest's native ESM mode through the worker pool, and every vitest pool.
+  const esmPooled = await page.evaluate(() => window.__example.kernel.run('NODE_OPTIONS=--experimental-vm-modules npx jest -c jest.esm.config.cjs --ci --maxWorkers=2', { timeoutMs: 120000 }));
+  assert.equal(esmPooled.code, 0, esmPooled.stdout + esmPooled.stderr);
+  assert.match(esmPooled.stdout + esmPooled.stderr, /Tests:\s+3 passed, 3 total/);
+  for (const pool of ['threads', 'vmThreads', 'vmForks']) {
+    const run = await page.evaluate(p => window.__example.kernel.run('npx vitest run --pool=' + p, { timeoutMs: 120000 }), pool);
+    assert.equal(run.code, 0, pool + '\n' + run.stdout + run.stderr);
+    assert.match(run.stdout, /Tests\s+.*8 passed.*\(9\)/, pool + '\n' + run.stdout);
+  }
   await page.locator('#bug').check();
   const t2 = Date.now();
   await page.locator('#run').click(); await idle(page, 'run');
@@ -183,6 +276,7 @@ async function testRunner(browser, base) {
   assert.match(junit, /<testsuite name="vitest" tests="9" failures="1" skipped="1"/);
   assert.match(junit, /<testsuite name="node:test" tests="4" failures="1"/);
   assert.match(junit, /<testsuite name="jest" tests="4" failures="0"/, await text(page, '#steps') + '\n' + (await text(page, '#log')).slice(-3000));
+  assert.match(junit, /<testsuite name="jest \(ESM\)" tests="3" failures="0"/);
   assert.match(junit, /<failure message="[^"]*11\.11/);
   assert.deepEqual(errors, []);
   await page.close();

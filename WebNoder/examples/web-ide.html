@@ -62,4 +62,6 @@ async function request(method) { await boot(); if(!kernel.ports.includes(3000))t
 $('get').onclick = () => action(() => request('GET')); $('post').onclick = () => action(() => request('POST'));
 for(const file of Object.keys(initialFiles)){const option=document.createElement('option');option.value=file;option.textContent=file;$('files').append(option);}showFile();controls();
 window.addEventListener('pagehide',()=>{mounted?.destroy();for(const off of unsubscribe)off();kernel.destroy();},{once:true});
+// Restored from the back/forward cache after pagehide destroyed the kernel: start over.
+window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
 </script></body></html>

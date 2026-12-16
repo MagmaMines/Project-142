@@ -10,6 +10,53 @@ let FS = Object.create(null);          // path -> {c:string|Uint8Array, d:bool}
 FS['/'] = { d: true, m: Date.now() };  // the virtual root always exists, like a real filesystem
 let CWD = '/project';
 const te = new TextEncoder(), td = new TextDecoder();
+/* Real shared memory exists only in a cross-origin-isolated page. Everything
+ * that needs memory to cross workers (Atomics channels, the sync-process relay,
+ * the kernel control buffer) checks NATIVE_SAB, recorded before the emulation
+ * below can be installed. */
+const NATIVE_SAB = typeof SharedArrayBuffer === 'function';
+/* Node.js always has SharedArrayBuffer, and packages construct one
+ * unconditionally (tinypool does, for vitest's default forks pool). A page that
+ * is not cross-origin isolated hides it, so programs get an ArrayBuffer-backed
+ * stand-in: same API and brand (toString, util.types, inspect), and
+ * Atomics.load/store/add/... work on it. It cannot be shared with another
+ * Web Worker (posting it copies), and Atomics.wait on it throws, as on any
+ * unshared buffer. worker_threads Workers are separate Web Workers, so one
+ * receives a copy; only the in-realm fallback (no Worker support) shares the
+ * very object. Sharing memory across workers needs cross-origin isolation. */
+if (!NATIVE_SAB) {
+  const nativeResizable = (Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'resizable') || {}).get;
+  const nativeResize = ArrayBuffer.prototype.resize;
+  const nativeByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+  const nativeMaxByteLength = (Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'maxByteLength') || {}).get;
+  const nativeSlice = ArrayBuffer.prototype.slice;
+  /* Own accessors like Node's SharedArrayBuffer.prototype (packages read them
+   * as brand checks: devalue takes the byteLength getter at import time), and
+   * they reject other receivers the way V8 does. */
+  const receiver = value => (value !== null && typeof value === 'object') ? '#<' + ((value.constructor && value.constructor.name) || 'Object') + '>' : String(typeof value === 'symbol' ? value.description : value);
+  const brand = (value, name) => { if (!(value instanceof EmulatedSharedArrayBuffer)) throw new TypeError('Method ' + name + ' called on incompatible receiver ' + receiver(value)); };
+  const EmulatedSharedArrayBuffer = class SharedArrayBuffer extends ArrayBuffer {
+    constructor(length = 0, options) {
+      const max = options && options.maxByteLength !== undefined ? { maxByteLength: options.maxByteLength } : undefined;
+      if (max) super(length, max); else super(length);
+    }
+    get byteLength() { brand(this, 'get SharedArrayBuffer.prototype.byteLength'); return nativeByteLength.call(this); }
+    slice(start, end) { brand(this, 'SharedArrayBuffer.prototype.slice'); return nativeSlice.call(this, start, end); }
+    get maxByteLength() { brand(this, 'get SharedArrayBuffer.prototype.maxByteLength'); return nativeMaxByteLength ? nativeMaxByteLength.call(this) : nativeByteLength.call(this); }
+    get growable() { brand(this, 'get SharedArrayBuffer.prototype.growable'); return Boolean(nativeResizable && nativeResizable.call(this)); }
+    grow(newLength) {
+      brand(this, 'SharedArrayBuffer.prototype.grow');
+      if (!this.growable) throw new TypeError('SharedArrayBuffer.prototype.grow: SharedArrayBuffer is not growable');
+      if (newLength < this.byteLength) throw new RangeError('SharedArrayBuffer.prototype.grow: invalid length parameter');
+      nativeResize.call(this, newLength);
+    }
+  };
+  Object.defineProperty(EmulatedSharedArrayBuffer.prototype, Symbol.toStringTag, { value: 'SharedArrayBuffer', configurable: true });
+  for (const name of ['resizable', 'resize', 'transfer', 'transferToFixedLength', 'detached']) {
+    Object.defineProperty(EmulatedSharedArrayBuffer.prototype, name, { value: undefined, configurable: true, writable: true });
+  }
+  Object.defineProperty(globalThis, 'SharedArrayBuffer', { value: EmulatedSharedArrayBuffer, writable: true, configurable: true, enumerable: false });
+}
 
 // The runtime's native TextEncoder.prototype.encodeInto reports read = arg.length
 // even when the target view is too small, which silently drops trailing bytes.
@@ -2568,6 +2615,13 @@ FSMOD.promises.mkdir = async (p,opt)=>mkdirSync(p,opt);
 
 /* ---------- process ---------- */
 const processEvents=new EventEmitter();
+/* true while the running shell stage writes `kind` to the terminal; undefined
+ * (as Node reports for a pipe or file) when it goes to a pipe, file or $(...). */
+function shellStreamIsTerminal(kind) {
+  let terminal = true;
+  try { terminal = (kind === 'stdout' ? SHELL.stdoutTerminal : SHELL.stderrTerminal) !== false; } catch { /* SHELL not initialised yet */ }
+  return terminal || undefined;
+}
 const processObj = {
   argv:['node'], env:{HOME:'/', PATH:'/usr/bin', PWD:CWD}, platform:'browser', arch:'wasm32',
   /* The reported version matches the Node the compatibility layer is
@@ -2579,12 +2633,12 @@ const processObj = {
   getBuiltinModule:id=>CORE[String(id).replace(/^node:/,'')]||undefined,setSourceMapsEnabled:()=>{},getActiveResourcesInfo:()=>[...SERVERS.keys()].map(p=>'HTTPServer'),_getActiveHandles:()=>[...SERVERS.values(),...NET_SERVERS.values()],_getActiveRequests:()=>[],resourceUsage:()=>({userCPUTime:0,systemCPUTime:0,maxRSS:50000,sharedMemorySize:0,unsharedDataSize:0,unsharedStackSize:0,minorPageFault:0,majorPageFault:0,swappedOut:0,fsRead:0,fsWrite:0,ipcSent:0,ipcReceived:0,signalsCount:0,voluntaryContextSwitches:0,involuntaryContextSwitches:0}),
   nextTick:(f,...a)=>queueMicrotask(()=>f(...a)), hrtime:Object.assign((p)=>{ const t=performance.now()*1e6; if(p){const d=t-(p[0]*1e9+p[1]); return [Math.floor(d/1e9), d%1e9];} return [Math.floor(t/1e9), t%1e9]; },{bigint:()=>BigInt(Math.round(performance.now()*1e6))}),
   uptime:()=>performance.now()/1000, memoryUsage:()=>({rss:5e7,heapTotal:3e7,heapUsed:2e7,external:1e6}),
-  stdout:{ write:(s)=>{ out(s); return true; }, isTTY:true, columns:80, rows:24, getWindowSize:()=>[80,24], hasColors:()=>true, getColorDepth:()=>8,
+  stdout:{ write:(s)=>{ out(s); return true; }, get isTTY(){ return this._isTTY !== undefined ? this._isTTY : shellStreamIsTerminal('stdout'); }, set isTTY(v){ this._isTTY = v; }, columns:80, rows:24, getWindowSize:()=>[80,24], hasColors:()=>true, getColorDepth:()=>8,
     /* TTY cursor control: vite's build progress, ora and other spinners call
      * these because isTTY is true. */
     clearLine(dir){ out(dir===1?'\u001b[1K':dir===-1?'\u001b[2K\r':'\u001b[2K'); return true; }, cursorTo(x){ out('\u001b['+(Number(x)+1)+'G'); return true; }, moveCursor(dx,dy){ if(Number(dx)) out(Number(dx)>0?'\u001b['+Number(dx)+'C':'\u001b['+(-Number(dx))+'D'); if(Number(dy)) out(Number(dy)>0?'\u001b['+Number(dy)+'B':'\u001b['+(-Number(dy))+'A'); return true; },
     on(){}, end(){} },
-  stderr:{ write:(s)=>{ errOut(s); return true; }, isTTY:true, columns:80, rows:24, getWindowSize:()=>[80,24], hasColors:()=>true, getColorDepth:()=>8, on(){}, end(){} },
+  stderr:{ write:(s)=>{ errOut(s); return true; }, get isTTY(){ return this._isTTY !== undefined ? this._isTTY : shellStreamIsTerminal('stderr'); }, set isTTY(v){ this._isTTY = v; }, columns:80, rows:24, getWindowSize:()=>[80,24], hasColors:()=>true, getColorDepth:()=>8, on(){}, end(){} },
   stdin:new Readable(), on:(...a)=>{processEvents.on(...a);return processObj;}, once:(...a)=>{processEvents.once(...a);return processObj;}, off:(...a)=>{processEvents.off(...a);return processObj;}, emit:(...a)=>processEvents.emit(...a),
   removeListener:(...a)=>{processEvents.off(...a);return processObj;}, emitWarning(w){const e=w instanceof Error?w:new Error(String(w));e.name='Warning';processEvents.emit('warning',e);}, setMaxListeners(n){processEvents.setMaxListeners(n);}, addListener:(...a)=>{processEvents.on(...a);return processObj;}, prependListener:(...a)=>{processEvents.prependListener(...a);return processObj;}, prependOnceListener:(...a)=>{processEvents.prependOnceListener(...a);return processObj;}, listenerCount:(...a)=>processEvents.listenerCount(...a), listeners:(...a)=>processEvents.listeners(...a), rawListeners:(...a)=>processEvents.rawListeners(...a), eventNames:()=>processEvents.eventNames(), removeAllListeners:(...a)=>{processEvents.removeAllListeners(...a);return processObj;}, getMaxListeners:()=>processEvents.getMaxListeners(),  umask:()=>0, binding(name){if(name==='natives')return Object.fromEntries(Object.keys(CORE).map(k=>[k,'/* browser runtime shim */']));if(name==='buffer')return{kMaxLength:0x7fffffff,kStringMaxLength:0x1fffffe8};if(name==='constants')return{os:{signals:{SIGTERM:15,SIGINT:2}}};const e=new Error('process.binding("'+name+'") is unavailable in the browser runtime');e.code='ERR_UNKNOWN_BUILTIN_MODULE';throw e;}, send:null,
   dlopen:(mod,file)=>{const f=String(file),wasm=f.endsWith('.wasm')?f:wasmCompanion(f);if(wasm){mod.exports=loadWasmModule(wasm);return;}const js=loadNativeFallback(f);if(js){mod.exports=js;return;}const e=new Error("Cannot load native addon '"+file+"' in a browser. Compile it to WebAssembly and provide a matching .wasm companion, or install/map a JS-only build.");e.code='ENOSYS';throw e;},
@@ -2734,7 +2788,10 @@ class ServerResponse extends EventEmitter {
   /* Node internal the compression middleware (and anything else wrapping the
    * stream) calls before the first write when no writeHead happened. */
   _implicitHeader(){ if(!this.headersSent) this.writeHead(this.statusCode); }
-  end(c){ if(!this.finished)this._ending=true; if(c!==undefined&&c!==null)this.write(c); if(this.finished)return this; this.finished=true;
+  /* Like Node's internal write_: end(chunk) never goes through a patched or
+   * overridden res.write, so wrapping write (compression, loggers) does not see
+   * the final chunk twice and monkey-patched prototypes cannot alter it. */
+  end(c){ if(!this.finished)this._ending=true; if(c!==undefined&&c!==null)serverResponseWrite.call(this,c); if(this.finished)return this; this.finished=true;
     if(this._sseTimer){runtimeNativeClearTimeout(this._sseTimer);this._sseTimer=null;}
     const mh=this._request&&this._request._middlewareHeaders;if(mh)mh.forEach((v,k)=>{if(!k.startsWith('x-middleware-'))this.setHeader(k,v);});
     this._done({status:this.statusCode,statusMessage:this.statusMessage,headers:this._headers,rawNames:this._headerNames,chunked:Boolean(this._streamedBody),body:Buffer.concat(this._body)}); this.socket.writable=false; this.emit('finish'); if(this._request)queueMicrotask(()=>{try{this._request.emit('close');}catch{}}); return this; }
@@ -2745,6 +2802,7 @@ class ServerResponse extends EventEmitter {
   detachSocket(socket){ if (!socket || this.socket === socket) { this.socket = virtualSocket(); this.connection = this.socket; } this._assignedSocket = null; }
   writeContinue(){} flushHeaders(){ if(!this._ending)this._streamedBody=true; this.headersSent=true; } setTimeout(){return this;}
 }
+const serverResponseWrite=ServerResponse.prototype.write;
 function parseListenTarget(port, args) {
   const all = port === undefined ? [] : [port, ...args];
   const cb = all.find(x => typeof x === 'function');
@@ -3375,7 +3433,7 @@ function makeUtilTypes() {
   return {
     isAnyArrayBuffer: value => isArrayBufferLike(value),
     isArgumentsObject: value => tag(value) === '[object Arguments]',
-    isArrayBuffer: value => value instanceof ArrayBuffer || tag(value) === '[object ArrayBuffer]',
+    isArrayBuffer: value => tag(value) !== '[object SharedArrayBuffer]' && (value instanceof ArrayBuffer || tag(value) === '[object ArrayBuffer]'),
     isAsyncFunction: value => typeof value === 'function' && tag(value) === '[object AsyncFunction]',
     isBigInt64Array: value => typeof BigInt64Array !== 'undefined' && value instanceof BigInt64Array,
     isBigIntObject: value => primitiveObject(value, 'BigInt'),
@@ -6593,9 +6651,9 @@ const SAB_RING_HDR = 32;
 /* The kernel decides whether memory may cross workers: it sends ctrlSab only
  * when its frame is cross-origin isolated. A worker can see SharedArrayBuffer
  * while the kernel frame relaying its messages cannot pass one on (WebKit). */
-const kernelSharesMemory = () => typeof SharedArrayBuffer === 'function' && Boolean(kernelInfo && kernelInfo.ctrlSab);
+const kernelSharesMemory = () => NATIVE_SAB && Boolean(kernelInfo && kernelInfo.ctrlSab);
 function createSabRing(byteLength = 65536) {
-  if (typeof SharedArrayBuffer !== 'function') return null;
+  if (!NATIVE_SAB) return null;
   const sab = new SharedArrayBuffer(byteLength);
   return sab;
 }
@@ -7193,7 +7251,8 @@ class KernelThreadWorker extends EventEmitter {
       stdoutPipe: !!options?.stdout,
       stderrPipe: !!options?.stderr,
       resourceLimits: this.resourceLimits,
-      execArgv: Array.isArray(options?.execArgv) ? options.execArgv.map(String) : [],
+      // Node: a Worker inherits the parent's execArgv unless options.execArgv is given.
+      execArgv: Array.isArray(options?.execArgv) ? options.execArgv.map(String) : [...(processObj.execArgv || [])],
       argv: Array.isArray(options?.argv) ? options.argv.map(String) : [],
       prepared: transferablePreparedModules(),
       deps: depsBuf,
@@ -7229,6 +7288,7 @@ class KernelThreadWorker extends EventEmitter {
     if (error) {
       const err = virtualError(error.code || 'ERR_WORKER', error.message || 'Worker exited with error');
       if (error.name) err.name = error.name;
+      if (typeof error.stack === 'string' && error.stack) err.stack = error.stack;   // the thread's own frames, as in Node
       try { this.emit('error', err); } catch (e) { kernelUnhandled(e); }
     }
     this.emit('exit', code);
@@ -7293,6 +7353,17 @@ if (typeof Atomics === 'object' && typeof Atomics.wait === 'function' && !Atomic
      * any live in-realm thread counts. Finite waits (spawnSync's status word,
      * written by another Web Worker) keep native behaviour. */
     const untimed = timeout === undefined || Number(timeout) === Infinity || Number.isNaN(Number(timeout));
+    /* The SharedArrayBuffer stand-in (no cross-origin isolation) is a plain
+     * buffer no other thread can see. A timed wait blocks for the timeout and
+     * reports 'timed-out', as Node does when nobody notifies; an untimed one
+     * could never return, so it fails fast. */
+    if (!NATIVE_SAB && typedArray && typedArray.buffer instanceof ArrayBuffer && Object.prototype.toString.call(typedArray.buffer) === '[object SharedArrayBuffer]') {
+      if (Atomics.load(typedArray, index) !== value) return 'not-equal';
+      if (untimed) throw Object.assign(new TypeError('Atomics.wait cannot block without a timeout on this page: it is not cross-origin isolated, so the SharedArrayBuffer is not shared with any other thread that could notify it. Serve the page with Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp, or pass a timeout.'), { code: 'ERR_WEBNODER_ATOMICS_WAIT' });
+      const deadline = performance.now() + Math.max(0, Number(timeout));
+      while (performance.now() < deadline) { /* block, like a real wait */ }
+      return 'timed-out';
+    }
     if (untimed && (currentVirtualWorker() || [...VIRTUAL_THREADS.values()].some(thread => !thread._exited))) {
       if (Atomics.load(typedArray, index) !== value) return 'not-equal';
       throw Object.assign(new TypeError('Atomics.wait cannot block inside an in-realm worker thread (no cross-origin isolation): it shares the runtime thread with the code that would notify it. Disable atomics (for tinypool/piscina: useAtomics: false) or enable cross-origin isolation for real worker threads.'), { code: 'ERR_WEBNODER_ATOMICS_WAIT' });
@@ -7352,6 +7423,10 @@ class VirtualNodeWorker extends EventEmitter {
     const hasData = options && Object.prototype.hasOwnProperty.call(options, 'workerData');
     const clonedData = cloneSameRealmValue(hasData ? options.workerData : null, options?.transferList);
     this.threadId = ++__virtualWorkerSeq;
+    /* An in-realm thread shares this realm's process object, so a thread
+     * started with --experimental-vm-modules (vitest's vmThreads pool) opens
+     * the vm module API while it is alive. */
+    this._vmModules = (Array.isArray(options?.execArgv) ? options.execArgv : processObj.execArgv || []).map(String).includes('--experimental-vm-modules');
     this.resourceLimits = mergeResourceLimits(options?.resourceLimits);
     this.stdout = options?.stdout ? new Readable() : null;
     this.stderr = options?.stderr ? new Readable() : null;
@@ -8474,11 +8549,6 @@ const CORE = {
     runInThisContext: (code, options = {}) => vmRunInThisContext(code, options),
     runInNewContext: (code, context, options = {}) => vmRunInNewContext(code, context, options),
     runInContext: (code, context, options = {}) => vmRunInContext(code, context, options),
-    SourceTextModule: class SourceTextModule {
-      constructor(code, options = {}) { this._code = String(code); this._options = options; }
-      link() {}
-      evaluate() { return Promise.resolve(); }
-    },
     measureMemory: () => ({ bytesUsed: 0, node: { arrayBuffers: 0, external: 0, heap: 0, heapUsed: 0 } }),
     constants: Object.assign(Object.create(null), { USE_MAIN_CONTEXT_DEFAULT_LOADER: Symbol("vm_dynamic_import_main_context_default"), DONT_CONTEXTIFY: Symbol("vm_context_no_contextify") }),
   },
@@ -9787,10 +9857,21 @@ FsReadStream.prototype.close = function close(callback) {
       throw error;
     }
   }
-  // vm: consolidated context evaluator installed unconditionally before define() passes.
-  function vmEvalInScope(code, context, options) {
-    const scope = context && typeof context === 'object' ? context : {};
-    const suffix = options && options.filename ? '\n//# sourceURL=' + options.filename : '';
+  /* The global object of a context, as code inside it sees `this` and
+   * `globalThis`: one stable object per context (Node returns the same one
+   * from every runInContext('this')). Like a fresh V8 context's global it
+   * already OWNS the JavaScript built-ins (Object, Array, globalThis, ...):
+   * vitest's vm pools and jest environments copy Node globals onto it and
+   * skip the names it reports, so a missing `globalThis` was overwritten by
+   * a getter for the outer worker global. */
+  const VM_GLOBAL_PROXIES = new WeakMap();
+  let VM_BUILTIN_NAMES = null;
+  const vmBuiltinNames = () => VM_BUILTIN_NAMES || (VM_BUILTIN_NAMES = new Set(VM_CONTEXT_GLOBALS.filter(name => name === 'globalThis' || name in globalThis)));
+  function vmContextGlobal(scope) {
+    if (scope.__webnoderGlobal) return scope;
+    const cached = VM_GLOBAL_PROXIES.get(scope);
+    if (cached) return cached;
+    const builtin = (target, prop) => typeof prop === 'string' && vmBuiltinNames().has(prop) && !Reflect.has(target, prop);
     const proxy = new Proxy(scope, {
       has(target, prop) {
         if (prop === Symbol.unscopables || prop === '__vmScope__' || prop === '__vmCode__' || prop === 'eval') return false;
@@ -9802,18 +9883,37 @@ FsReadStream.prototype.close = function close(callback) {
          * the proxy instead of writing a self-reference onto the caller's
          * object: Node never adds that key, and Next's evalManifest
          * deep-freezes the context (a cycle overflowed the stack). */
-        if (prop === 'globalThis') return target.__webnoderGlobal ? target : receiver;
+        if (prop === 'globalThis') return proxy;
         if (typeof prop === 'string' && prop in globalThis) return globalThis[prop];
         return undefined;
       },
       set(target, prop, value) {
         return vmScopeSet(target, prop, value);
       },
+      ownKeys(target) {
+        const keys = Reflect.ownKeys(target);
+        for (const name of vmBuiltinNames()) if (!keys.includes(name)) keys.push(name);
+        return keys;
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        const own = Reflect.getOwnPropertyDescriptor(target, prop);
+        if (own || !builtin(target, prop)) return own;
+        // Reported configurable: the proxy target does not own it (an invariant).
+        return { value: prop === 'globalThis' ? proxy : globalThis[prop], writable: true, enumerable: false, configurable: true };
+      },
     });
+    VM_GLOBAL_PROXIES.set(scope, proxy);
+    return proxy;
+  }
+  // vm: consolidated context evaluator installed unconditionally before define() passes.
+  function vmEvalInScope(code, context, options) {
+    const scope = context && typeof context === 'object' ? context : {};
+    const suffix = options && options.filename ? '\n//# sourceURL=' + options.filename : '';
     /* A DONT_CONTEXTIFY context *is* its global object: `this` and
      * `globalThis` inside it are the returned object itself (jsdom checks
      * `vm.runInContext('this', window) === window`). */
-    return Function('__vmScope__', '__vmCode__', 'with (__vmScope__) { return eval(__vmCode__); }').call(scope.__webnoderGlobal ? scope : proxy, proxy, String(code) + suffix);
+    const proxy = vmContextGlobal(scope);
+    return Function('__vmScope__', '__vmCode__', 'with (__vmScope__) { return eval(__vmCode__); }').call(proxy, proxy, String(code) + suffix);
   }
   /* The own properties of a fresh V8 context's global, in Node's order, plus
    * newer built-ins the host engine may also have. */
@@ -9873,7 +9973,25 @@ FsReadStream.prototype.close = function close(callback) {
     const extensions = options.contextExtensions == null ? [] : options.contextExtensions;
     if (!Array.isArray(extensions) || extensions.some(e => e === null || typeof e !== 'object')) throw Object.assign(new TypeError('The "options.contextExtensions" property must be an instance of Array of objects.'), { code: 'ERR_INVALID_ARG_TYPE' });
     const suffix = options.filename ? '\n//# sourceURL=' + String(options.filename).replace(/[\r\n]/g, '') : '';
-    const source = '(function (' + params.join(', ') + ') {\n' + code + '\n})' + suffix;
+    /* import() inside the body goes through options.importModuleDynamically,
+     * as in Node (jest's ESM mode loads modules for CommonJS code this way):
+     * without it the call rejects; vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER
+     * uses the normal loader. */
+    const dynamic = options.importModuleDynamically;
+    if (dynamic !== undefined && typeof dynamic !== 'function' && dynamic !== CORE.vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER) throw Object.assign(new TypeError('The "options.importModuleDynamically" property must be of type function.'), { code: 'ERR_INVALID_ARG_TYPE' });
+    const rewritten = transformCjsDynamicImport(code);
+    let compiled;
+    const importer = async (specifier, importOptions) => {
+      if (dynamic === undefined) throw vmModuleError(TypeError, 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING', 'A dynamic import callback was not specified.');
+      if (dynamic === CORE.vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER) return dynamicImportEsm(String(specifier), options.filename ? String(options.filename) : dynamicImportReferrer());
+      if (!vmModulesEnabled()) throw vmModuleError(TypeError, 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG', 'A dynamic import callback was invoked without --experimental-vm-modules');
+      return vmDynamicImportResult(await dynamic(String(specifier), compiled, (importOptions && importOptions.with) || {}));
+    };
+    const usesImport = rewritten !== code;
+    const source = usesImport
+      ? '(function (__webnoderDynamicImport) { return function (' + params.join(', ') + ') {\n' + rewritten + '\n}; })' + suffix
+      : '(function (' + params.join(', ') + ') {\n' + code + '\n})' + suffix;
+    const finish = fn => (compiled = usesImport ? fn(importer) : fn);
     const scopes = [];
     if (context) {
       scopes.push(context.__webnoderGlobal ? context : new Proxy(context, {
@@ -9883,18 +10001,262 @@ FsReadStream.prototype.close = function close(callback) {
         },
         get(target, prop, receiver) {
           if (Reflect.has(target, prop)) return vmScopeGet(target, prop, receiver);
-          if (prop === 'globalThis') return receiver;
+          if (prop === 'globalThis') return vmContextGlobal(target);
           return undefined;
         },
         set(target, prop, value) { return vmScopeSet(target, prop, value); },
       }));
     }
     for (const extension of extensions) scopes.push(extension);
-    if (!scopes.length) return (0, eval)(source);
+    if (!scopes.length) return finish((0, eval)(source));
     let body = 'return eval(__vmCode__);';
     for (let i = scopes.length - 1; i >= 0; i--) body = 'with (__vmScopes__[' + i + ']) { ' + body + ' }';
-    return Function('__vmScopes__', '__vmCode__', body)(scopes, source);
+    return finish(Function('__vmScopes__', '__vmCode__', body)(scopes, source));
   };
+
+  /* vm.Module, vm.SourceTextModule and vm.SyntheticModule (Node's
+   * --experimental-vm-modules API). jest's native ESM mode, and any loader
+   * that links modules itself, drives them: construct, link(linker),
+   * evaluate(), then read `namespace`. A SourceTextModule is compiled with the
+   * runtime's ES module transform; its free identifiers resolve through the
+   * module's context like vm.compileFunction, and imports are bound to the
+   * modules the linker returned. Like Node, the classes exist only when the
+   * process runs with --experimental-vm-modules (flag or NODE_OPTIONS). */
+  const vmModuleError = (Ctor, code, message) => Object.assign(new Ctor(message), { code });
+  /* What an importModuleDynamically callback returned, as Node accepts it: a
+   * module namespace, or a vm.Module (its namespace; an errored module throws). */
+  const vmDynamicImportResult = async result => {
+    if (result instanceof VmModule) {
+      if (result.status === 'errored') throw result.error;
+      if (result.status === 'unlinked' || result.status === 'linking') throw vmModuleError(Error, 'ERR_VM_MODULE_NOT_MODULE', 'Provided module is not linked');
+      if (result.status !== 'evaluated') await result.evaluate();
+      return result.namespace;
+    }
+    if (result !== null && typeof result === 'object' && Object.prototype.toString.call(result) === '[object Module]') return result;
+    throw vmModuleError(Error, 'ERR_VM_MODULE_NOT_MODULE', 'Provided module is not an instance of Module');
+  };
+  const vmModuleStatusError = message => vmModuleError(Error, 'ERR_VM_MODULE_STATUS', 'Module status ' + message);
+  const vmContextScope = context => context.__webnoderGlobal ? context : new Proxy(context, {
+    has(target, prop) {
+      if (prop === Symbol.unscopables || prop === '__vmScopes__' || prop === '__vmCode__' || prop === 'eval') return false;
+      return prop === 'globalThis' || Reflect.has(target, prop) || (typeof prop === 'string' && !(prop in globalThis));
+    },
+    get(target, prop, receiver) {
+      if (Reflect.has(target, prop)) return vmScopeGet(target, prop, receiver);
+      if (prop === 'globalThis') return vmContextGlobal(target);
+      return undefined;
+    },
+    set(target, prop, value) { return vmScopeSet(target, prop, value); },
+  });
+  const vmModuleNamespace = () => {
+    const namespace = Object.create(null);
+    Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' });
+    return namespace;
+  };
+  /* Module namespace keys are sorted by code unit (spec 10.4.6). Exports are
+   * defined in source order while the body runs, so the finished namespace is
+   * re-laid in sorted order; the object keeps its identity. */
+  const vmSortNamespace = namespace => {
+    const keys = Object.keys(namespace);
+    const sorted = [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    if (sorted.every((key, i) => key === keys[i])) return;
+    for (const key of sorted) {
+      const descriptor = Object.getOwnPropertyDescriptor(namespace, key);
+      if (!descriptor.configurable) continue;
+      delete namespace[key];
+      Object.defineProperty(namespace, key, descriptor);
+    }
+  };
+  let vmModuleCounter = 0;
+  const VM_MODULE_INTERNAL = Symbol('vmModule');
+  class VmModule {
+    constructor(token, options = {}) {
+      if (token !== VM_MODULE_INTERNAL) throw vmModuleError(TypeError, 'ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor');
+      options = options || {};
+      const context = options.context;
+      if (context !== undefined && !CORE.vm.isContext(context)) throw vmModuleError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "options.context" property must be an vm.Context.');
+      if (options.identifier !== undefined && typeof options.identifier !== 'string') throw vmModuleError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "options.identifier" property must be of type string.');
+      this[VM_MODULE_INTERNAL] = {
+        identifier: options.identifier !== undefined ? options.identifier : 'vm:module(' + vmModuleCounter++ + ')',
+        context, status: 'unlinked', error: undefined, namespace: vmModuleNamespace(),
+        specifiers: [], linked: new Map(), linking: null, evaluation: null,
+      };
+    }
+    get identifier() { return this[VM_MODULE_INTERNAL].identifier; }
+    get context() { return this[VM_MODULE_INTERNAL].context; }
+    get status() { return this[VM_MODULE_INTERNAL].status; }
+    get error() {
+      const state = this[VM_MODULE_INTERNAL];
+      if (state.status !== 'errored') throw vmModuleStatusError('must be errored');
+      return state.error;
+    }
+    get namespace() {
+      const state = this[VM_MODULE_INTERNAL];
+      if (state.status === 'unlinked' || state.status === 'linking') throw vmModuleStatusError('must not be unlinked or linking');
+      return state.namespace;
+    }
+    get dependencySpecifiers() { return Object.freeze([...this[VM_MODULE_INTERNAL].specifiers]); }
+    async link(linker) {
+      const state = this[VM_MODULE_INTERNAL];
+      if (typeof linker !== 'function') throw vmModuleError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "linker" argument must be of type function.' + vmReceived(linker));
+      if (state.status === 'linked' || state.status === 'evaluating' || state.status === 'evaluated' || state.status === 'errored') throw vmModuleError(Error, 'ERR_VM_MODULE_ALREADY_LINKED', 'Module has already been linked');
+      if (state.status === 'linking') return state.linking;
+      state.status = 'linking';
+      state.linking = (async () => {
+        try {
+          const modules = await Promise.all(state.specifiers.map(async specifier => {
+            const linked = await linker(specifier, this, { attributes: {}, assert: {} });
+            if (!(linked instanceof VmModule)) throw vmModuleError(Error, 'ERR_VM_MODULE_NOT_MODULE', 'Provided module is not an instance of Module');
+            if (linked.context !== this.context) throw vmModuleError(Error, 'ERR_VM_MODULE_DIFFERENT_CONTEXT', 'Linked modules must use the same context');
+            if (linked.status === 'errored') throw vmModuleError(Error, 'ERR_VM_MODULE_LINK_FAILURE', 'request for \'' + specifier + '\' resolved to an errored module');
+            return linked;
+          }));
+          state.specifiers.forEach((specifier, i) => state.linked.set(specifier, modules[i]));
+          // A dependency that is still unlinked is linked with the same linker;
+          // one already linking is an import cycle and is left to finish.
+          await Promise.all(modules.map(m => m.status === 'unlinked' ? m.link(linker) : undefined));
+          state.status = 'linked';
+        } catch (error) {
+          state.status = 'unlinked'; state.linked.clear();
+          throw error;
+        } finally { state.linking = null; }
+      })();
+      return state.linking;
+    }
+    async evaluate(options = {}) {
+      const state = this[VM_MODULE_INTERNAL];
+      if (options !== undefined && (options === null || typeof options !== 'object')) throw vmModuleError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "options" argument must be of type object.' + vmReceived(options));
+      if (!['linked', 'evaluating', 'evaluated', 'errored'].includes(state.status)) throw vmModuleStatusError('must be one of linked, evaluated, or errored');
+      await this._evaluate(new Set());
+    }
+    _evaluate(ancestors) {
+      const state = this[VM_MODULE_INTERNAL];
+      if (ancestors.has(this)) return undefined; // an import cycle: already running further up
+      if (state.status === 'errored') return Promise.reject(state.error);
+      if (state.evaluation) return state.evaluation;
+      state.status = 'evaluating';
+      const chain = new Set(ancestors).add(this);
+      state.evaluation = (async () => {
+        /* While this module or anything below it runs, its namespace counts
+         * as loading: an import cycle reads it early, and the runtime's ESM
+         * watches refresh those early copies once the cycle settles. */
+        esmLoadingSet.add(state.namespace);
+        try {
+          for (const dependency of state.linked.values()) await dependency._evaluate(chain);
+          await this._run();
+          vmSortNamespace(state.namespace);
+          state.status = 'evaluated';
+        } catch (error) {
+          state.status = 'errored'; state.error = error;
+          throw error;
+        } finally {
+          esmLoadingSet.delete(state.namespace);
+          flushEsmWatches();
+        }
+      })();
+      return state.evaluation;
+    }
+    createCachedData() { return Buffer.alloc(0); }
+    [Symbol.for('nodejs.util.inspect.custom')]() {
+      const state = this[VM_MODULE_INTERNAL];
+      return this.constructor.name + ' {\n  status: ' + JSON.stringify(state.status) + ',\n  identifier: ' + JSON.stringify(state.identifier) + ',\n  context: ' + (state.context ? '[Object]' : 'undefined') + '\n}';
+    }
+  }
+  const vmReceived = value => value === undefined ? ' Received undefined' : value === null ? ' Received null' : ' Received type ' + typeof value + ' (' + String(value).slice(0, 25) + ')';
+  class SourceTextModule extends VmModule {
+    constructor(code, options = {}) {
+      if (typeof code !== 'string') throw vmModuleError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "code" argument must be of type string.' + vmReceived(code));
+      options = options || {};
+      super(VM_MODULE_INTERNAL, options);
+      if (options.importModuleDynamically !== undefined && typeof options.importModuleDynamically !== 'function') throw vmModuleError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "options.importModuleDynamically" property must be of type function.');
+      if (options.initializeImportMeta !== undefined && typeof options.initializeImportMeta !== 'function') throw vmModuleError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "options.initializeImportMeta" property must be of type function.');
+      const state = this[VM_MODULE_INTERNAL];
+      state.importModuleDynamically = options.importModuleDynamically;
+      state.initializeImportMeta = options.initializeImportMeta;
+      const filename = state.identifier.replace(/^file:\/\//, '');
+      const source = code.replace(/^#!/, '//');
+      const params = '__webnoderExports, __webnoderRequire, __webnoderModule, __webnoderImport, __webnoderExportStar, __webnoderDynamicImport, __webnoderImportMeta, __webnoderWatch';
+      const suffix = '\n//# sourceURL=' + String(filename).replace(/[\r\n]/g, '');
+      const compile = transformed => {
+        /* An ES module has no CommonJS bindings: the outer function shadows
+         * any `require`/`module`/... the realm has, and the module may still
+         * declare its own (`const require = createRequire(import.meta.url)`). */
+        const wrapped = '(function(require, module, exports, __filename, __dirname){ return async function(' + params + '){' + transformed + '\n}; })()' + suffix;
+        if (!state.context) return (0, eval)(wrapped);
+        return Function('__vmScopes__', '__vmCode__', 'with (__vmScopes__[0]) { return eval(__vmCode__); }')([vmContextScope(state.context)], wrapped);
+      };
+      let transformed = transformEsm(source, filename, true);
+      try { state.body = compile(transformed); }
+      catch {
+        // the live-binding rewrite is best-effort: retry without it
+        transformed = transformEsm(source, filename, true, false);
+        try { state.body = compile(transformed); }
+        catch (error) { throw error instanceof SyntaxError ? error : new SyntaxError(String(error && error.message)); }
+      }
+      registerLine1Columns(filename, ('(function(require, module, exports, __filename, __dirname){ return async function(' + params + '){').length, source, transformed);
+      // The transform turns every static import and re-export into
+      // __webnoderImport("specifier", ...): those are the module requests.
+      const seen = new Set();
+      for (const match of transformed.matchAll(/__webnoderImport\(("(?:[^"\\]|\\.)*"), /g)) {
+        let specifier; try { specifier = JSON.parse(match[1]); } catch { continue; }
+        if (!seen.has(specifier)) { seen.add(specifier); state.specifiers.push(specifier); }
+      }
+      state.usesMeta = /\bimport\s*\.\s*meta\b/.test(source);
+      Object.defineProperty(state.namespace, '__esModule', { value: true });
+    }
+    async _run() {
+      const state = this[VM_MODULE_INTERNAL];
+      const namespace = state.namespace;
+      const meta = Object.create(null);
+      if (state.usesMeta && state.initializeImportMeta) state.initializeImportMeta(meta, this);
+      const importLinked = specifier => {
+        const dependency = state.linked.get(specifier);
+        if (!dependency) throw vmModuleError(Error, 'ERR_VM_MODULE_LINK_FAILURE', "request for '" + specifier + "' is not in the module's linked dependencies");
+        return dependency[VM_MODULE_INTERNAL].namespace;
+      };
+      const dynamicImport = async (specifier, importOptions) => {
+        if (!state.importModuleDynamically) throw vmModuleError(TypeError, 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING', 'A dynamic import callback was not specified.');
+        // Node passes the import's `with` attributes (or {}) as the third argument.
+        return vmDynamicImportResult(await state.importModuleDynamically(String(specifier), this, (importOptions && importOptions.with) || {}));
+      };
+      const requireMissing = () => { throw new ReferenceError('require is not defined in ES module scope, you can use import instead'); };
+      await state.body.call(undefined, namespace, requireMissing, { exports: namespace }, importLinked, exportStar, dynamicImport, meta, watchEsmBinding);
+    }
+  }
+  class SyntheticModule extends VmModule {
+    constructor(exportNames, evaluateCallback, options = {}) {
+      if (!Array.isArray(exportNames) || exportNames.some(name => typeof name !== 'string')) throw vmModuleError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "exportNames" argument must be an instance of Array of strings.');
+      if (new Set(exportNames).size !== exportNames.length) throw vmModuleError(TypeError, 'ERR_INVALID_ARG_VALUE', "The argument 'exportNames' must be an array of unique strings.");
+      if (typeof evaluateCallback !== 'function') throw vmModuleError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "evaluateCallback" argument must be of type function.' + vmReceived(evaluateCallback));
+      super(VM_MODULE_INTERNAL, options);
+      const state = this[VM_MODULE_INTERNAL];
+      state.exportNames = new Set(exportNames);
+      state.callback = evaluateCallback;
+      for (const name of [...exportNames].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) Object.defineProperty(state.namespace, name, { value: undefined, writable: true, enumerable: true, configurable: false });
+      Object.preventExtensions(state.namespace);
+    }
+    setExport(name, value) {
+      const state = this[VM_MODULE_INTERNAL];
+      if (typeof name !== 'string') throw vmModuleError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "name" argument must be of type string.' + vmReceived(name));
+      if (state.status === 'unlinked' || state.status === 'linking') throw vmModuleStatusError('must be one of linked, evaluating, or evaluated');
+      if (!state.exportNames.has(name)) throw new ReferenceError("Export '" + name + "' is not defined in module");
+      state.namespace[name] = value;
+      watchEsmBinding(state.namespace, 0, 3);
+    }
+    async _run() {
+      const state = this[VM_MODULE_INTERNAL];
+      await state.callback.call(this);
+    }
+  }
+  Object.defineProperty(VmModule, 'name', { value: 'Module' });
+  const vmModulesEnabled = () => {
+    const flag = /(^|\s)--experimental-vm-modules(?=\s|=|$)/;
+    return (processObj.execArgv || []).some(arg => arg === '--experimental-vm-modules') || flag.test(String((processObj.env && processObj.env.NODE_OPTIONS) || ''))
+      || [...VIRTUAL_THREADS.values()].some(thread => thread._vmModules && !thread._exited);
+  };
+  for (const [name, value] of [['Module', VmModule], ['SourceTextModule', SourceTextModule], ['SyntheticModule', SyntheticModule]]) {
+    Object.defineProperty(CORE.vm, name, { get: () => vmModulesEnabled() ? value : undefined, enumerable: true, configurable: true });
+  }
 
   // events: the module-level async iterator helper.
   /* events.on(emitter, name[, options]) as Node defines it: each step yields
@@ -10284,7 +10646,9 @@ FsReadStream.prototype.close = function close(callback) {
     const isMap = v => brand(Map.prototype.has, v);
     const isSet = v => brand(Set.prototype.has, v);
     const isArrayBuffer = v => { try { Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get.call(v); return true; } catch { return false; } };
-    const isSharedArrayBuffer = v => typeof SharedArrayBuffer === 'function' && (() => { try { Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength').get.call(v); return true; } catch { return false; } })();
+    const isSharedArrayBuffer = v => typeof SharedArrayBuffer === 'function' && (NATIVE_SAB
+      ? (() => { try { Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength').get.call(v); return true; } catch { return false; } })()
+      : v instanceof SharedArrayBuffer); // the stand-in (no cross-origin isolation) is an ArrayBuffer subclass
     const boxed = v => {
       for (const [ctor, tag] of [[Number, 'n'], [String, 's'], [Boolean, null], [BigInt, 'z']]) {
         try { const inner = ctor.prototype.valueOf.call(v); return tag ? [tag, inner] : [inner ? 'y' : 'x', inner]; } catch {}
@@ -11422,7 +11786,7 @@ FsReadStream.prototype.close = function close(callback) {
     isDate: value => value instanceof Date, isRegExp: value => value instanceof RegExp,
     isPromise: value => Boolean(value) && typeof value.then === 'function',
     isUint8Array: value => value instanceof Uint8Array || (ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === '[object Uint8Array]'), isNativeError: value => value instanceof Error,
-    isArrayBuffer: value => value instanceof ArrayBuffer || Object.prototype.toString.call(value) === '[object ArrayBuffer]', isSharedArrayBuffer: value => (typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer) || Object.prototype.toString.call(value) === '[object SharedArrayBuffer]',
+    isArrayBuffer: value => Object.prototype.toString.call(value) !== '[object SharedArrayBuffer]' && (value instanceof ArrayBuffer || Object.prototype.toString.call(value) === '[object ArrayBuffer]'), isSharedArrayBuffer: value => (typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer) || Object.prototype.toString.call(value) === '[object SharedArrayBuffer]',
     isMap: value => value instanceof Map, isSet: value => value instanceof Set,
     isWeakMap: value => value instanceof WeakMap, isWeakSet: value => value instanceof WeakSet,
     isTypedArray: value => ArrayBuffer.isView(value) && !(value instanceof DataView), isDataView: value => value instanceof DataView,
@@ -17363,7 +17727,10 @@ function transformEsm(source, file, asyncImports, live = true) {
   let counter = 0;
   const add = (start, end, text) => edits.push({ start, end, text });
   const getterCode = (exported, expression) => 'Object.defineProperty(' + ESM_EXPORTS + ', ' + JSON.stringify(exported) + ', { enumerable: true, configurable: true, get: () => ' + expression + ' });';
-  const getter = (position, exported, expression) => inserts.push({ position, text: '\n' + getterCode(exported, expression) });
+  /* ';', not a newline: an inserted line would shift every later line of the
+   * module, so stack traces and the uncaught-error code frame pointed below the
+   * real position (one line per exported declaration). */
+  const getter = (position, exported, expression) => inserts.push({ position, text: ';' + getterCode(exported, expression) });
   const hoistGetter = (exported, expression) => hoisted.push(getterCode(exported, expression));
 
   let depth = 0;
@@ -17754,6 +18121,12 @@ function resolvePackageImport(spec, fromFile) {
   failure.specifier = spec;
   throw failure;
 }
+/* The module loader resolves package "exports" with the require conditions
+ * (it evaluates ESM and CJS through one synchronous path). Resolution that
+ * must answer as Node's ESM resolver does -- import.meta.resolve, whose
+ * result a custom loader then evaluates itself -- switches to the import
+ * conditions for the duration of one call. */
+let packageConditionKind = 'require';
 /** Resolves a package directory + subpath to a file, honouring "exports". */
 function packageEntry(pkgDir, subpath) {
   const json = readPackageJson(pkgDir);
@@ -17762,7 +18135,7 @@ function packageEntry(pkgDir, subpath) {
     /* Derive the package name from the directory path for the RSC condition
      * check (e.g. /project/node_modules/react-server-dom-webpack -> react-server-dom-webpack). */
     const pkgName = pkgDir.split('/').filter(Boolean).pop();
-    const target = packageExportsTarget(json.exports, subpath, activeConditions('require', pkgName));
+    const target = packageExportsTarget(json.exports, subpath, activeConditions(packageConditionKind, pkgName));
     if (target) { const file = tryFiles(normalize(pkgDir + '/' + target)); if (file) return file; }
     if (subpath !== '.') return null; // "exports" is authoritative for subpaths
   }
@@ -17948,12 +18321,33 @@ function importMetaFor(file) {
     url: cleanUrl,
     filename: cleanPath,
     dirname: dirname(cleanPath),
-    resolve: spec => {
-      const resolved = resolveModule(spec, file);
-      const target = String(resolved.file || spec).replace(/\0/g, '');
-      return target.startsWith('/') ? 'file://' + target : 'file:///' + target;
-    },
+    resolve: (spec, parent) => importMetaResolve(spec, parent === undefined ? file : parent),
   };
+}
+/* import.meta.resolve(specifier[, parent]) as Node 22 answers it: builtins
+ * resolve to `node:<name>`, URLs (file:, data:, http:, node:) are returned as
+ * given, relative and absolute specifiers become file URLs even when the file
+ * does not exist (Node stopped checking), and bare packages go through the
+ * resolver, throwing ERR_MODULE_NOT_FOUND when missing. `parent` (Node's
+ * --experimental-import-meta-resolve second argument, which vitest passes)
+ * may be a file URL or a path. */
+function importMetaResolve(spec, parent) {
+  spec = String(spec);
+  const toUrl = path => { const clean = String(path).replace(/\0/g, ''); return clean.startsWith('/') ? 'file://' + clean : 'file:///' + clean; };
+  let from = String(parent || (CWD + '/[eval]'));
+  if (from.startsWith('file://')) { try { from = decodeURIComponent(new URL(from).pathname); } catch { from = from.slice(7); } }
+  if (/^(node|data|https?|blob|file):/.test(spec)) return spec;
+  const relative = /^(\.{1,2}(\/|$)|\/)/.test(spec);
+  let resolved;
+  const previousKind = packageConditionKind;
+  packageConditionKind = 'import';
+  try { resolved = resolveEsmModule(spec, from); }
+  catch (error) {
+    if (relative && error && (error.code === 'ERR_MODULE_NOT_FOUND' || error.code === 'MODULE_NOT_FOUND')) return toUrl(spec.startsWith('/') ? spec : resolve(dirname(from), spec));
+    throw error;
+  } finally { packageConditionKind = previousKind; }
+  if (resolved.core) return 'node:' + resolved.core;
+  return toUrl(resolved.file || spec);
 }
 
 /** Loads an ES module and returns its namespace (Node 22 require(esm) shape). */
@@ -18124,6 +18518,14 @@ if (typeof Error.captureStackTrace === 'function' && Error.prepareStackTrace ===
           const file = (typeof frame.getScriptNameOrSourceURL === 'function' && frame.getScriptNameOrSourceURL()) || frame.getFileName(), column = frame.getColumnNumber();
           const mapped = file ? mapLine1Column(file, column) : column;
           if (mapped !== column) line = line.replace(file + ':1:' + column, file + ':1:' + mapped);
+        }
+        /* The runtime evaluates modules as eval code named by sourceURL, so V8
+         * labels their anonymous functions `eval`. Node prints these frames as
+         * `at /p/a.js:1:2`, and a CommonJS module body as `Object.<anonymous>`. */
+        const named = /^(async |new )?(?:([\w$.<>]+)\.)?eval \(((?:\/[^()]*|\[eval\]):\d+:\d+)\)$/.exec(line);
+        if (named) {
+          const where = named[3].replace(/:\d+:\d+$/, '');
+          if (where === '[eval]' || /\/\[eval\]$/.test(where) || FS[where] && !FS[where].d) line = (named[1] || '') + (named[2] && named[2] !== 'Module' ? named[2] + '.<anonymous> (' + named[3] + ')' : named[3]);
         }
       } catch { line = '<error>'; }
       text += '\n    at ' + line;
@@ -18766,7 +19168,7 @@ function mkConsole(){
     /* Output the shell captures (a pipe, a redirect, 2>&1, $(...)) is not a
      * terminal either, so it stays plain, as Node writes it. */
     const captured = shellCapture && (isErr ? shellCapture.captureStderr : shellCapture.captureStdout);
-    const painted = COLOR_NAME[lvl] && !captured && !(target && target.isTTY === false) ? PRESENT.paint(s, COLOR_NAME[lvl]) : s;
+    const painted = COLOR_NAME[lvl] && !captured && !(target && target.isTTY !== true && 'isTTY' in target) ? PRESENT.paint(s, COLOR_NAME[lvl]) : s;
     (isErr ? errOut : out)(painted+'\n'); };
   const counts={}, timers={};
   const instance = new Console({ stdout: { write: text => out(String(text)) }, stderr: { write: text => errOut(String(text)) } });
@@ -21339,7 +21741,12 @@ for (const [name, value] of Object.entries({
  * expansion, pipelines, per-stage redirections, globbing, and real exit codes. */
 const SHELL = { stdin: '', history: [], lastCode: 0, lastStorage: null, prevCwd: null, positional: [],
   // Compound-command state: functions, loop/function/source nesting, `local` frames, the stdin `read` consumes.
-  functions: new Map(), loopDepth: 0, funcDepth: 0, sourceDepth: 0, conditionDepth: 0, localFrames: [], stdinStream: null };
+  functions: new Map(), loopDepth: 0, funcDepth: 0, sourceDepth: 0, conditionDepth: 0, localFrames: [], stdinStream: null,
+  /* Whether the running stage's stdout / stderr reach the terminal, or a
+   * pipe, file or $(...) capture instead. process.stdout.isTTY follows it, so
+   * `jest | tail` or `vite build > log` print plain output as under a real
+   * shell instead of redrawing a status bar into the pipe. */
+  stdoutTerminal: true, stderrTerminal: true };
 
 const stdinText = () => (typeof SHELL.stdin === 'string' ? SHELL.stdin : '');
 const contentText = value => (typeof value === 'string' ? value : decodeBytes(value));
@@ -22450,7 +22857,8 @@ function shellScriptText(text) {
 async function runCommandSubstitution(command) {
   const previousStdin = SHELL.stdin, previousPiped = SHELL.stdinPiped;
   const buffers = { stdout: [], stderr: [], captureStdout: true, captureStderr: false };
-  pushShellCapture(buffers); SHELL.stdin = ''; SHELL.stdinPiped = false;
+  const previousStdoutTerminal = SHELL.stdoutTerminal;
+  pushShellCapture(buffers); SHELL.stdin = ''; SHELL.stdinPiped = false; SHELL.stdoutTerminal = false;
   let code = 0;
   try {
     /* $(…) is a subshell: `exit`, a failing `set -e` and stray break/return
@@ -22461,7 +22869,7 @@ async function runCommandSubstitution(command) {
       else if (error && error.__shellFlow) code = error.code ?? 0;
       else { errOut(PRESENT.error(error?.message || String(error))); code = error?.__shellSyntax ? 2 : 1; }
     }
-  } finally { popShellCapture(buffers); SHELL.stdin = previousStdin; SHELL.stdinPiped = previousPiped; }
+  } finally { popShellCapture(buffers); SHELL.stdin = previousStdin; SHELL.stdinPiped = previousPiped; SHELL.stdoutTerminal = previousStdoutTerminal; }
   SHELL.lastCode = code;
   return buffers.stdout.join('').replace(/\n+$/, '');
 }
@@ -22553,6 +22961,7 @@ async function executeChunk(rawLine) {
     throw new Error('Unexpected empty command in pipeline.');
   }
   const previous = SHELL.stdin, previousPiped = SHELL.stdinPiped;
+  const previousStdoutTerminal = SHELL.stdoutTerminal, previousStderrTerminal = SHELL.stderrTerminal;
   /* A pipeline inside $(...) runs while the substitution captures stdout;
    * stages that are not captured themselves write into that outer buffer. */
   const outerCapture = shellCapture;
@@ -22592,6 +23001,12 @@ async function executeChunk(rawLine) {
       // terminal: an in-process `node` then sees it on process.stdin with EOF.
       SHELL.stdinPiped = index > 0 || redirect.stdinText !== undefined || Boolean(redirect.stdin) || Boolean(previousPiped);
       const sameFile = Boolean(redirect.stdout && redirect.stderr && redirect.stdout === redirect.stderr);
+      {
+        const stdoutToTerminal = previousStdoutTerminal !== false && !hasNextStage && !redirect.stdout;
+        const stderrToTerminal = previousStderrTerminal !== false && !redirect.stderr;
+        SHELL.stdoutTerminal = stdoutToStderr ? stderrToTerminal : stdoutToTerminal;
+        SHELL.stderrTerminal = stderrToStdout ? stdoutToTerminal : stderrToTerminal;
+      }
       const merge = stderrToStdout || sameFile ? 'stdout' : stdoutToStderr ? 'stderr' : null;
       /* A stage captured only because an enclosing capture is active (a line
        * inside $(...), an npm script under `npm run x 2>&1`) writes straight
@@ -22629,7 +23044,7 @@ async function executeChunk(rawLine) {
         prevOutput = '';
       }
     }
-  } finally { SHELL.stdin = previous; SHELL.stdinPiped = previousPiped; }
+  } finally { SHELL.stdin = previous; SHELL.stdinPiped = previousPiped; SHELL.stdoutTerminal = previousStdoutTerminal; SHELL.stderrTerminal = previousStderrTerminal; }
   // `set -o pipefail`: the last failing stage decides the pipeline's status.
   return SHELL.pipefail && code === 0 ? pipelineFailure : code;
 }
@@ -23939,6 +24354,14 @@ function needsTransform(file, source) {
    * await are SyntaxErrors there), so it runs untransformed. */
   return !compilesAsCommonJs(source);
 }
+/* Node 22's syntax detection for `-e`: code that compiles as CommonJS stays
+ * CommonJS (import() alone, or `import x` inside a string); code that fails
+ * only because of import/export, import.meta or top-level await is a module. */
+function evalInputIsModule(code) {
+  if (compilesAsCommonJs(code)) return false;
+  if (ESM_STATEMENT.test(code)) return true;
+  try { Object.getPrototypeOf(async function () {}).constructor(code); return true; } catch { return false; }
+}
 function compilesAsCommonJs(source) {
   try { Function('exports', 'require', 'module', '__filename', '__dirname', String(source).replace(/^#![^\n]*/, '')); return true; }
   catch (error) { return false; }
@@ -24136,35 +24559,126 @@ async function runExitLifecycle(code, before) {
     processExitRequested = requestedBefore;
   }
 }
+/* Node options whose value is the NEXT argument (`-r ./setup.js`). Every
+ * other option is a flag or carries its value after '=' (`--title=x`). */
+const NODE_VALUE_OPTIONS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions',
+  '--input-type', '--title', '--env-file', '--env-file-if-exists', '--inspect-port', '--debug-port', '--redirect-warnings',
+  '--disable-warning', '--diagnostic-dir', '--report-dir', '--report-directory', '--report-filename', '--report-signal',
+  '--secure-heap', '--secure-heap-min', '--icu-data-dir', '--openssl-config', '--tls-cipher-list', '--tls-keylog',
+  '--unhandled-rejections', '--watch-path', '--experimental-default-type', '--max-http-header-size', '--test-reporter',
+  '--test-reporter-destination', '--test-name-pattern', '--test-skip-pattern', '--test-concurrency', '--test-timeout',
+  '--test-shard', '--cpu-prof-dir', '--cpu-prof-name', '--heap-prof-dir', '--heap-prof-name', '--heapsnapshot-signal',
+  '--trace-event-categories', '--trace-event-file-pattern', '--localstorage-file', '--dns-result-order', '--stack-trace-limit']);
+/* Splits `node [options] [script | -e code | -] [arguments]` the way Node
+ * does: execArgv is every option (with -e/-p's code), rest are the program's
+ * arguments, `--` ends the options. Preloads come from -r/--require and
+ * --import, after any in NODE_OPTIONS. */
+function parseNodeCli(args) {
+  const cli = { execArgv: [], flags: new Map(), require: [], import: [], evalMode: null, evalCode: undefined, script: null, rest: [] };
+  const option = (name, value) => {
+    cli.flags.set(name, value === undefined ? true : value);
+    if (name === '-r' || name === '--require') cli.require.push(value);
+    else if (name === '--import') cli.import.push(value);
+  };
+  const nodeOptions = String((processObj.env && processObj.env.NODE_OPTIONS) || '').match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+  for (let i = 0; i < nodeOptions.length; i++) {
+    const token = nodeOptions[i].replace(/^(["'])(.*)\1$/, '$2');
+    const eq = token.indexOf('=');
+    if (eq > 0 && token.startsWith('--')) { const name = token.slice(0, eq), value = token.slice(eq + 1); if (name === '--require' || name === '--import') option(name, value); continue; }
+    if (token === '-r' || token === '--require' || token === '--import') { option(token, String(nodeOptions[++i] || '').replace(/^(["'])(.*)\1$/, '$2')); continue; }
+  }
+  let i = 0;
+  for (; i < args.length; i++) {
+    const arg = String(args[i]);
+    if (arg === '--') { i++; break; }
+    if (arg === '-' || !arg.startsWith('-')) break;
+    if (arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print' || arg === '-pe' || arg === '-ep') {
+      cli.evalMode = arg === '-e' || arg === '--eval' ? 'eval' : 'print';
+      cli.evalCode = args[i + 1];
+      cli.execArgv.push(arg);
+      if (args[i + 1] !== undefined) cli.execArgv.push(String(args[i + 1]));
+      i += 2;
+      break;
+    }
+    cli.execArgv.push(arg);
+    const eq = arg.indexOf('=');
+    if (arg.startsWith('--') && eq > 0) { option(arg.slice(0, eq), arg.slice(eq + 1)); continue; }
+    if (NODE_VALUE_OPTIONS.has(arg) && i + 1 < args.length) { const value = String(args[++i]); cli.execArgv.push(value); option(arg, value); continue; }
+    option(arg);
+  }
+  if (cli.evalMode) { cli.rest = args.slice(i).map(String); return cli; }
+  if (i < args.length) { cli.script = String(args[i]); cli.rest = args.slice(i + 1).map(String); }
+  return cli;
+}
+/* Runs the -r/--require and --import preloads before the program, as Node
+ * does: CommonJS preloads synchronously, then ES module imports in order.
+ * Specifiers resolve from the working directory. */
+async function runNodePreloads(cli) {
+  if (!cli.require.length && !cli.import.length) return; // no await: keep the entry in the same tick
+  const from = CWD + '/[preload]';
+  for (const spec of cli.require) makeRequire(from)(spec);
+  for (const spec of cli.import) await dynamicImportEsm(spec, from);
+}
 async function runNodeEntry(args) {
   if (args[0] === '-v' || args[0] === '--version') { out('v' + String(processObj.versions.node) + '\n'); return 0; }
-  {
-    const entryIndex = args.findIndex(a => !a.startsWith('-'));
-    const nodeFlags = entryIndex < 0 ? args : args.slice(0, entryIndex);
-    if (nodeFlags.includes('--check') || nodeFlags.includes('-c')) return checkNodeSyntax(entryIndex < 0 ? null : args[entryIndex]);
-  }
-  if (args.includes('--test') && !['-e', '--eval', '-p'].includes(args[0])) return runNodeTestCli(args);
-  if (args[0] === '--webnoder') { out('WebNoder 3.0 · Node-compatible browser runtime (not native Node.js) · reports v' + String(processObj.versions.node) + '\n'); return 0; }
-  const __profNode = profilerBegin('node.run', 'commands', { target: String(args[0] || '') });
+  const cli = parseNodeCli(args);
+  // process.execArgv: the options before the script, with -e/-p's code, as in Node.
+  processObj.execArgv = cli.execArgv.slice();
+  if (cli.flags.has('--check') || cli.flags.has('-c')) return checkNodeSyntax(cli.script);
+  if (cli.flags.has('--test') && !cli.evalMode) return runNodeTestCli(args);
+  if (cli.flags.has('--webnoder')) { out('WebNoder 3.0 · Node-compatible browser runtime (not native Node.js) · reports v' + String(processObj.versions.node) + '\n'); return 0; }
+  const __profNode = profilerBegin('node.run', 'commands', { target: String(cli.script || cli.evalMode || '') });
   try {
-  if (['-e', '--eval', '-p'].includes(args[0])) {
-    if (args[1] === undefined) throw new Error('node -e requires a quoted code argument.');
+  if (cli.evalMode) {
+    if (cli.evalCode === undefined) {
+      errOut('node: ' + (cli.evalMode === 'print' ? '-p' : '-e') + ' requires an argument\n');
+      return 9;
+    }
+    const code = String(cli.evalCode);
+    const evalPath = CWD + '/[eval]';  // CommonJS -e resolves require() from here
     self.require = makeRequire(CWD + '/__eval__.js');
     processObj.exitCode = undefined;
     processExitRequested = false;
-    EVAL_SOURCE = String(args[1]);
-    processObj.argv = [processObj.execPath || 'node', '-e', ...args.slice(2)];
-    kernelReadyForInput();
+    EVAL_SOURCE = code;
+    // Node: argv is [execPath, ...arguments after the code]; the code is in execArgv.
+    processObj.argv = [processObj.execPath || 'node', ...cli.rest];
     usePipedStdin();   // `echo x | node -e "process.stdin.on('data', …)"`
+    /* ES module input: --input-type=module, or module syntax Node 22 detects
+     * (import/export statements). It runs through the module transform with
+     * top-level await, like an .mjs file. */
+    const moduleInput = cli.flags.get('--input-type') === 'module' || (cli.flags.get('--input-type') !== 'commonjs' && cli.evalMode === 'eval' && evalInputIsModule(code));
     try {
-      const value = await (0, eval)(args[1]);
-      if (args[0] === '-p') out(fmt(value) + '\n');
+      await runNodePreloads(cli);
+      /* IPC/stdin that arrived early is replayed on a microtask: open it only
+       * once the code is about to run synchronously, so its
+       * process.on('message') listener exists first (fork handshakes). */
+      kernelReadyForInput();
+      if (moduleInput) {
+        const transformed = transformEsm(code, evalPath, true);
+        const prefix = '(function(require, module, exports, __filename, __dirname){ return async function(__webnoderExports, __webnoderRequire, __webnoderModule, __webnoderImport, __webnoderExportStar, __webnoderDynamicImport, __webnoderImportMeta, __webnoderWatch){';
+        registerLine1Columns(evalPath, prefix.length, code, transformed);  // stack columns point into the user's code
+        const fn = (0, eval)(prefix + transformed + '\n}; })()\n//# sourceURL=' + evalPath);
+        const ns = Object.defineProperty(Object.defineProperty({}, '__esModule', { value: true }), Symbol.toStringTag, { value: 'Module' });
+        await fn.call(undefined, ns, makeRequire(evalPath), { exports: ns, id: evalPath, filename: evalPath }, spec => importEsmAsync(spec, evalPath), exportStar, spec => dynamicImportEsm(spec, evalPath), importMetaFor(evalPath), watchEsmBinding);
+      } else {
+        /* Named like Node's eval script, so stack frames read `at [eval]:1:5`.
+         * import() goes to the runtime's loader, as in CommonJS files (the
+         * platform's own import() cannot load node: builtins or packages). */
+        const evaluated = transformCjsDynamicImport(code);
+        if (evaluated !== code) registerLine1Columns('[eval]', 0, code, evaluated);
+        else MODULE_LINE1_OFFSETS.delete('[eval]');   // not a previous -e command's columns
+        const value = await (0, eval)(evaluated + '\n//# sourceURL=[eval]');
+        if (cli.evalMode === 'print') out(fmt(value) + '\n');
+      }
     } catch (error) {
       if (error && error.__exit !== undefined && !(error instanceof Error)) {
         processObj.exitCode = undefined;
         return Number(error.__exit) || 0;
       }
-      throw error;
+      // Like `node script.js`: the code frame and stack on stderr, exit 1.
+      reportUncaught(error, moduleInput ? evalPath : '[eval]', code);
+      processObj.exitCode = undefined;
+      return 1;
     }
     await settleEntryWork();
     runNodeNaturalEnd = !processExitRequested;
@@ -24174,10 +24688,23 @@ async function runNodeEntry(args) {
   }
   // `node -` names stdin explicitly, so the arguments after it belong to the
   // script rather than being mistaken for the entry file.
-  const target = args[0] === '-' ? '-' : args.find(a => !a.startsWith('-'));
+  const target = cli.script;
   /* `cat script.js | node` (and `node -`) runs the source arriving on stdin,
    * which is how a lot of CI one-liners and heredoc scripts work. */
-  const stdinSource = (!target || target === '-') && stdinText().trim() ? stdinText() : null;
+  let stdinSource = (!target || target === '-') && stdinText().trim() ? stdinText() : null;
+  /* A spawned child whose stdin is a pipe (spawn('node', [], { stdio: 'pipe' }),
+   * then child.stdin.end(source)): Node reads the program to EOF, then runs it. */
+  if ((!target || target === '-') && stdinSource === null && kernelInfo.pid !== 1 && !kernelInfo.isThread && !kernelInfo.hasSyncInput && kernelInfo.stdio?.[0] === 'pipe') {
+    kernelReadyForInput();
+    const text = await new Promise(done => {
+      const chunks = [];
+      processObj.stdin.on('data', chunk => chunks.push(Buffer.from(chunk)));
+      processObj.stdin.once('end', () => done(Buffer.concat(chunks).toString('utf8')));
+      if (typeof processObj.stdin.resume === 'function') processObj.stdin.resume();
+    });
+    if (text.trim()) stdinSource = text;
+    else if (!target) return 0; // empty program: Node exits 0 silently
+  }
   if (!target && !stdinSource) { out('Usage: node <file> | node -e "code" | node -p "expression"\n'); return 0; }
   const file = stdinSource ? writeStdinModule(stdinSource) : tryFiles(resolve(target));
   if (!file) {
@@ -24192,20 +24719,28 @@ async function runNodeEntry(args) {
   // Node leaves argv[1] undefined for `node < script`, and reports '-' when the
   // stdin script was named explicitly (`node - a b`).
   processObj.argv = stdinSource
-    ? (target === '-' ? [processObj.execPath || 'node', '-', ...args.slice(args.indexOf('-') + 1)] : [processObj.execPath || 'node'])
-    : [processObj.execPath || 'node', file, ...args.slice(args.indexOf(target) + 1)];
+    ? (target === '-' ? [processObj.execPath || 'node', '-', ...cli.rest] : [processObj.execPath || 'node'])
+    : [processObj.execPath || 'node', file, ...cli.rest];
   freshEntryModuleCache();
   setMainModule(file);
   processObj.exitCode = undefined;
   processExitRequested = false;
   const start = performance.now();
   await prepareModules(file);
-  kernelReadyForInput();
   /* `echo x | node app.js`, `node app.js < in.txt`, `node app.js <<< x`: the
    * program reads a finite stream on process.stdin (data events, readline,
    * async iteration) that ends with EOF, and stdin is not a TTY. The terminal
    * stream is swapped back once the entry settles. */
   if (!stdinSource) usePipedStdin();
+  // -r/--import preloads run first; their failure is reported like the entry's.
+  try { await runNodePreloads(cli); }
+  catch (error) {
+    if (error && error.__exit !== undefined && !(error instanceof Error)) { processObj.exitCode = undefined; return Number(error.__exit) || 0; }
+    reportUncaught(error, file); processObj.exitCode = 1; return 1;
+  }
+  // Early IPC/stdin is replayed on a microtask; loadFile runs synchronously
+  // right after, so the entry's process.on('message') sees the first message.
+  kernelReadyForInput();
   try { loadFile(file); }
   catch (error) {
     // process.exit(n) unwinds by throwing a sentinel; it is a requested exit,
@@ -24291,7 +24826,7 @@ async function runNodeTestCli(args) {
     else if (arg === '--test-reporter') options.reporter = args[++i];
     else if (arg.startsWith('--test-name-pattern=')) options.namePattern.push(arg.slice('--test-name-pattern='.length));
     else if (arg === '--test-name-pattern') options.namePattern.push(args[++i]);
-    else if (arg === '--test-reporter-destination' || arg === '--test-concurrency' || arg === '--test-timeout') i++;
+    else if (NODE_VALUE_OPTIONS.has(arg)) i++; // any other option's value is not a test file
     else if (arg.startsWith('-')) continue;
     else options.files.push(arg);
   }
@@ -24373,19 +24908,37 @@ function checkNodeSyntax(target) {
     return 1;
   }
 }
-function reportUncaught(error, file) {
+function reportUncaught(error, file, sourceText) {
   const text = String((error && error.stack) || error);
   const lines = text.split('\n');
-  const frame = new RegExp('(?:^|\\()' + String(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ':(\\d+):(\\d+)').exec(text);
+  const frame = new RegExp('(?:^|[(\\s])' + String(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ':(\\d+):(\\d+)').exec(text);
   if (frame) {
     let source = '';
-    try { source = readFileSync(file, 'utf8').split('\n')[Number(frame[1]) - 1] || ''; } catch { source = ''; }
+    try { source = (sourceText !== undefined ? String(sourceText) : readFileSync(file, 'utf8')).split('\n')[Number(frame[1]) - 1] || ''; } catch { source = ''; }
     if (source) {
-      const column = Math.max(0, Number(frame[2]) - 1 - (Number(frame[1]) === 1 ? MODULE_WRAPPER.length : 0));
+      // Stack columns are already mapped back to the file (registerLine1Columns), wrapper excluded.
+      const column = Math.min(Math.max(0, Number(frame[2]) - 1), source.length);
       errOut(file + ':' + frame[1] + '\n' + source + '\n' + ' '.repeat(column) + '^\n\n');
     }
   }
-  errOut(PRESENT.error(lines.join('\n')) + '\nNode.js v' + String(processObj.versions.node) + '\n');
+  /* Like Node's uncaught report (util.inspect of the error): frames inside
+   * the runtime itself -- its blob: worker script -- mean nothing to the
+   * program's author and are dropped, and the error's own properties follow
+   * the stack (`{ code: 'MODULE_NOT_FOUND', requireStack: [] }`). */
+  const internalFrame = /^\s+at (?:(?:.*[( ])?(?:blob:|[^\s()]*(?:worker-runtime|runtime-source|webnoder-kernel)[^\s()]*)|eval \(<anonymous>\)$)/;
+  const shown = lines.filter(line => !internalFrame.test(line));
+  let details = '';
+  if (error && typeof error === 'object') {
+    const keys = Object.keys(error).filter(key => key !== 'stack' && key !== 'message');
+    if (keys.length) {
+      try { details = ' {\n' + keys.map(key => '  ' + (/^[A-Za-z_$][\w$]*$/.test(key) ? key : UTIL.inspect(key)) + ': ' + UTIL.inspect(error[key], { depth: 2 }).split('\n').join('\n  ')).join(',\n') + '\n}'; }
+      catch { details = ''; }
+    }
+  }
+  /* Node's exact text (tools match `^TypeError: ...` on stderr); red only when
+   * stderr is a terminal, so the IDE still shows it as an error. */
+  const report = shown.join('\n') + details;
+  errOut((processObj.stderr && processObj.stderr.isTTY ? PRESENT.red(report) : report) + '\n\nNode.js v' + String(processObj.versions.node) + '\n');
 }
 /* Reads /project/package.json with a production-grade error: every npm command
  * that needs the manifest must fail with an actionable message instead of a raw
@@ -25293,7 +25846,8 @@ function kernelThreadExit(code = 0, failure = null) {
   } catch {}
   syncBack();
   if (PROFILER.enabled && PROFILER.spans.length) post({ type: 'profiler-spans', spans: profilerTakeSpans() });
-  const errPayload = failure ? { name: failure.name || 'Error', code: failure.code, message: String(failure.message || failure) } : null;
+  // The stack travels too: Node's worker 'error' event carries the thread's own stack.
+  const errPayload = failure ? { name: failure.name || 'Error', code: failure.code, message: String(failure.message || failure), stack: failure && typeof failure.stack === 'string' ? failure.stack : undefined } : null;
   kernelCall('barrier').catch(() => {}).then(() => post({ type: 'thread-exit', code: exitCode, error: errPayload }));
 }
 function kernelExit(code = 0, signal = null) {
@@ -25621,8 +26175,21 @@ class WorkerChildProcess extends EventEmitter {
   ref() { this._referenced = true; return this; }
   unref() { this._referenced = false; kernelMaybeIdle(); return this; }
 }
+/* Node's optional `args`: null/undefined means none and leaves `options` in
+ * place (tinypool calls fork(file, undefined, { execArgv, env, stdio })); an
+ * object in that slot is the options. */
+const receivedType = value => value == null ? 'Received ' + value : typeof value === 'function' ? 'Received function ' + (value.name || '<anonymous>')
+  : typeof value === 'object' ? 'Received an instance of ' + (value.constructor?.name || 'Object')
+  : 'Received type ' + typeof value + ' (' + (typeof value === 'string' ? "'" + value + "'" : String(value)) + ')';
+const invalidArgType = (name, expected, value) => Object.assign(new TypeError('The "' + name + '" argument must be ' + expected + '. ' + receivedType(value)), { code: 'ERR_INVALID_ARG_TYPE' });
+function childArgs(args, options, expected = 'of type object') {
+  if (Array.isArray(args)) return [args, options];
+  if (args == null) return [[], options];
+  if (typeof args === 'object') return [[], args];
+  throw invalidArgType('args', expected, args);
+}
 function spawnWorker(command, args, options) {
-  if (!Array.isArray(args)) { options = args || {}; args = []; }
+  [args, options] = childArgs(args, options);
   return new WorkerChildProcess(String(command), args, options || {});
 }
 function captureWorker(file, args, options, callback) {
@@ -25647,7 +26214,7 @@ const unsupportedSyncProcess = () => { throw virtualError('ERR_NOT_SUPPORTED', '
 let syncRelayPort = null, syncRelayProbe = null, syncRelayCounter = 0;
 function setupSyncRelay(port) {
   syncRelayPort = null; syncRelayProbe = null;
-  if (!port || typeof port.postMessage !== 'function' || typeof SharedArrayBuffer !== 'function' || typeof Atomics !== 'object') return;
+  if (!port || typeof port.postMessage !== 'function' || !NATIVE_SAB || typeof Atomics !== 'object') return;
   try {
     const probe = new Int32Array(new SharedArrayBuffer(8));
     port.postMessage({ type: 'sync-probe', sab: probe.buffer });
@@ -25662,7 +26229,7 @@ function syncRelayReady(waitMs = 3000) {
   return Atomics.load(syncRelayProbe, 0) === 1;
 }
 function syncProcessMode(waitMs) {
-  if (typeof SharedArrayBuffer === 'undefined' || typeof Atomics === 'undefined' || !kernelInfo || !kernelInfo.threads) return 'unavailable';
+  if (!NATIVE_SAB || typeof Atomics === 'undefined' || !kernelInfo || !kernelInfo.threads) return 'unavailable';
   if (kernelInfo.ctrlSab) return 'kernel-shared-memory';
   return syncRelayReady(waitMs) ? 'relay' : 'unavailable';
 }
@@ -25833,26 +26400,33 @@ function runSyncProcess(command, args, options = {}, { throwOnError = false } = 
 }
 Object.assign(CHILD_PROCESS, {
   ChildProcess: WorkerChildProcess, spawn: spawnWorker,
-  fork(file, args, options) {
-    if (!Array.isArray(args)) { options = args || {}; args = []; }
+  fork(file, args = [], options) { // Node's fork.length is 1
+    [args, options] = childArgs(args, options, 'an instance of Array');
     options ||= {}; const stdio = options.stdio || (options.silent ? ['pipe', 'pipe', 'pipe'] : ['inherit', 'inherit', 'inherit']);
-    return spawnWorker(options.execPath || 'node', [resolve(file), ...args], { ...options, stdio: Array.isArray(stdio) ? stdio.slice(0, 3) : stdio, ipc: true });
+    // Node: the child runs `node <execArgv> <file> <args>`; execArgv defaults to the parent's.
+    const execArgv = Array.isArray(options.execArgv) ? options.execArgv.map(String) : [...(processObj.execArgv || [])].filter((arg, i, all) => !['-e', '--eval', '-p', '--print', '-pe', '-ep'].includes(arg) && !['-e', '--eval', '-p', '--print', '-pe', '-ep'].includes(all[i - 1]));
+    return spawnWorker(options.execPath || 'node', [...execArgv, resolve(file), ...args], { ...options, stdio: Array.isArray(stdio) ? stdio.slice(0, 3) : stdio, ipc: true });
   },
   exec(command, options, callback) { if (typeof options === 'function') { callback = options; options = {}; } return captureWorker('sh', ['-c', String(command)], options || {}, callback); },
   execFile(file, args, options, callback) {
-    if (!Array.isArray(args)) { callback = options; options = args; args = []; }
-    if (typeof options === 'function') { callback = options; options = {}; }
+    // Node's parsing: execFile(file[, args][, options][, callback]); null skips a slot.
+    const rest = [args, options, callback].slice(0, Math.max(0, arguments.length - 1)); let pos = 0;
+    args = []; options = {}; callback = undefined;
+    if (Array.isArray(rest[pos])) args = rest[pos++]; else if (pos < rest.length && rest[pos] == null) pos++;
+    if (pos < rest.length && rest[pos] !== null && typeof rest[pos] === 'object') options = rest[pos++]; else if (pos < rest.length && rest[pos] == null) pos++;
+    if (pos < rest.length && typeof rest[pos] === 'function') callback = rest[pos++];
+    if (!callback && pos < rest.length && rest[pos] != null) throw invalidArgType(['args', 'options', 'callback'][pos], ['of type object', 'of type object', 'of type function'][pos], rest[pos]);
     return captureWorker(file, args, options || {}, callback);
   },
   spawnSync(command, args, options) {
-    if (args !== undefined && !Array.isArray(args)) { options = args; args = []; }
+    [args, options] = childArgs(args, options);
     return runSyncProcess(command, args || [], options || {}, { throwOnError: false });
   },
   execSync(command, options) {
     return runSyncProcess('sh', ['-c', String(command)], options || {}, { throwOnError: true });
   },
   execFileSync(file, args, options) {
-    if (args !== undefined && !Array.isArray(args)) { options = args; args = []; }
+    [args, options] = childArgs(args, options);
     return runSyncProcess(file, args || [], options || {}, { throwOnError: true });
   },
   constants: {}
@@ -25903,7 +26477,20 @@ processObj.getActiveResourcesInfo = () => [...kernelTimers.values()].filter(t =>
 
 function kernelStdio(kind) {
   const stream = new EventEmitter(); let pendingBytes = 0;
-  stream.writable = true; stream.writableEnded = false; stream.isTTY = (kernelInfo.pid === 1 && !kernelInfo.isThread) || kernelInfo.stdio?.[kind === 'stdout' ? 1 : 2] === 'inherit'; stream.columns = 80;
+  stream.writable = true; stream.writableEnded = false; stream.columns = 80;
+  {
+    /* The shell process (pid 1) reports the current stage's destination; a
+     * child with inherited stdio reports the terminal. Assigning isTTY (test
+     * helpers do) overrides it, as on a Node stream. */
+    const shellProcess = kernelInfo.pid === 1 && !kernelInfo.isThread;
+    const inherited = kernelInfo.stdio?.[kind === 'stdout' ? 1 : 2] === 'inherit';
+    let assigned;
+    Object.defineProperty(stream, 'isTTY', {
+      // true for a terminal; a pipe or file stream has no isTTY in Node (undefined).
+      get: () => assigned !== undefined ? assigned : shellProcess ? shellStreamIsTerminal(kind) : inherited || undefined,
+      set: value => { assigned = value; }, enumerable: true, configurable: true,
+    });
+  }
   // The same TTY surface the default stdout has: mocha and other reporters call these.
   stream.rows = 24; stream.getWindowSize = () => [stream.columns, stream.rows]; stream.hasColors = () => true; stream.getColorDepth = () => 8;
   // TTY cursor control for progress spinners (vite build, ora, ...).
@@ -26035,6 +26622,7 @@ self.onmessage = async event => {
         const port = new NodeMessagePort(kernelInfo.port || null, { rxSab: kernelInfo.mailboxes?.toWorker || null, txSab: kernelInfo.mailboxes?.toMain || null });
         port.once('close', () => kernelMaybeIdle());
         CORE.worker_threads.isMainThread = false;
+        processObj.execArgv = Array.isArray(kernelInfo.execArgv) ? kernelInfo.execArgv.map(String) : [];
         CORE.worker_threads.threadId = kernelInfo.threadId;
         CORE.worker_threads.threadName = kernelInfo.name || '';
         CORE.worker_threads.resourceLimits = kernelInfo.resourceLimits || { ...DEFAULT_RESOURCE_LIMITS };

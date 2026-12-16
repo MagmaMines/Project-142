@@ -174,7 +174,9 @@ function renderPages() {
   $('pages').innerHTML = docs().map(f => { const text = kernel.readFile(f) ?? DOCS[f] ?? ''; const title = (/^title:\s*(.+)$/m.exec(text) || [])[1] || f; return `<li><button data-file="${escapeHtml(f)}" aria-current="${f === active}">${escapeHtml(title)}<small>${escapeHtml(f.slice(5))}</small></button></li>`; }).join('');
   for (const b of $('pages').querySelectorAll('button')) b.onclick = () => select(b.dataset.file);
 }
-function select(file) { flush(); active = file; $('file').textContent = file; $('editor').value = kernel.readFile(file) ?? DOCS[file] ?? ''; renderPages(); }
+// Edits made before the runtime starts; written into the kernel when it boots.
+const drafts = {};
+function select(file) { flush(); active = file; $('file').textContent = file; $('editor').value = drafts[file] ?? kernel.readFile(file) ?? DOCS[file] ?? ''; renderPages(); }
 async function build() {
   log.line('$ node build.mjs');
   const r = await kernel.run('node build.mjs', { timeoutMs: 60000 });
@@ -191,13 +193,23 @@ async function build() {
 }
 function flush() { if (saveTimer) { clearTimeout(saveTimer.id); const { file, text } = saveTimer; saveTimer = null; kernel.writeFile(file, text).catch(error => log.line(describeError(error))); } }
 $('editor').addEventListener('input', () => {
-  if (!kernel.ready) return;
+  if (!kernel.ready) { drafts[active] = $('editor').value; return; }
   if (saveTimer) clearTimeout(saveTimer.id);
   const file = active, text = $('editor').value;
-  saveTimer = { file, text, id: setTimeout(() => { saveTimer = null; ui.run(async () => { await kernel.writeFile(file, text); renderPages(); if ($('watch').checked && installed) { const s = await build(); status($('status'), 'Rebuilt ' + s.pages + ' pages in ' + ms(s.ms) + '.', 'ok'); } }).then(syncControls); }, 500) };
+  /* While a build (or anything else) is running, ui.run would skip this save,
+   * so wait for it to finish instead of dropping the edit. */
+  const save = () => {
+    if (ui.busy) { saveTimer = { file, text, id: setTimeout(save, 150) }; return; }
+    saveTimer = null;
+    ui.run(async () => { await kernel.writeFile(file, text); renderPages(); if ($('watch').checked && installed) { const s = await build(); status($('status'), 'Rebuilt ' + s.pages + ' pages in ' + ms(s.ms) + '.', 'ok'); } }).then(syncControls);
+  };
+  saveTimer = { file, text, id: setTimeout(save, 500) };
 });
 $('start').onclick = () => ui.run(async () => {
-  if (!kernel.ready) { status($('status'), 'Booting the runtime…'); await kernel.start(); await kernel.whenReady(); }
+  if (!kernel.ready) {
+    status($('status'), 'Booting the runtime…'); await kernel.start(); await kernel.whenReady();
+    for (const [file, text] of Object.entries(drafts)) { await kernel.writeFile(file, text); delete drafts[file]; }
+  }
   if (!installed) {
     status($('status'), 'npm install: marked, gray-matter, highlight.js, fflate…'); log.line('$ npm install');
     const t = performance.now(); const r = await kernel.run('npm install', { timeoutMs: 180000 });

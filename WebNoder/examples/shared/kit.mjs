@@ -96,6 +96,10 @@ export function mountHeader(current) {
   const links = [['gallery.html', 'All examples'], ['playground.html', 'Course playground'], ['rest-api.html', 'REST API + SQLite'], ['react-ide.html', 'React IDE'], ['docs-builder.html', 'Docs builder'], ['test-runner.html', 'CI test runner']];
   header.innerHTML = `<div class="brand">WebNoder SDK examples<small>Node.js-compatible runtime in the browser · Beyoneer XYZ</small></div><nav aria-label="Examples">${links.map(([href, label]) => `<a href="${href}"${href === current ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
   document.body.prepend(header);
+  /* Pages destroy their kernels on pagehide. If the browser later restores the
+   * page from the back/forward cache, those kernels are gone; reload instead
+   * of showing a page whose buttons fail. */
+  window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 }
 
 /* Project-relative view of kernel.files (whose keys are absolute, e.g.

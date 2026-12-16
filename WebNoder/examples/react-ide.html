@@ -74,6 +74,8 @@ const PORT = 5173;
 const kernel = create({ autostart: false, files: PROJECT, storageNamespace: 'react-ide-example' });
 const term = terminal($('term'));
 let preview = null, installed = false, openTabs = ['src/App.jsx'], active = 'src/App.jsx', saveTimer = null;
+// Edits made before the runtime starts; written into the kernel when it boots.
+const drafts = {};
 const ui = actions(['start', 'build', 'newfile', 'exec', 'reload', 'go', 'refresh-console'], error => { status($('status'), 'Error: ' + describeError(error), 'bad'); term.line(describeError(error)); });
 const syncControls = () => { const up = kernel.ports.includes(PORT) && !ui.busy; for (const id of ['build', 'reload', 'go', 'refresh-console']) $(id).disabled = !up; $('newfile').disabled = !kernel.ready || ui.busy; $('exec').disabled = !kernel.ready || ui.busy; };
 for (const type of ['stdout', 'stderr']) kernel.on(type, ({ data }) => term.write(data));
@@ -93,11 +95,11 @@ function renderTabs() {
 function open(file) {
   flushSave();
   active = file; if (!openTabs.includes(file)) openTabs.push(file);
-  $('editor').value = kernel.readFile(file) ?? PROJECT[file] ?? '';
+  $('editor').value = drafts[file] ?? kernel.readFile(file) ?? PROJECT[file] ?? '';
   renderTabs(); renderTree();
 }
 async function save(file, text) {
-  if (!kernel.ready) return;
+  if (!kernel.ready) { drafts[file] = text; $('saved').textContent = 'Kept in this tab; saved when the runtime starts'; return; }
   let before = null;
   try { if (preview?.inspector && kernel.ports.includes(PORT)) before = (await preview.inspector.ping(PORT, { timeoutMs: 1500 })).mutationVersion; } catch { before = null; }
   const t = performance.now();
@@ -122,7 +124,12 @@ async function refreshConsole() {
 }
 
 $('start').onclick = () => ui.run(async () => {
-  if (!kernel.ready) { status($('status'), 'Booting the runtime…'); await kernel.start(); await kernel.whenReady(); renderTree(); }
+  if (!kernel.ready) {
+    status($('status'), 'Booting the runtime…'); await kernel.start(); await kernel.whenReady();
+    for (const [file, text] of Object.entries(drafts)) { await kernel.writeFile(file, text); delete drafts[file]; }
+    flushSave();   // a save still waiting on its timer is newer than the drafts
+    renderTree();
+  }
   if (!installed) {
     status($('status'), 'npm install: react, react-dom, vite, @vitejs/plugin-react…');
     term.line('$ npm install'); const t = performance.now();

@@ -470,3 +470,27 @@ test('background parser distinguishes jobs from quotes, && and fd redirection', 
   assert.equal(chunks[2].background, undefined);
   assert.equal(chunks[2].text.trim(), 'node server.cjs 2>&1 &> out.txt');
 });
+
+test('end(chunk) does not route through res.write, like Node\'s internal write_', async () => {
+  const seen = [];
+  const server = await listen((req, res) => {
+    // Wrapping write on the instance (compression, loggers) sees only explicit writes.
+    const write = res.write;
+    res.write = function (chunk, ...rest) { seen.push(String(chunk)); return write.call(this, String(chunk).toUpperCase(), ...rest); };
+    res.write('a-');
+    res.end('b');
+  });
+  const proto = http.ServerResponse.prototype, original = proto.write;
+  try {
+    const response = await request({ port: server.port, path: '/' });
+    assert.equal(response.body, 'A-b');
+    assert.deepEqual(seen, ['a-']);
+    // Patching the prototype afterwards cannot rewrite what end() sends either.
+    const plain = await listen((req, res) => res.end('only-end'));
+    try {
+      proto.write = function () { throw new Error('end() must not call ServerResponse.prototype.write'); };
+      const again = await request({ port: plain.port, path: '/' });
+      assert.equal(again.body, 'only-end');
+    } finally { proto.write = original; plain.close(); }
+  } finally { proto.write = original; server.close(); }
+});

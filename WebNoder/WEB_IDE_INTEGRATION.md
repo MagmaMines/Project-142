@@ -95,7 +95,7 @@ restore workflow; it is not merely an iframe of the existing IDE.
 
 Five complete product-style apps start at `/examples/gallery.html`:
 
-- a course playground with hidden `node:test` graders;
+- a course playground that grades each submission in a fresh, disposable kernel, with the answers kept in the page;
 - an Express 5 + SQLite REST API with an OpenAPI-driven tester;
 - a React + Vite mini IDE with Fast Refresh;
 - a Markdown docs-site builder;

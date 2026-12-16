@@ -41,39 +41,44 @@ export const COMMON_ROWS = [
 export const EXAMPLES = {
   playground: {
     title: 'Course playground with graded exercises',
-    summary: 'Students edit a file and press Submit. Hidden node:test tests run in the browser, and the TAP output becomes a per-check score. Nothing is installed from npm and no grading server is involved.',
+    summary: 'Students edit a file and press Submit. The checks and expected answers stay in the page. Each submission is loaded into a fresh, disposable kernel in a sandboxed iframe with an opaque origin, the page calls the exported functions over kernel.http(), and it compares the results itself. Nothing is installed from npm and no grading server is involved.',
     rows: [
       { feature: 'Run student code (node file.js)', webnoder: 'yes', webcontainers: 'docs', nodepod: 'yes' },
-      { feature: 'node:test + TAP reporter, exit 1 on failure', webnoder: { state: 'yes', note: 'node --test, spec/tap/dot' }, webcontainers: { state: 'docs', note: 'Real Node.js build per StackBlitz' }, nodepod: { state: 'no', note: '"test is not a function"' } },
-      { feature: 'Recover from an infinite loop', webnoder: { state: 'yes', note: 'timeoutMs stops the kernel; restart and rewrite files' }, webcontainers: { state: 'docs', note: 'process.kill() / teardown()' }, nodepod: { state: 'docs', note: 'process.kill() / teardown()' } },
+      { feature: 'The page calls code inside the runtime, so answers never enter it', webnoder: { state: 'yes', note: 'kernel.http() to a virtual port' }, webcontainers: { state: 'docs', note: 'servers are reached through a preview URL (server-ready)' }, nodepod: { state: 'docs', note: 'virtual servers are reached through request()' } },
+      { feature: 'A fresh runtime per submission, next to the course one', webnoder: { state: 'yes', note: 'create() per Submit, destroy() after; opaque-origin iframe' }, webcontainers: { state: 'partial', note: 'one instance per page: teardown(), then boot() again' }, nodepod: { state: 'docs', note: 'boot() / teardown(); its README says "not a hardened sandbox"' } },
+      { feature: 'Recover from an infinite loop', webnoder: { state: 'yes', note: 'destroy() at the 10 s limit, measured 10.2 s' }, webcontainers: { state: 'docs', note: 'process.kill() / teardown()' }, nodepod: { state: 'docs', note: 'process.kill() / teardown()' } },
     ],
     code: {
       webnoder: `import { create } from 'webnoder';
-const kernel = create({ files: { 'exercise.js': starter } });
-await kernel.whenReady();
-await kernel.writeFile('exercise.js', editor.value);
-await kernel.writeFile('.grader/ex.test.js', hiddenTests);
-const { code, stdout } = await kernel.run(
-  'node --test --test-reporter=tap .grader/ex.test.js', { timeoutMs: 10000 });
-const checks = parseTap(stdout);   // ok / not ok per check
-const passed = code === 0;`,
+// The checks and expected values stay in page JS. Each Submit gets a fresh
+// kernel in an opaque-origin sandboxed iframe, destroyed afterwards.
+const grader = create({ files: { '.grader/driver.cjs': DRIVER } });
+try {
+  await grader.whenReady();
+  await grader.writeFile('exercise.js', editor.value);
+  grader.run('node .grader/driver.cjs exercise.js');   // loads the file, serves /call
+  await grader.waitForServer(4199, { path: '/ping', timeoutMs: 10000 });
+  const res = await grader.http('http://localhost:4199/call', { method: 'POST',
+    body: JSON.stringify({ name: 'slugify', args: ['Hello World'] }), timeoutMs: 10000 });
+  const passed = JSON.parse(res.body).value === 'hello-world';   // compared in the page
+} finally { grader.destroy(); }                         // also ends infinite loops`,
       webcontainers: `import { WebContainer } from '@webcontainer/api';
-const wc = await WebContainer.boot();           // one instance per page
-await wc.mount({ 'exercise.js': { file: { contents: starter } } });
-await wc.fs.writeFile('exercise.js', editor.value);
-await wc.fs.mkdir('.grader', { recursive: true });
-await wc.fs.writeFile('.grader/ex.test.js', hiddenTests);
-const p = await wc.spawn('node', ['--test', '--test-reporter=tap', '.grader/ex.test.js']);
-let tap = ''; p.output.pipeTo(new WritableStream({ write: c => { tap += c; } }));
-const passed = (await p.exit) === 0;`,
+// One WebContainer per page: a separate grading instance means tearing the
+// course instance down and booting again.
+const wc = await WebContainer.boot();
+await wc.mount({ 'exercise.js': { file: { contents: editor.value } },
+                 'driver.cjs': { file: { contents: DRIVER } } });
+const p = await wc.spawn('node', ['driver.cjs', 'exercise.js']);
+wc.on('server-ready', (port, url) => { /* servers are reached through this preview URL */ });
+// ... call the driver, compare in the page ...
+wc.teardown();`,
       nodepod: `import { Nodepod } from '@r1ck404/nodepod';
-const pod = await Nodepod.boot({ files: { '/project/exercise.js': starter }, workdir: '/project' });
-await pod.fs.writeFile('/project/exercise.js', editor.value);
-await pod.fs.writeFile('/project/.grader/ex.test.js', hiddenTests);
-const p = await pod.spawn('node', ['--test', '--test-reporter=tap', '.grader/ex.test.js']);
-let tap = ''; p.on('output', t => { tap += t; });
-const { exitCode } = await p.completion;
-// Measured on 1.11.2: node:test is missing ("test is not a function").`,
+const pod = await Nodepod.boot({ serviceWorker: false, workdir: '/project',
+  files: { '/project/exercise.js': editor.value, '/project/driver.cjs': DRIVER } });
+const p = await pod.spawn('node', ['driver.cjs', 'exercise.js']);
+// Virtual servers are reached through request(). Its README: "Nodepod is not a
+// hardened sandbox" (you define the trust boundary yourself).
+await pod.teardown();`,
     },
   },
   restApi: {
@@ -187,10 +192,11 @@ download('site.zip', await pod.fs.readFile('/project/dist/site.zip'));`,
     title: 'CI-style test runner',
     summary: 'A pipeline (install → syntax check → tests) that runs vitest, jest, mocha and node:test in the browser. Their JSON or TAP output becomes a report with failures and diffs.',
     rows: [
-      { feature: 'vitest run (JSON reporter)', webnoder: { state: 'partial', note: 'Works with pool: "threads"; the default forks pool hangs' }, webcontainers: { state: 'docs', note: 'StackBlitz runs vitest (vitest.new)' }, nodepod: { state: 'no', note: 'tinypool startup error' } },
+      { feature: 'vitest run (JSON reporter)', webnoder: { state: 'yes', note: 'All 4 pools, default forks; no COI needed' }, webcontainers: { state: 'docs', note: 'StackBlitz runs vitest (vitest.new)' }, nodepod: { state: 'no', note: 'tinypool startup error' } },
       { feature: 'mocha --reporter json', webnoder: 'yes', webcontainers: 'docs', nodepod: 'yes' },
       { feature: 'node --test --test-reporter=tap', webnoder: 'yes', webcontainers: 'docs', nodepod: { state: 'no', note: 'node:test missing' } },
       { feature: 'jest 30 --json (mocks, fake timers)', webnoder: 'yes', webcontainers: { state: 'docs', note: 'StackBlitz documents jest support' }, nodepod: { state: 'no', note: 'require.resolve.paths is not a function' } },
+      { feature: 'jest native ESM (--experimental-vm-modules)', webnoder: { state: 'yes', note: 'vm.SourceTextModule, dynamic import()' }, webcontainers: { state: 'na', note: 'Not measured' }, nodepod: { state: 'na', note: 'Not measured (jest does not start)' } },
       { feature: 'node --check (syntax only, no execution)', webnoder: 'yes', webcontainers: 'docs', nodepod: { state: 'na', note: 'Not measured' } },
     ],
     code: {

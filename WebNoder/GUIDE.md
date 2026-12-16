@@ -657,9 +657,11 @@ byte-for-byte Node:
   implemented: `--test-concurrency` (files run one after another), coverage
   (`--experimental-test-coverage`), snapshots, and watch mode. `mock` covers
   `mock.fn` and `mock.method` call tracking only; `mock.timers` does nothing.
-  vitest's default `forks` pool hangs; use `pool: 'threads'` in a
-  cross-origin-isolated page. jest 30 runs CommonJS suites, including fake
-  timers and its on-disk cache.
+  vitest runs on all four pools (`forks`, `threads`, `vmThreads`, `vmForks`)
+  with or without cross-origin isolation; memory that is really shared between
+  workers needs isolation. jest 30 runs CommonJS suites, including fake
+  timers and its on-disk cache, and native ESM suites under
+  `--experimental-vm-modules`.
 
 Anything unsupported throws an explicit `Error` with a stable `code` instead of
 failing silently. `crypto.scrypt`/`scryptSync` (RFC 7914 Salsa20/8 + BlockMix),

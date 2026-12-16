@@ -300,7 +300,10 @@ export function loadRuntime(options = {}) {
            * realm, so mirror that for the duration of its run. */
           const piped = Array.isArray(data && data.stdio) ? data.stdio.map(mode => mode === undefined || mode === null ? 'pipe' : mode)
             : typeof (data && data.stdio) === 'string' ? [data.stdio, data.stdio, data.stdio] : ['pipe', 'pipe', 'pipe'];
-          const savedTTY = internal.evaluate('[processObj.stdout && processObj.stdout.isTTY, processObj.stderr && processObj.stderr.isTTY]');
+          /* The parent's own isTTY override (`_isTTY`), not the computed value:
+           * isTTY follows the shell stage, and writing the computed value back
+           * would pin it for every later command. */
+          const savedTTY = internal.evaluate('[processObj.stdout && processObj.stdout._isTTY, processObj.stderr && processObj.stderr._isTTY]');
           /* The child shares this realm: its process.exit()/exitCode must not
            * become the parent's status (a real child is its own process). */
           const savedExit = internal.evaluate('[processObj.exitCode, processExitRequested]');
@@ -355,7 +358,7 @@ export function loadRuntime(options = {}) {
             killChild.delete(pid);
             internal.evaluate(`pendingHostWork.delete('harness-parent-${pid}');`);
             if (childSeq !== null && internal.evaluate('entrySeq') !== childSeq) return;
-            internal.evaluate(`if (processObj.stdout) processObj.stdout.isTTY = ${JSON.stringify(savedTTY[0])}; if (processObj.stderr) processObj.stderr.isTTY = ${JSON.stringify(savedTTY[1])};`);
+            internal.evaluate(`if (processObj.stdout) processObj.stdout._isTTY = ${savedTTY[0] === undefined ? 'undefined' : JSON.stringify(savedTTY[0])}; if (processObj.stderr) processObj.stderr._isTTY = ${savedTTY[1] === undefined ? 'undefined' : JSON.stringify(savedTTY[1])};`);
             internal.evaluate(`processObj.exitCode = ${savedExit[0] === undefined ? 'undefined' : JSON.stringify(savedExit[0])}; processExitRequested = ${Boolean(savedExit[1])};`);
             if (childSeq !== null) internal.evaluate(`entrySeq = ${parentSeq};`);
           };
@@ -367,7 +370,8 @@ export function loadRuntime(options = {}) {
               setTimeout(() => { exitSignal = signal; emit('exit', null, code); }, 0);
             });
           }
-          internal.evaluate(`if (processObj.stdout) processObj.stdout.isTTY = ${piped[1] === 'pipe' ? 'false' : 'processObj.stdout.isTTY'}; if (processObj.stderr) processObj.stderr.isTTY = ${piped[2] === 'pipe' ? 'false' : 'processObj.stderr.isTTY'};`);
+          // A piped child's stdio is not a terminal; inherited stdio keeps following the shell.
+          internal.evaluate(`${piped[1] === 'pipe' ? 'if (processObj.stdout) processObj.stdout.isTTY = false;' : ''} ${piped[2] === 'pipe' ? 'if (processObj.stderr) processObj.stderr.isTTY = false;' : ''}`);
           try {
             if (data && data.command === 'sh' && Array.isArray(data.args) && data.args[0] === '-c') {
               code = await runChildLine(data.args[1] || '');

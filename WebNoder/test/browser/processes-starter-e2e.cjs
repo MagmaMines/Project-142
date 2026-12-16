@@ -97,6 +97,30 @@ function loadStarters() {
     assert.equal(String(state.pid), pids[2]);
     assert.doesNotMatch(out, /Child exited/, 'the child must stay alive serving HTTP');
     log('PASS: fork + two-way IPC + shared file + cross-process HTTP (parent ' + pids[1] + ', child ' + pids[2] + ', ' + Math.round((Date.now() - began) / 1000) + 's)');
+    /* A message sent right after fork(), before the child has run a line, must
+     * reach the child's process.on('message') (vitest's forks pool and
+     * jest-worker handshake this way), also when the parent was started with
+     * node -e and passes execArgv on, and with serialization: 'advanced'. */
+    const early = await page.evaluate(async () => {
+      // `npm start` above keeps serving; use a fresh kernel.
+      window.kernel.destroy();
+      const kernel = window.kernel = WebNoderKernel.create({ storageNamespace: 'processes-early-ipc-e2e' });
+      await kernel.whenReady();
+      await kernel.setFiles({
+        'early-child.cjs': "process.on('message', m => { process.send({ echo: m, argv: process.argv.slice(2), execArgv: process.execArgv }); process.exit(0); });",
+        'early-parent.cjs': "const c = require('child_process').fork('early-child.cjs', ['x'], { serialization: 'advanced', execArgv: ['--no-warnings'] }); c.on('message', m => console.log('EARLY ' + JSON.stringify(m))); c.on('exit', code => console.log('EXIT ' + code)); c.send({ hi: 1 });",
+      });
+      const viaFile = await kernel.run('node early-parent.cjs', { timeoutMs: 20000 });
+      const viaEval = await kernel.run(`node --no-deprecation -e "const c=require('child_process').fork('early-child.cjs');c.on('message',m=>console.log('EARLY '+JSON.stringify(m)));c.send(2)"`, { timeoutMs: 20000 });
+      // tinypool's call shape: no args array, options in the third slot
+      const undefinedArgs = await kernel.run(`node -e "const c=require('child_process').fork('early-child.cjs',undefined,{execArgv:['--trace-warnings'],stdio:'pipe'});c.on('message',m=>console.log('EARLY '+JSON.stringify(m)+' piped='+!!c.stdout));c.send(3)"`, { timeoutMs: 20000 });
+      return { viaFile: viaFile.code + ' ' + viaFile.stdout + viaFile.stderr, viaEval: viaEval.code + ' ' + viaEval.stdout + viaEval.stderr, undefinedArgs: undefinedArgs.code + ' ' + undefinedArgs.stdout + undefinedArgs.stderr };
+    });
+    assert.match(early.viaFile, /^0 [\s\S]*EARLY \{"echo":\{"hi":1\},"argv":\["x"\],"execArgv":\["--no-warnings"\]\}[\s\S]*EXIT 0/, early.viaFile);
+    // the child inherits the parent's options, minus -e and its code (Node does the same)
+    assert.match(early.viaEval, /^0 [\s\S]*EARLY \{"echo":2,"argv":\[\],"execArgv":\["--no-deprecation"\]\}/, early.viaEval);
+    assert.match(early.undefinedArgs, /^0 [\s\S]*EARLY \{"echo":3,"argv":\[\],"execArgv":\["--trace-warnings"\]\} piped=true/, early.undefinedArgs);
+    log('PASS: early IPC message after fork(), execArgv forwarded and inherited, fork(file, undefined, options)');
   } finally {
     if (page) await page.evaluate(() => window.kernel && window.kernel.destroy()).catch(() => {});
     if (browser) await browser.close();

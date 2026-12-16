@@ -187,6 +187,7 @@ const ui = actions(['start', 'restart', 'contract', 'reset-db', 'send'], error =
 const syncControls = () => { const up = kernel.ports.includes(3000) && !ui.busy; for (const id of ['restart', 'contract', 'reset-db', 'send']) $(id).disabled = !up; $('start').disabled = ui.busy; };
 for (const type of ['stdout', 'stderr']) kernel.on(type, ({ data }) => log.write(data));
 kernel.on('state', syncControls);
+kernel.on('server', syncControls);   // the server stopped or crashed: disable what needs it
 $('server-src').value = SERVER;
 
 async function stopServers() {
@@ -198,6 +199,9 @@ async function stopServers() {
 async function startServer() {
   await stopServers();
   await kernel.writeFile('server.js', $('server-src').value);
+  // A syntax error would otherwise only show as a 30 s wait for a port that never opens.
+  const check = await kernel.run('node --check server.js', { timeoutMs: 20000 });
+  if (check.code !== 0) throw new Error('server.js does not parse:\n' + (check.stderr || check.stdout).trim());
   const t = performance.now();
   await kernel.run('node server.js &');
   await kernel.waitForServer(3000, { path: '/api/health', timeoutMs: 30000 });
@@ -217,11 +221,13 @@ async function loadEndpoints() {
     renderCurl();
   };
 }
+// "api/tasks" and "/api/tasks" both mean the same path on the server.
+const requestPath = () => { const path = $('path').value.trim() || '/'; return path.startsWith('/') ? path : '/' + path; };
 function headersFromText() { const h = {}; for (const line of $('headers').value.split('\n')) { const i = line.indexOf(':'); if (i > 0) h[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim(); } return h; }
 function renderCurl() {
   const method = $('method').value, body = ['GET', 'DELETE'].includes(method) ? '' : $('body').value.trim();
   const q = s => "'" + s.replace(/'/g, "'\\''") + "'";
-  $('curl').textContent = ['curl -i -X ' + method + ' ' + q(BASE + $('path').value), ...Object.entries(headersFromText()).map(([k, v]) => '  -H ' + q(k + ': ' + v)), ...(body ? ['  --data ' + q(body.replace(/\s*\n\s*/g, ' '))] : [])].join(' \\\n');
+  $('curl').textContent = ['curl -i -X ' + method + ' ' + q(BASE + requestPath()), ...Object.entries(headersFromText()).map(([k, v]) => '  -H ' + q(k + ': ' + v)), ...(body ? ['  --data ' + q(body.replace(/\s*\n\s*/g, ' '))] : [])].join(' \\\n');
 }
 for (const id of ['method', 'path', 'headers', 'body']) $(id).addEventListener('input', renderCurl);
 renderCurl();
@@ -250,7 +256,7 @@ $('request').onsubmit = event => { event.preventDefault(); ui.run(async () => {
   const method = $('method').value, init = { method, headers: headersFromText(), timeoutMs: 15000 };
   if (!['GET', 'DELETE'].includes(method) && $('body').value.trim()) init.body = $('body').value;
   const t = performance.now();
-  const res = await kernel.http(BASE + $('path').value, init);
+  const res = await kernel.http(BASE + requestPath(), init);
   const took = performance.now() - t;
   $('m-last').textContent = ms(took); $('m-count').textContent = String(++requests);
   $('res-status').textContent = res.status + ' ' + (res.statusText || ''); $('res-status').className = 'pill s' + String(res.status)[0];

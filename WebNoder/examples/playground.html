@@ -21,8 +21,8 @@
 kbd{font:11px var(--mono);border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--muted)}
 </style></head><body><main>
 <h1>Course playground with graded exercises</h1>
-<p class="lede">An online Node.js course running entirely in the learner's browser. Each exercise is a file. <b>Run</b> executes it with <code>node</code>. <b>Submit</b> writes hidden <code>node:test</code> tests next to it and runs <code>node --test --test-reporter=tap</code>, and the TAP output becomes a per-check score. No grading server and no npm install are involved, and progress is kept in this browser.</p>
-<div class="badges"><span class="badge ok">Zero npm install</span><span class="badge">node:test · TAP</span><span class="badge">Infinite-loop safe (timeoutMs)</span><span class="badge">SDK: create · writeFile · run · on('stdout')</span></div>
+<p class="lede">An online Node.js course running entirely in the learner's browser. Each exercise is a file. <b>Run</b> executes it with <code>node</code>. <b>Submit</b> grades it in a <b>fresh, disposable grader kernel</b>: a small driver there calls your code with the hidden inputs, and this page compares the results with the answer key, which never enters any kernel. No grading server and no npm install are involved, and progress is kept in this browser.</p>
+<div class="badges"><span class="badge ok">Zero npm install</span><span class="badge">Answer key stays in the page</span><span class="badge">Grader kernel per submission</span><span class="badge">Infinite-loop safe (destroy)</span><span class="badge">SDK: create · run · http · destroy</span></div>
 <div class="toolbar"><button id="boot" class="primary">Start runtime</button><span id="status" class="status" role="status" aria-live="polite">The runtime boots on demand (about 0.3 s, no network).</span></div>
 <div class="layout">
   <section class="panel" aria-labelledby="lessons-title"><div class="head"><h2 id="lessons-title">Exercises</h2><span class="meta" id="progress-text">0 / 4</span></div>
@@ -39,10 +39,17 @@ kbd{font:11px var(--mono);border:1px solid var(--line);border-radius:4px;padding
     <ul class="checks" id="checks" aria-label="Checks"></ul>
     <div class="head" style="border-top:1px solid var(--line)"><h2>Output</h2></div><pre class="term" id="output" role="log" aria-label="Program output"></pre></section>
 </div>
-<details class="howto"><summary>How this uses the SDK</summary><div>
-<p>One kernel serves the whole course. Before each Run or Submit the editor contents are written with <code>kernel.writeFile()</code>. Grading writes the hidden test into <code>.grader/</code> just before running it, so learners never see the tests in the file list. A runaway loop hits <code>timeoutMs</code>. The SDK then stops the kernel, and the app starts it again and rewrites every exercise file from the editor state.</p>
-<pre class="code"><code>const { code, stdout } = await kernel.run('node --test --test-reporter=tap .grader/02.test.js', { timeoutMs: 10000 });
-const checks = parseTap(stdout); // [{ name, ok, error }]</code></pre></div></details>
+<details class="howto"><summary>How this uses the SDK, and what the grading protects</summary><div>
+<p><b>Run</b> uses one long-lived kernel for the course. <b>Submit</b> takes a separate kernel (a pre-booted spare, so it starts at once), writes your file and a small driver into it, and starts the driver with <code>kernel.run()</code>. The page then sends each hidden check's inputs with <code>kernel.http()</code>. The driver calls your exported function and sends back what it returned or threw, and the page compares that with the expected values. The HTTP exercise starts your server in the grader kernel and the page requests it directly. Afterwards <code>kernel.destroy()</code> removes the grader's sandboxed iframe and its workers, which also ends an infinite loop at the 10 s limit.</p>
+<pre class="code"><code>const grader = create({ files: { '.grader/driver.cjs': DRIVER } });
+await grader.writeFile('exercises/02-sales-report.js', editor.value);
+grader.run('node .grader/driver.cjs exercises/02-sales-report.js');
+await grader.waitForServer(4199, { path: '/ping', timeoutMs: 10000 });
+const res = await grader.http('http://localhost:4199/call', { method: 'POST',
+  body: JSON.stringify({ name: 'summarize', args: [orders] }) });
+assertEqual(JSON.parse(res.body).value.total, 30.5);   // compared here, in the page
+grader.destroy();</code></pre>
+<p><b>What this protects:</b> code you submit cannot see the expected values, and it cannot fake a pass. Printing fake test output, patching <code>assert</code>, exiting early or squatting on the driver's port earns nothing, because the score never comes from the kernel. The driver claims its port and captures the builtins it uses before your file loads, so patching <code>JSON</code>, <code>Array.prototype</code> or <code>http</code> does not change what it reports. For the retry exercise the callback returns a random value the page generates, so the only way to get it is to really call it. Each kernel runs in a sandboxed iframe with an opaque origin, so learner code cannot reach this page's DOM, storage or cookies. <b>What it does not protect:</b> your code shares a process with the driver, so code that rewrites the runtime's internals could still change a reply, though only to describe behaviour it could also produce honestly. And the learner controls their own browser, so DevTools can read the checks in this page's script or edit the saved progress. That is fine for practice. For certificates or marks, run the same checks again on your server.</p></div></details>
 <div id="compare"></div>
 </main>
 <script type="module">
@@ -52,29 +59,209 @@ import { EXAMPLES } from './shared/compare-data.mjs';
 mountHeader('playground.html');
 mountComparison($('compare'), EXAMPLES.playground);
 
-/* ---- course content: brief, starter, reference solution, hidden tests ---- */
+/* ---- course content: brief, starter and reference solution (the hidden checks follow) ---- */
 const EXERCISES = [
   { id: '01-slugify', title: 'Slugify a title', level: 'Strings',
     brief: '<p>Write <code>slugify(title)</code>. It returns lowercase ASCII letters and digits joined by single dashes, with accents removed and no leading or trailing dash.</p><p><code>slugify("  Déjà vu, café! ")</code> → <code>"deja-vu-cafe"</code></p>',
     starter: `function slugify(title) {\n  // TODO: lowercase, strip accents, join words with single dashes\n  return title;\n}\n\nmodule.exports = { slugify };\n\nif (require.main === module) {\n  console.log(slugify('Hello, World!'));\n  console.log(slugify('  Déjà vu, café! '));\n}\n`,
-    solution: `function slugify(title) {\n  return String(title)\n    .normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '')\n    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, '-')\n    .replace(/^-+|-+$/g, '');\n}\n\nmodule.exports = { slugify };\n\nif (require.main === module) {\n  console.log(slugify('Hello, World!'));\n  console.log(slugify('  Déjà vu, café! '));\n}\n`,
-    tests: `const test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { slugify } = require('/project/exercises/01-slugify.js');\ntest('lowercases and joins words with dashes', () => assert.equal(slugify('Hello World'), 'hello-world'));\ntest('drops punctuation', () => assert.equal(slugify('Hello, World!'), 'hello-world'));\ntest('collapses separators and trims the ends', () => assert.equal(slugify('  a -- b  '), 'a-b'));\ntest('removes accents', () => assert.equal(slugify('Déjà vu café'), 'deja-vu-cafe'));\ntest('keeps digits', () => assert.equal(slugify('Top 10 Tips'), 'top-10-tips'));\ntest('symbols only give an empty string', () => assert.equal(slugify('!!!'), ''));\n` },
+    solution: `function slugify(title) {\n  return String(title)\n    .normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '')\n    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, '-')\n    .replace(/^-+|-+$/g, '');\n}\n\nmodule.exports = { slugify };\n\nif (require.main === module) {\n  console.log(slugify('Hello, World!'));\n  console.log(slugify('  Déjà vu, café! '));\n}\n` },
   { id: '02-sales-report', title: 'Sales report', level: 'Arrays & objects',
     brief: '<p>Write <code>summarize(orders)</code> for <code>[{ customer, amount }]</code>. It returns <code>{ total, byCustomer, topCustomer }</code> with amounts rounded to cents. An empty list gives <code>topCustomer: null</code>. Do not mutate the input.</p>',
     starter: `function summarize(orders) {\n  // TODO: add up the totals per customer and overall (round to cents)\n  return { total: 0, byCustomer: {}, topCustomer: null };\n}\n\nmodule.exports = { summarize };\n\nif (require.main === module) {\n  console.log(summarize([\n    { customer: 'ana', amount: 10.1 },\n    { customer: 'raj', amount: 20.2 },\n    { customer: 'ana', amount: 0.2 },\n  ]));\n}\n`,
-    solution: `function summarize(orders) {\n  const cents = n => Math.round(n * 100) / 100;\n  const byCustomer = {};\n  let total = 0;\n  for (const { customer, amount } of orders) {\n    byCustomer[customer] = cents((byCustomer[customer] || 0) + amount);\n    total = cents(total + amount);\n  }\n  let topCustomer = null;\n  for (const [name, sum] of Object.entries(byCustomer)) {\n    if (topCustomer === null || sum > byCustomer[topCustomer]) topCustomer = name;\n  }\n  return { total, byCustomer, topCustomer };\n}\n\nmodule.exports = { summarize };\n\nif (require.main === module) {\n  console.log(summarize([\n    { customer: 'ana', amount: 10.1 },\n    { customer: 'raj', amount: 20.2 },\n    { customer: 'ana', amount: 0.2 },\n  ]));\n}\n`,
-    tests: `const test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { summarize } = require('/project/exercises/02-sales-report.js');\nconst orders = () => Object.freeze([{ customer: 'ana', amount: 10.1 }, { customer: 'raj', amount: 20.2 }, { customer: 'ana', amount: 0.2 }].map(Object.freeze));\ntest('totals every order', () => assert.equal(summarize(orders()).total, 30.5));\ntest('groups by customer', () => assert.deepEqual(summarize(orders()).byCustomer, { ana: 10.3, raj: 20.2 }));\ntest('finds the top customer', () => assert.equal(summarize(orders()).topCustomer, 'raj'));\ntest('rounds to cents (0.1 + 0.2)', () => assert.equal(summarize([{ customer: 'x', amount: 0.1 }, { customer: 'x', amount: 0.2 }]).total, 0.3));\ntest('handles an empty list', () => assert.deepEqual(summarize([]), { total: 0, byCustomer: {}, topCustomer: null }));\ntest('does not mutate its input (frozen)', () => assert.doesNotThrow(() => summarize(orders())));\n` },
+    solution: `function summarize(orders) {\n  const cents = n => Math.round(n * 100) / 100;\n  const byCustomer = {};\n  let total = 0;\n  for (const { customer, amount } of orders) {\n    byCustomer[customer] = cents((byCustomer[customer] || 0) + amount);\n    total = cents(total + amount);\n  }\n  let topCustomer = null;\n  for (const [name, sum] of Object.entries(byCustomer)) {\n    if (topCustomer === null || sum > byCustomer[topCustomer]) topCustomer = name;\n  }\n  return { total, byCustomer, topCustomer };\n}\n\nmodule.exports = { summarize };\n\nif (require.main === module) {\n  console.log(summarize([\n    { customer: 'ana', amount: 10.1 },\n    { customer: 'raj', amount: 20.2 },\n    { customer: 'ana', amount: 0.2 },\n  ]));\n}\n` },
   { id: '03-retry', title: 'Retry with backoff', level: 'Async',
     brief: '<p>Write <code>async retry(fn, { retries = 3, baseMs = 100 })</code>. Call <code>fn(attempt)</code>. On failure wait <code>baseMs × 2^(attempt−1)</code> and try again. After <code>retries</code> retries, reject with the last error.</p>',
     starter: `async function retry(fn, { retries = 3, baseMs = 100 } = {}) {\n  // TODO: call fn(attempt), back off exponentially, rethrow the last error\n  return fn(1);\n}\n\nmodule.exports = { retry };\n\nif (require.main === module) {\n  let calls = 0;\n  retry(async () => { if (++calls < 3) throw new Error('flaky'); return 'ok after ' + calls; }, { baseMs: 10 })\n    .then(console.log, error => console.error('failed:', error.message));\n}\n`,
-    solution: `async function retry(fn, { retries = 3, baseMs = 100 } = {}) {\n  let lastError;\n  for (let attempt = 1; attempt <= retries + 1; attempt++) {\n    try {\n      return await fn(attempt);\n    } catch (error) {\n      lastError = error;\n      if (attempt <= retries) await new Promise(resolve => setTimeout(resolve, baseMs * 2 ** (attempt - 1)));\n    }\n  }\n  throw lastError;\n}\n\nmodule.exports = { retry };\n\nif (require.main === module) {\n  let calls = 0;\n  retry(async () => { if (++calls < 3) throw new Error('flaky'); return 'ok after ' + calls; }, { baseMs: 10 })\n    .then(console.log, error => console.error('failed:', error.message));\n}\n`,
-    tests: `const test = require('node:test');\nconst assert = require('node:assert/strict');\nconst { retry } = require('/project/exercises/03-retry.js');\ntest('returns the first success without retrying', async () => { let n = 0; assert.equal(await retry(async () => { n++; return 'v'; }, { baseMs: 1 }), 'v'); assert.equal(n, 1); });\ntest('retries until it succeeds', async () => { let n = 0; assert.equal(await retry(async () => { if (++n < 3) throw new Error('no'); return n; }, { baseMs: 1 }), 3); });\ntest('passes the attempt number', async () => { const seen = []; await retry(async a => { seen.push(a); if (a < 2) throw new Error('x'); }, { baseMs: 1 }); assert.deepEqual(seen, [1, 2]); });\ntest('rejects with the last error after the retries run out', async () => { let n = 0; await assert.rejects(retry(async () => { throw new Error('fail ' + ++n); }, { retries: 2, baseMs: 1 }), { message: 'fail 3' }); });\ntest('backs off exponentially', async () => { const at = []; await assert.rejects(retry(async () => { at.push(Date.now()); throw new Error('x'); }, { retries: 2, baseMs: 40 })); assert.ok(at[1] - at[0] >= 30, 'first wait ' + (at[1] - at[0]) + 'ms'); assert.ok(at[2] - at[1] >= 70, 'second wait ' + (at[2] - at[1]) + 'ms'); });\n` },
+    solution: `async function retry(fn, { retries = 3, baseMs = 100 } = {}) {\n  let lastError;\n  for (let attempt = 1; attempt <= retries + 1; attempt++) {\n    try {\n      return await fn(attempt);\n    } catch (error) {\n      lastError = error;\n      if (attempt <= retries) await new Promise(resolve => setTimeout(resolve, baseMs * 2 ** (attempt - 1)));\n    }\n  }\n  throw lastError;\n}\n\nmodule.exports = { retry };\n\nif (require.main === module) {\n  let calls = 0;\n  retry(async () => { if (++calls < 3) throw new Error('flaky'); return 'ok after ' + calls; }, { baseMs: 10 })\n    .then(console.log, error => console.error('failed:', error.message));\n}\n` },
   { id: '04-http-api', title: 'A JSON HTTP endpoint', level: 'node:http',
     brief: '<p>Write <code>createApp()</code>, which returns an <code>http.Server</code>.<br><code>GET /health</code> → 200 <code>{"ok":true}</code><br><code>POST /echo</code> → 200 <code>{"received": body}</code>, or 400 <code>{"error":"invalid json"}</code><br>Anything else → 404 <code>{"error":"not found"}</code>. Send JSON with a <code>content-type</code> header.</p>',
     starter: `const http = require('node:http');\n\nfunction createApp() {\n  return http.createServer((req, res) => {\n    // TODO: route GET /health and POST /echo, send JSON responses\n    res.end('todo');\n  });\n}\n\nmodule.exports = { createApp };\n\nif (require.main === module) {\n  const server = createApp().listen(4100, async () => {\n    const res = await fetch('http://localhost:4100/health');\n    console.log(res.status, await res.text());\n    server.close();\n  });\n}\n`,
-    solution: `const http = require('node:http');\n\nfunction createApp() {\n  const send = (res, status, body) => {\n    res.writeHead(status, { 'content-type': 'application/json' });\n    res.end(JSON.stringify(body));\n  };\n  return http.createServer((req, res) => {\n    if (req.method === 'GET' && req.url === '/health') return send(res, 200, { ok: true });\n    if (req.method === 'POST' && req.url === '/echo') {\n      let raw = '';\n      req.on('data', chunk => { raw += chunk; });\n      req.on('end', () => {\n        try { send(res, 200, { received: JSON.parse(raw) }); }\n        catch { send(res, 400, { error: 'invalid json' }); }\n      });\n      return;\n    }\n    send(res, 404, { error: 'not found' });\n  });\n}\n\nmodule.exports = { createApp };\n\nif (require.main === module) {\n  const server = createApp().listen(4100, async () => {\n    const res = await fetch('http://localhost:4100/health');\n    console.log(res.status, await res.text());\n    server.close();\n  });\n}\n`,
-    tests: `const { test, before, after } = require('node:test');\nconst assert = require('node:assert/strict');\nconst { createApp } = require('/project/exercises/04-http-api.js');\nconst base = 'http://localhost:4101';\nlet server;\nbefore(() => new Promise(resolve => { server = createApp().listen(4101, resolve); }));\nafter(() => new Promise(resolve => server.close(() => resolve())));\nconst post = body => fetch(base + '/echo', { method: 'POST', headers: { 'content-type': 'application/json' }, body });\ntest('GET /health returns {"ok":true}', async () => { const res = await fetch(base + '/health'); assert.equal(res.status, 200); assert.deepEqual(await res.json(), { ok: true }); });\ntest('responses declare application/json', async () => { const res = await fetch(base + '/health'); assert.match(res.headers.get('content-type') || '', /application\\/json/); await res.text(); });\ntest('POST /echo echoes the JSON body', async () => { const res = await post(JSON.stringify({ hello: 'नमस्ते', n: 2 })); assert.equal(res.status, 200); assert.deepEqual(await res.json(), { received: { hello: 'नमस्ते', n: 2 } }); });\ntest('invalid JSON is a 400', async () => { const res = await post('{nope'); assert.equal(res.status, 400); assert.deepEqual(await res.json(), { error: 'invalid json' }); });\ntest('unknown routes are a JSON 404', async () => { const res = await fetch(base + '/missing'); assert.equal(res.status, 404); assert.deepEqual(await res.json(), { error: 'not found' }); });\n` },
+    solution: `const http = require('node:http');\n\nfunction createApp() {\n  const send = (res, status, body) => {\n    res.writeHead(status, { 'content-type': 'application/json' });\n    res.end(JSON.stringify(body));\n  };\n  return http.createServer((req, res) => {\n    if (req.method === 'GET' && req.url === '/health') return send(res, 200, { ok: true });\n    if (req.method === 'POST' && req.url === '/echo') {\n      let raw = '';\n      req.on('data', chunk => { raw += chunk; });\n      req.on('end', () => {\n        try { send(res, 200, { received: JSON.parse(raw) }); }\n        catch { send(res, 400, { error: 'invalid json' }); }\n      });\n      return;\n    }\n    send(res, 404, { error: 'not found' });\n  });\n}\n\nmodule.exports = { createApp };\n\nif (require.main === module) {\n  const server = createApp().listen(4100, async () => {\n    const res = await fetch('http://localhost:4100/health');\n    console.log(res.status, await res.text());\n    server.close();\n  });\n}\n` },
 ];
+
+/* ---- hidden checks: they run in THIS page, never inside a kernel ----
+ * A check gets `g` and throws CheckFailure with a readable message:
+ *   g.call(name, ...args)    the learner's export, called in the grader kernel; returns its value
+ *   g.invoke(name, ...args)  the same, plus { ok, value, error, args (after the call), calls }
+ *   g.http(path, init)       a request to the learner's server (exercise 4)
+ * Arguments made with flaky() become async callbacks inside the grader kernel;
+ * the values they hand back are random per check, so code can only obtain
+ * them by really calling the callback. */
+class CheckFailure extends Error {}
+const fail = message => { throw new CheckFailure(message); };
+const nonce = () => 'v' + Array.from(crypto.getRandomValues(new Uint32Array(2)), n => n.toString(36)).join('');
+const flaky = (fails, value, error) => ({ '\u0000': 'fn', fails, value: value ?? null, error: error ?? 'failure' });
+const ORDERS = [{ customer: 'ana', amount: 10.1 }, { customer: 'raj', amount: 20.2 }, { customer: 'ana', amount: 0.2 }];
+const objectField = (value, key, what) => (value !== null && typeof value === 'object' ? value[key] : fail(what + ' returned ' + show(value) + ', expected an object'));
+const bodyJson = res => { try { return JSON.parse(res.body); } catch { return fail('The response body is not JSON: ' + show(res.body.slice(0, 200))); } };
+const header = (res, name) => Object.entries(res.headers || {}).find(([key]) => key.toLowerCase() === name)?.[1];
+const post = (g, body) => g.http('/echo', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+
+const CHECKS = {
+  '01-slugify': [
+    ['lowercases and joins words with dashes', 'Hello World', 'hello-world'],
+    ['drops punctuation', 'Hello, World!', 'hello-world'],
+    ['collapses separators and trims the ends', '  a -- b  ', 'a-b'],
+    ['removes accents', 'Déjà vu café', 'deja-vu-cafe'],
+    ['keeps digits', 'Top 10 Tips', 'top-10-tips'],
+    ['symbols only give an empty string', '!!!', ''],
+  ].map(([name, input, want]) => ({ name, run: async g => expectEqual(await g.call('slugify', input), want, 'slugify(' + show(input) + ')') })),
+  '02-sales-report': [
+    { name: 'totals every order', run: async g => expectEqual(objectField(await g.call('summarize', ORDERS), 'total', 'summarize()'), 30.5, '.total') },
+    { name: 'groups by customer', run: async g => expectEqual(objectField(await g.call('summarize', ORDERS), 'byCustomer', 'summarize()'), { ana: 10.3, raj: 20.2 }, '.byCustomer') },
+    { name: 'finds the top customer', run: async g => expectEqual(objectField(await g.call('summarize', ORDERS), 'topCustomer', 'summarize()'), 'raj', '.topCustomer') },
+    { name: 'rounds to cents (0.1 + 0.2)', run: async g => expectEqual(objectField(await g.call('summarize', [{ customer: 'x', amount: 0.1 }, { customer: 'x', amount: 0.2 }]), 'total', 'summarize()'), 0.3, '.total') },
+    { name: 'handles an empty list', run: async g => expectEqual(await g.call('summarize', []), { total: 0, byCustomer: {}, topCustomer: null }, 'summarize([])') },
+    { name: 'does not mutate its input', run: async g => { const r = await g.invoke('summarize', ORDERS); expectOk(r, 'summarize'); expectEqual(r.args[0], ORDERS, 'the orders array after the call'); } },
+  ],
+  '03-retry': [
+    { name: 'returns the first success without retrying', run: async g => { const v = nonce(); const r = await g.invoke('retry', flaky(0, v), { baseMs: 1 }); expectOk(r, 'retry'); expectEqual(r.value, v, 'the resolved value'); expectEqual(r.calls.length, 1, 'the number of fn calls'); } },
+    { name: 'retries until it succeeds', run: async g => { const v = nonce(); const r = await g.invoke('retry', flaky(2, v), { baseMs: 1 }); expectOk(r, 'retry'); expectEqual(r.value, v, 'the resolved value (fn fails twice, then returns it)'); expectEqual(r.calls.length, 3, 'the number of fn calls'); } },
+    { name: 'passes the attempt number', run: async g => { const r = await g.invoke('retry', flaky(1, nonce()), { baseMs: 1 }); expectOk(r, 'retry'); expectEqual(r.calls, [1, 2], 'the attempt numbers fn received'); } },
+    { name: 'rejects with the last error after the retries run out', run: async g => {
+      const e = nonce(); const r = await g.invoke('retry', flaky(99, null, e), { retries: 2, baseMs: 1 });
+      if (r.ok) fail('retry() resolved with ' + show(r.value) + '; it should reject after 1 call + 2 retries');
+      expectEqual(r.error.message, e + ' 3', 'the rejection message (fn\'s third error)');
+    } },
+    { name: 'backs off exponentially', run: async g => {
+      // Timed here, in the page: the grader kernel cannot report its own waits.
+      let t = performance.now(); await g.invoke('retry', flaky(99), { retries: 1, baseMs: 60 }); const one = performance.now() - t;
+      t = performance.now(); const r = await g.invoke('retry', flaky(99), { retries: 2, baseMs: 60 }); const two = performance.now() - t;
+      expectEqual(r.calls.length, 3, 'the number of fn calls with retries: 2');
+      if (one < 55) fail('With retries: 1 and baseMs: 60 the call took ' + Math.round(one) + ' ms; it should wait 60 ms before the retry.');
+      if (two - one < 90) fail('The second wait was about ' + Math.round(two - one) + ' ms; with baseMs: 60 it should be 120 ms (baseMs × 2^(attempt−1)).');
+    } },
+  ],
+  '04-http-api': [
+    { name: 'GET /health returns {"ok":true}', run: async g => { const res = await g.http('/health'); expectEqual(res.status, 200, 'the status'); expectEqual(bodyJson(res), { ok: true }, 'the body'); } },
+    { name: 'responses declare application/json', run: async g => { const res = await g.http('/health'); const type = header(res, 'content-type'); if (!/application\/json/.test(String(type || ''))) fail('content-type was ' + show(type) + '; expected application/json'); } },
+    { name: 'POST /echo echoes the JSON body', run: async g => { const res = await post(g, JSON.stringify({ hello: 'नमस्ते', n: 2 })); expectEqual(res.status, 200, 'the status'); expectEqual(bodyJson(res), { received: { hello: 'नमस्ते', n: 2 } }, 'the body'); } },
+    { name: 'invalid JSON is a 400', run: async g => { const res = await post(g, '{nope'); expectEqual(res.status, 400, 'the status'); expectEqual(bodyJson(res), { error: 'invalid json' }, 'the body'); } },
+    { name: 'unknown routes are a JSON 404', run: async g => { const res = await g.http('/missing'); expectEqual(res.status, 404, 'the status'); expectEqual(bodyJson(res), { error: 'not found' }, 'the body'); } },
+  ],
+};
+
+/* ---- comparing and showing values ---- */
+function same(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every(key => Object.hasOwn(b, key) && same(a[key], b[key]));
+}
+function show(value) {
+  if (typeof value === 'string') return JSON.stringify(value);
+  const mark = text => '\u0001' + text + '\u0001';
+  const text = JSON.stringify(value, (key, v) => v === undefined ? mark('undefined') : typeof v === 'number' && !Number.isFinite(v) ? mark(String(v)) : Object.is(v, -0) ? mark('-0') : v instanceof Special ? mark(v.label) : v);
+  return (text ?? String(value)).replace(/"\\u0001(.*?)\\u0001"/g, '$1');
+}
+function expectEqual(actual, expected, what) { if (!same(actual, expected)) fail('Expected ' + what + ' to be ' + show(expected) + '\n                got ' + show(actual)); }
+function expectOk(r, name) { if (!r.ok) fail(name + '() ' + (r.error.rejected ? 'rejected' : 'threw') + ' ' + r.error.name + ': ' + r.error.message); }
+/* The driver tags what JSON cannot carry (undefined, NaN, functions, errors). */
+class Special { constructor(label) { this.label = label; } }
+function decode(value) {
+  if (Array.isArray(value)) return value.map(decode);
+  if (value && typeof value === 'object') {
+    if (Object.hasOwn(value, '\u0000')) {
+      const tag = value['\u0000'];
+      if (tag === 'undefined') return undefined;
+      if (tag === 'number') return Number(value.value);
+      return new Special(tag === 'function' ? '[Function: ' + (value.name || 'anonymous') + ']' : tag === 'error' ? value.name + ': ' + value.message : tag === 'circular' ? '[Circular]' : String(value.text || tag));
+    }
+    return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, decode(v)]));
+  }
+  return value;
+}
+
+/* ---- the driver: runs in the grader kernel next to the learner's file ----
+ * Shipped as source (DRIVER below), never called in this page. It knows no
+ * expected values: it calls what the page asks for and reports the outcome. */
+function graderDriver() {
+  /* Everything the driver relies on is captured before the submission loads,
+   * so patching builtins or http from the submission does not change how the
+   * driver records calls or encodes its replies. */
+  const http = require('node:http');
+  const { stringify } = JSON, parse = JSON.parse, { isArray } = Array, { fromEntries, entries, is, defineProperty, freeze } = Object;
+  const { isFinite } = Number, toText = String, ErrorType = Error, SetType = Set, setHas = Set.prototype.has, setAdd = Set.prototype.add, setDelete = Set.prototype.delete;
+  const map = Array.prototype.map, apply = Reflect.apply, then = Promise.prototype.then, resolve = Promise.resolve.bind(Promise);
+  const { writeHead, end } = http.ServerResponse.prototype, emit = http.Server.prototype.emit, on = http.IncomingMessage.prototype.on, setEncoding = http.IncomingMessage.prototype.setEncoding;
+  const each = (list, fn) => apply(map, list, [fn]);
+  const file = '/project/' + process.argv[2];
+  const describe = (error, rejected) => ({ name: toText((error && error.name) || 'Error'), message: error && error.message !== undefined ? toText(error.message) : toText(error), rejected });
+  const encode = (value, seen = new SetType()) => {
+    if (value === undefined) return { '\u0000': 'undefined' };
+    if (typeof value === 'number' && (!isFinite(value) || is(value, -0))) return { '\u0000': 'number', value: is(value, -0) ? '-0' : toText(value) };
+    if (typeof value === 'bigint' || typeof value === 'symbol') return { '\u0000': 'text', text: toText(value) + (typeof value === 'bigint' ? 'n' : '') };
+    if (typeof value === 'function') return { '\u0000': 'function', name: toText(value.name) };
+    if (value instanceof ErrorType) return { '\u0000': 'error', name: toText(value.name), message: toText(value.message) };
+    if (value && typeof value === 'object') {
+      if (apply(setHas, seen, [value])) return { '\u0000': 'circular' };
+      apply(setAdd, seen, [value]);
+      const out = isArray(value) ? each(value, v => encode(v, seen)) : fromEntries(each(entries(value), ([k, v]) => [k, encode(v, seen)]));
+      apply(setDelete, seen, [value]);
+      return out;
+    }
+    return value;
+  };
+  /* The functions handed to the submission record each call in a closure, out
+   * of reach of the submission; their results carry a nonce from the page. */
+  const revive = (value, record) => {
+    if (isArray(value)) return each(value, v => revive(v, record));
+    if (value && typeof value === 'object') {
+      if (value['\u0000'] === 'fn') {
+        const { fails, value: result, error } = value;
+        return freeze(async attempt => { const n = ++record.count; record.log[n - 1] = attempt === undefined ? null : attempt; if (n <= fails) throw new ErrorType(error + ' ' + n); return result; });
+      }
+      return fromEntries(each(entries(value), ([k, v]) => [k, revive(v, record)]));
+    }
+    return value;
+  };
+  const callsOf = record => { const out = []; for (let i = 0; i < record.count; i++) defineProperty(out, i, { value: record.log[i], enumerable: true }); return out; };
+  let solution = null, loadError = null, loaded = false, app = null;
+  const server = http.createServer();
+  defineProperty(server, 'emit', { value: emit, writable: false, configurable: false });
+  apply(on, server, ['request', (req, res) => {
+    let raw = '';
+    apply(setEncoding, req, ['utf8']);
+    apply(on, req, ['data', chunk => { raw += chunk; }]);
+    apply(on, req, ['end', () => {
+      const reply = body => { if (res.writableEnded) return; apply(writeHead, res, [200, { 'content-type': 'application/json' }]); apply(end, res, [stringify(body)]); };
+      const settle = (value, args, record) => apply(then, resolve(value), [
+        done => reply({ ok: true, value: encode(done), args: encode(args), calls: callsOf(record) }),
+        error => reply({ ok: false, error: describe(error, true), args: encode(args), calls: callsOf(record) }),
+      ]);
+      try {
+        if (!loaded) { apply(writeHead, res, [503, { 'content-type': 'application/json' }]); return apply(end, res, ['{"loading":true}']); }
+        if (req.url === '/ping') return reply({ ready: true, loadError });
+        const message = raw ? parse(raw) : {};
+        if (loadError) return reply({ ok: false, error: loadError });
+        if (req.url === '/call') {
+          const record = { count: 0, log: { __proto__: null } };
+          const args = each(message.args || [], arg => revive(arg, record));
+          const target = solution && solution[message.name];
+          if (typeof target !== 'function') return reply({ ok: false, error: { name: 'TypeError', message: message.name + ' is not exported. End the file with module.exports = { ' + message.name + ' };' }, args: encode(args), calls: callsOf(record) });
+          let value;
+          try { value = apply(target, undefined, args); } catch (error) { return reply({ ok: false, error: describe(error, false), args: encode(args), calls: callsOf(record) }); }
+          return settle(value, args, record);
+        }
+        if (req.url === '/serve') {
+          if (!solution || typeof solution.createApp !== 'function') return reply({ ok: false, error: { name: 'TypeError', message: 'createApp is not exported. End the file with module.exports = { createApp };' } });
+          app = solution.createApp();
+          if (!app || typeof app.listen !== 'function') return reply({ ok: false, error: { name: 'TypeError', message: 'createApp() returned ' + typeof app + ', not an http.Server' } });
+          app.once('error', error => reply({ ok: false, error: describe(error) }));
+          return app.listen(4101, () => reply({ ok: true, port: 4101 }));
+        }
+        apply(writeHead, res, [404, { 'content-type': 'application/json' }]); apply(end, res, ['{"error":"unknown grader route"}']);
+      } catch (error) { reply({ ok: false, error: describe(error) }); }
+    }]);
+  }]);
+  // Claim the port before the submission runs, so it cannot put its own server there.
+  server.listen(4199, () => {
+    try { solution = require(file); } catch (error) { loadError = describe(error); loadError.stack = toText(error && error.stack || '').split('\n').filter(line => !/blob:|\.grader\//.test(line)).slice(0, 6).join('\n'); }
+    loaded = true;
+  });
+}
+const DRIVER = '(' + graderDriver.toString() + ')();\n';
+const DRIVER_PORT = 4199, GRADE_LIMIT_MS = 10000;
 
 /* ---- learner progress (this browser only) ---- */
 const STORE = 'webnoder-course-progress-v1';
@@ -84,14 +271,14 @@ const save = () => { try { localStorage.setItem(STORE, JSON.stringify(progress))
 const fileOf = ex => 'exercises/' + ex.id + '.js';
 const codeOf = ex => progress.code[ex.id] ?? ex.starter;
 
-/* ---- one kernel for the whole course ---- */
+/* ---- the course kernel (Run) ---- */
 const files = Object.fromEntries(EXERCISES.map(ex => [fileOf(ex), codeOf(ex)]));
 const kernel = create({ autostart: false, files, storageNamespace: 'course-playground' });
 const out = terminal($('output'));
 let current = EXERCISES[0];
 const ui = actions(['boot', 'run', 'submit', 'reset', 'solution'], error => { status($('status'), 'Error: ' + describeError(error), 'bad'); out.line(describeError(error)); });
-for (const type of ['stdout', 'stderr']) kernel.on(type, ({ data }) => { if (streaming) out.write(data); });
 let streaming = false;
+for (const type of ['stdout', 'stderr']) kernel.on(type, ({ data }) => { if (streaming) out.write(data); });
 
 async function ensureRuntime() {
   if (kernel.ready) return;
@@ -101,10 +288,11 @@ async function ensureRuntime() {
   // After a timeout stop, rewrite every file from the editor state.
   for (const ex of EXERCISES) await kernel.writeFile(fileOf(ex), codeOf(ex));
   status($('status'), 'Runtime ready in ' + ms(performance.now() - t) + '. Run executes your file; Submit grades it.', 'ok');
+  warmGrader();
 }
 
-async function exec(command, { stream = true, timeoutMs = 10000 } = {}) {
-  streaming = stream;
+async function exec(command, { timeoutMs = 10000 } = {}) {
+  streaming = true;
   try { return await kernel.run(command, { timeoutMs }); }
   catch (error) {
     if (error.code === 'ETIMEDOUT') {
@@ -116,24 +304,89 @@ async function exec(command, { stream = true, timeoutMs = 10000 } = {}) {
   } finally { streaming = false; }
 }
 
-function storeEditor() { progress.code[current.id] = $('editor').value; save(); }
-
-/** TAP 13 from node --test: top-level `ok`/`not ok` lines plus the YAML `error:` block. */
-function parseTap(text) {
-  const checks = []; let last = null, inYaml = false, key = null;
-  for (const line of text.split('\n')) {
-    const m = /^(not )?ok \d+ - (.*?)(?: # (SKIP|TODO).*)?$/.exec(line);
-    if (m) { last = { name: m[2], ok: !m[1], error: '' }; checks.push(last); inYaml = false; continue; }
-    if (!last) continue;
-    if (/^ {2}---$/.test(line)) { inYaml = true; continue; }
-    if (/^ {2}\.\.\.$/.test(line)) { inYaml = false; key = null; continue; }
-    if (!inYaml) continue;
-    const kv = /^ {2}(\w+): ?(.*)$/.exec(line);
-    if (kv) { key = kv[1]; if (key === 'error') last.error = kv[2] === '|-' ? '' : kv[2].replace(/^'(.*)'$/, '$1').replace(/''/g, "'"); continue; }
-    if (key === 'error' && /^ {4}/.test(line)) last.error += (last.error ? '\n' : '') + line.slice(4);
-  }
-  return checks;
+/* ---- grader kernels: one per submission, destroyed afterwards ----
+ * A spare boots in the background, so Submit does not wait for a boot. */
+let spare = null;
+function bootGrader() {
+  const grader = create({ files: { '.grader/driver.cjs': DRIVER } });
+  const ready = grader.whenReady().then(() => grader);
+  ready.catch(() => {});
+  return { grader, ready };
 }
+function warmGrader() { if (!spare) spare = bootGrader(); }
+function takeGrader() { const next = spare || bootGrader(); spare = null; return next; }
+
+async function grade(ex, code) {
+  const taken = takeGrader();
+  let grader;
+  try { grader = await taken.ready; }
+  catch (error) { taken.grader.destroy(); warmGrader(); throw new Error('The grader kernel could not start: ' + describeError(error)); }
+  const deadline = performance.now() + GRADE_LIMIT_MS;
+  const left = () => Math.max(1, Math.round(deadline - performance.now()));
+  for (const type of ['stdout', 'stderr']) grader.on(type, ({ data }) => out.write(data));
+  let servePort = null;
+  const results = [];
+  try {
+    await grader.writeFile(fileOf(ex), code);
+    /* `node` in the kernel's shell returns once the file has run, while its
+     * server keeps listening (like `node server.js &`); the driver is alive
+     * for as long as it answers. */
+    grader.run('node .grader/driver.cjs ' + fileOf(ex)).catch(() => {});
+    const lost = error => performance.now() >= deadline - 5 ? error
+      : new CheckFailure('The grader lost contact with your code: did it call process.exit() or close the grader\'s server? (' + describeError(error) + ')');
+    const request = async (path, body) => {
+      let res;
+      try { res = await grader.http('http://localhost:' + DRIVER_PORT + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), timeoutMs: left() }); }
+      catch (error) { throw lost(error); }
+      try { return JSON.parse(res.body); } catch { return fail('The grader got an unreadable reply (status ' + res.status + '): ' + show(res.body.slice(0, 200))); }
+    };
+    const invoke = async (name, ...args) => {
+      const r = await request('/call', { name, args });
+      if (!r.ok && r.error && /is not exported/.test(r.error.message)) fail(r.error.message);
+      return { ...r, value: decode(r.value), args: decode(r.args || []), calls: r.calls || [] };
+    };
+    const g = {
+      invoke,
+      async call(name, ...args) { const r = await invoke(name, ...args); expectOk(r, name); return r.value; },
+      async http(path, init = {}) {
+        if (servePort === null) {
+          const r = await request('/serve');
+          if (!r.ok) fail('createApp() could not start: ' + r.error.name + ': ' + r.error.message);
+          servePort = r.port;
+        }
+        return grader.http('http://localhost:' + servePort + path, { ...init, timeoutMs: left() });
+      },
+    };
+    // The driver claims its port first, then loads the learner's file; /ping answers 503 until that load finishes.
+    let ping = null;
+    try {
+      await grader.waitForServer(DRIVER_PORT, { path: '/ping', timeoutMs: left(), intervalMs: 15 });
+      ping = await request('/ping');
+    } catch (error) {
+      const reason = error instanceof CheckFailure ? error.message : performance.now() >= deadline - 5 ? 'Your file did not finish loading within ' + GRADE_LIMIT_MS / 1000 + ' s. Is there an infinite loop at the top level?' : describeError(error);
+      return CHECKS[ex.id].map((check, i) => ({ name: check.name, ok: false, error: i ? 'Not run.' : reason }));
+    }
+    if (ping.loadError) return CHECKS[ex.id].map((check, i) => ({ name: check.name, ok: false, error: i ? 'Not run: the file did not load.' : 'Loading your file threw ' + ping.loadError.name + ': ' + ping.loadError.message + (ping.loadError.stack ? '\n' + ping.loadError.stack : '') }));
+    let stopped = null;
+    for (const check of CHECKS[ex.id]) {
+      if (stopped) { results.push({ name: check.name, ok: false, error: 'Not run: ' + stopped }); continue; }
+      try { await check.run(g); results.push({ name: check.name, ok: true }); }
+      catch (error) {
+        if (error instanceof CheckFailure) { results.push({ name: check.name, ok: false, error: error.message }); if (/lost contact/.test(error.message)) stopped = 'the grader lost contact with your code.'; continue; }
+        if (performance.now() >= deadline - 5) {
+          stopped = 'grading stopped at the ' + GRADE_LIMIT_MS / 1000 + ' s limit.';
+          results.push({ name: check.name, ok: false, error: 'Did not finish within ' + GRADE_LIMIT_MS / 1000 + ' s. Check for an infinite loop or a promise that never settles.' });
+        } else results.push({ name: check.name, ok: false, error: describeError(error) });
+      }
+    }
+    return results;
+  } finally {
+    grader.destroy();   // removes the grader's iframe and workers, including a runaway loop
+    warmGrader();
+  }
+}
+
+function storeEditor() { progress.code[current.id] = $('editor').value; save(); }
 
 function renderLessons() {
   const done = EXERCISES.filter(ex => progress.scores[ex.id]?.passed === progress.scores[ex.id]?.total && progress.scores[ex.id]?.total).length;
@@ -161,20 +414,21 @@ $('run').onclick = () => ui.run(async () => {
   if (!r.timedOut) status($('status'), r.code === 0 ? 'Program exited 0.' : 'Program exited ' + r.code + '.', r.code === 0 ? 'ok' : 'bad');
 });
 $('submit').onclick = () => ui.run(async () => {
-  storeEditor(); await ensureRuntime(); out.clear();
-  await kernel.writeFile(fileOf(current), $('editor').value);
-  await kernel.writeFile('.grader/' + current.id + '.test.js', current.tests);
-  const t = performance.now();
-  const r = await exec('node --test --test-reporter=tap .grader/' + current.id + '.test.js', { stream: false, timeoutMs: 15000 });
-  await kernel.removeFile('.grader/' + current.id + '.test.js').catch(() => {});
-  const checks = r.timedOut ? [{ name: 'finishes within 15 s', ok: false, error: 'Timed out. Check for an infinite loop or a promise that never settles.' }] : parseTap(r.stdout);
-  if (!checks.length) checks.push({ name: 'test file loads', ok: false, error: (r.stderr || r.stdout || 'no TAP output').slice(0, 2000) });
+  storeEditor(); out.clear();
+  const ex = current, t = performance.now();
+  status($('status'), 'Grading in a fresh grader kernel…');
+  out.line('Grading ' + fileOf(ex) + ' in a fresh grader kernel. Output from your file appears here.');
+  const checks = await grade(ex, $('editor').value);
   const passed = checks.filter(c => c.ok).length;
-  progress.scores[current.id] = { passed, total: checks.length, at: Date.now() }; save();
+  progress.scores[ex.id] = { passed, total: checks.length, at: Date.now() }; save();
+  if (current !== ex) {   // the learner switched exercises while grading
+    renderLessons();
+    status($('status'), '“' + ex.title + '” graded: ' + passed + '/' + checks.length + ' checks passed. Open it to see the details.', passed === checks.length ? 'ok' : 'bad');
+    return;
+  }
   $('checks').innerHTML = checks.map(c => `<li class="${c.ok ? 'ok' : 'bad'}">${escapeHtml(c.name)}${c.error ? `<pre>${escapeHtml(c.error)}</pre>` : ''}</li>`).join('');
-  $('grade-time').textContent = 'graded in ' + ms(performance.now() - t) + ' · exit ' + r.code;
-  renderScore(current); renderLessons();
-  out.line(r.stdout.split('\n').filter(l => l.startsWith('# ')).join('\n'));
+  $('grade-time').textContent = 'graded in ' + ms(performance.now() - t) + ' · grader kernel destroyed';
+  renderScore(ex); renderLessons();
   status($('status'), passed === checks.length ? 'All checks passed.' : (checks.length - passed) + ' check(s) failing. Read the messages, fix and resubmit.', passed === checks.length ? 'ok' : 'bad');
 });
 $('reset').onclick = () => { if (!confirm('Reset this exercise to the starter code?')) return; delete progress.code[current.id]; delete progress.scores[current.id]; save(); select(current); };
@@ -185,6 +439,6 @@ $('editor').addEventListener('keydown', event => {
 });
 $('editor').addEventListener('input', () => { clearTimeout(window.__saveTimer); window.__saveTimer = setTimeout(storeEditor, 400); });
 select(current); ui.sync();
-window.addEventListener('pagehide', () => { storeEditor(); kernel.destroy(); }, { once: true });
-window.__example = { kernel, EXERCISES, parseTap };
+window.addEventListener('pagehide', () => { storeEditor(); kernel.destroy(); spare?.grader.destroy(); }, { once: true });
+window.__example = { kernel, EXERCISES, CHECKS, get spareGrader() { return spare && spare.grader; } };
 </script></body></html>

@@ -714,7 +714,8 @@ self.onmessage = async ev => {
        * preview HMR socket does not hang until the page reloads. */
       for (const [id, ownerKey] of wsOwners) if (ownerKey === entry.actorKey) { wsOwners.delete(id); sendHost({ type: 'wsevent', id, event: 'close', code: 1006, reason: 'The virtual thread exited.' }); }
       for (const child of [...threads.values()]) if (child.ownerKey === entry.actorKey) finishThread(child, 1);
-      threadEvent(entry, { event: 'exit', code: Number(code) || 0, error: failure ? recordError(failure) : undefined });
+      // The thread's stack goes along, as Node's worker 'error' event carries it.
+      threadEvent(entry, { event: 'exit', code: Number(code) || 0, error: failure ? { ...recordError(failure), ...(typeof failure.stack === 'string' ? { stack: failure.stack.slice(0, 16000) } : {}) } : undefined });
       publishTable();
     }
     function finish(process, code = 0, signal = null, failure) {

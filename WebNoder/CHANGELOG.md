@@ -46,8 +46,34 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
   throws `Illegal invocation` on read or on overwrite, so fake timers work.
 - A `worker_threads` `MessagePort` inside an IPC message serializes to `{}`, as
   in Node.js, instead of throwing.
-- Known gap: vitest's default `forks` pool hangs. Set `pool: 'threads'`, which
-  needs a cross-origin-isolated page.
+- **vitest works on every pool.** The default `forks` pool works, and so do
+  `threads`, `vmThreads` and `vmForks`, with or without cross-origin
+  isolation. A page that is not cross-origin isolated gets an emulated
+  `SharedArrayBuffer`, which works inside one worker; memory that is really
+  shared between workers still needs cross-origin isolation. Its prototype has
+  Node's own `byteLength`, `maxByteLength`, `growable`, `slice` and `grow`,
+  which reject other receivers, so packages that brand-check buffers (devalue,
+  used by Nuxt) load. `fork()`
+  accepts `undefined` args with options as the third argument, as tinypool
+  passes them. IPC messages sent while a child starts are no longer lost.
+- **jest native ESM works.** `node --experimental-vm-modules` exposes
+  `vm.SourceTextModule`, `vm.SyntheticModule` and `vm.Module`, which Node hides
+  without the flag. `vm.compileFunction` honours `importModuleDynamically`,
+  with Node's error codes when the callback or the flag is missing.
+  `import.meta.resolve` matches Node.
+- **`node -e` / `-p` and argv follow Node.** `process.argv` and `execArgv` split
+  the way Node does. An uncaught error in `-e` code prints Node's
+  `[eval]:line` report and exits 1. `import()` in CommonJS `-e` code loads
+  builtins and packages; before, it always failed. Detection follows Node:
+  top-level `await` or `import.meta` makes the code a module, and `import()`
+  alone keeps it CommonJS. Uncaught-error reports print Node's exact text,
+  without a `✖` marker, and in red only when stderr is a terminal.
+- **A `worker_threads` Worker that crashes reports the thread's own stack** on
+  its `'error'` event, as in Node, instead of the parent's internal frames. `execFile` and `fork` validate their
+  arguments with Node's `ERR_INVALID_ARG_TYPE` messages.
+- **`process.stdout.isTTY` is `undefined` when output is piped**, as in Node.
+- **`res.end(chunk)` no longer calls `res.write`.** As with Node's internal
+  `write_`, a wrapper around `write` sees only explicit writes.
 
 ### Examples
 

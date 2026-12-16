@@ -24,7 +24,7 @@ import { mountHeader, escapeHtml } from './shared/kit.mjs';
 import { EXAMPLES, RUNTIMES, MEASUREMENT_NOTE } from './shared/compare-data.mjs';
 mountHeader('gallery.html');
 const APPS = [
-  { href: 'playground.html', key: 'playground', blurb: 'An online course: learners edit code, Run it, and Submit it to hidden node:test graders. TAP becomes a per-check score.', api: 'run · writeFile · removeFile · timeoutMs recovery', deps: 'no npm install' },
+  { href: 'playground.html', key: 'playground', blurb: 'An online course: learners edit code, Run it and Submit it. Each submission is graded in a fresh, disposable kernel, and the answers never leave the page.', api: 'create · run · http · destroy at the time limit', deps: 'no npm install' },
   { href: 'rest-api.html', key: 'restApi', blurb: 'An Express 5 + SQLite (sql.js) task API with OpenAPI, validation and persistence, plus a Postman-style tester and contract tests.', api: 'waitForServer · http · httpJson · kill', deps: 'express, sql.js' },
   { href: 'react-ide.html', key: 'reactIde', blurb: 'A mini IDE with a file tree, tabs, terminal, preview and console. Autosave applies React Fast Refresh, with the edit-to-DOM time measured.', api: 'mountPreview · PreviewInspector · writeFile', deps: 'vite, react, @vitejs/plugin-react' },
   { href: 'docs-builder.html', key: 'docsBuilder', blurb: 'Markdown and front matter become a docs site with nav, TOC, search index, sitemap and a downloadable ZIP. Watch mode rebuilds on save.', api: 'run · readFileBytes · mountPreview.reload', deps: 'marked, gray-matter, highlight.js, fflate' },

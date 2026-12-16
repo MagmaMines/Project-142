@@ -212,7 +212,9 @@ test('worker_threads works cleanly when SharedArrayBuffer is unavailable (plain 
   const rt = loadRuntime({ keep: true, globals: { SharedArrayBuffer: undefined } });
   const result = plain(await rt.evaluate(`(async () => {
     const { Worker, MessageChannel, receiveMessageOnPort } = CORE.worker_threads;
-    const hasSab = typeof SharedArrayBuffer !== 'undefined';
+    // Without real shared memory the global is the unshared stand-in.
+    const hasSab = typeof SharedArrayBuffer === 'function' && !(new SharedArrayBuffer(4) instanceof ArrayBuffer);
+    const emulatedSab = typeof SharedArrayBuffer === 'function' && new SharedArrayBuffer(4) instanceof ArrayBuffer;
     const ch = new MessageChannel();
     ch.port2.postMessage({ degraded: true });
     const popped = receiveMessageOnPort(ch.port1);
@@ -221,9 +223,10 @@ test('worker_threads works cleanly when SharedArrayBuffer is unavailable (plain 
     const w = new Worker("require('worker_threads').parentPort.postMessage('fallback-ok');", { eval: true });
     const msg = await new Promise(resolve => w.once('message', resolve));
     const code = await new Promise(resolve => w.once('exit', resolve));
-    return { hasSab, popped, msg, code };
+    return { hasSab, emulatedSab, popped, msg, code };
   })()`));
   assert.equal(result.hasSab, false);
+  assert.equal(result.emulatedSab, true);
   assert.deepEqual(result.popped, { message: { degraded: true } });
   assert.equal(result.msg, 'fallback-ok');
   assert.equal(result.code, 0);
