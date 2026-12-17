@@ -57,13 +57,35 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
 | Session | Scope | Status |
 | --- | --- | --- |
 | 1 | Repository root, CI, deployment config; all top-level docs; examples (code and in-browser walkthrough) | **done**: 52 files, NTF-001–134. The in-browser walkthrough was blocked (no browser in the sandbox) and moves to session 5 |
-| 2 | SDK: `o/embed/*` (kernel API template, ESM entry, types, adapters, SSO, workspace store), service worker `o/site/coi-sw.js` | not started |
+| 2 | SDK: `o/embed/*` (kernel API template, ESM entry, types, adapters, SSO, workspace store), service worker `o/site/coi-sw.js` | **done**: 20 files, NTF-135–172 (first three S1). Browser confirmation of NTF-135, 137, 141 and 145 moves to session 5 |
 | 3 | Runtime part 1: `o/runtime/worker-runtime.js` lines 1–13,000 | not started |
 | 4 | Runtime part 2: `worker-runtime.js` 13,000–end; `frame-kernel.js`, `preview-bridge.js`, `stream-kit.js`, installer, other runtime files | not started |
-| 5 | IDE: `o/site/index.html` (the hand-written UI around the embedded runtime) used in browsers, plus the examples walkthrough carried over from session 1 and browser confirmation of NTF-129; `o/compat/*`, fixtures, templates; `tools/*` | not started |
+| 5 | IDE: `o/site/index.html` (the hand-written UI around the embedded runtime) used in browsers, plus the examples walkthrough carried over from session 1 and browser confirmation of NTF-129, 135, 137, 141 and 145; `o/compat/*`, fixtures, templates; `tools/*` | not started |
 | 6 | Tests (`test/**`), third-party and licensing material, a competitor review (WebContainers, NodePod), final consolidation and ranking | not started |
 
 ## Summary (updated each session)
+
+### After session 2: 172 findings (S1 3 · S2 25 · S3 81 · S4 63)
+
+Session 2 added 38 findings, NTF-135 to NTF-172 (S1 3 · S2 3 · S3 17 · S4 15). It covered the SDK (`o/embed/*`, 18 files) and the service worker (`o/site/coi-sw.js`, `o/site/_headers`). That makes 72 of 391 files read. The generated `webnoder-kernel.js` matches its template (`build-embed.mjs --check`).
+
+**The first S1 findings.** All three break the SDK's central promise that project code can't reach the host page's origin:
+- **NTF-135:** the registry relay lets workspace code GET any URL on the host's origin with the user's cookies, in the configuration the docs recommend.
+- **NTF-136:** the server registry proxy's tarball route fetches any path on the registry host with the service token. It was reproduced against a fake upstream.
+- **NTF-137:** "open preview in another tab" serves untrusted project HTML same-origin with the deployed IDE, despite the service worker's own comment that this is loopback-only.
+
+**New S2 findings:**
+- the `webnoder/kernel` subpath can't be imported by name, the types say it can, and the consumer smoke test passes anyway (NTF-138);
+- anonymous `/login` requests evict real SSO sessions (NTF-139);
+- service-worker previews forward the origin's real HttpOnly cookies to workspace code (NTF-140).
+
+**Themes in the S3 and S4 findings:**
+- preview fidelity: port isolation (NTF-147), WebSocket routing (NTF-145), cookie paths (NTF-144), inspector `fill`/`press` (NTF-146);
+- lifecycle hangs: NTF-149, NTF-150, NTF-151;
+- registry proxy robustness: NTF-152, NTF-153;
+- logic copied by hand into three or four places (NTF-168).
+
+**Needs browser confirmation in session 5:** NTF-135 end-to-end, NTF-137, NTF-141, NTF-145.
 
 ### After session 1: 134 findings (S1 0 · S2 22 · S3 64 · S4 48)
 
@@ -216,24 +238,24 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 | File | Status | Notes |
 | --- | --- | --- |
-| `WebNoder/o/embed/http-adapter.d.ts` | ⬜ not read |  |
-| `WebNoder/o/embed/http-adapter.mjs` | ⬜ not read |  |
-| `WebNoder/o/embed/kernel.mjs` | ⬜ not read |  |
-| `WebNoder/o/embed/next.d.ts` | ⬜ not read |  |
-| `WebNoder/o/embed/next.mjs` | ⬜ not read |  |
-| `WebNoder/o/embed/registry-proxy.d.ts` | ⬜ not read |  |
-| `WebNoder/o/embed/registry-proxy.mjs` | ⬜ not read |  |
-| `WebNoder/o/embed/server.d.ts` | ⬜ not read |  |
-| `WebNoder/o/embed/server.mjs` | ⬜ not read |  |
-| `WebNoder/o/embed/shared.mjs` | ⬜ not read |  |
-| `WebNoder/o/embed/sso.d.ts` | ⬜ not read |  |
-| `WebNoder/o/embed/sso.mjs` | ⬜ not read |  |
-| `WebNoder/o/embed/vite.d.ts` | ⬜ not read |  |
-| `WebNoder/o/embed/vite.mjs` | ⬜ not read |  |
-| `WebNoder/o/embed/webnoder-kernel-api.template.js` | ⬜ not read |  |
-| `WebNoder/o/embed/webnoder-kernel.d.ts` | ⬜ not read |  |
-| `WebNoder/o/embed/webnoder-kernel.js` | ⬜ not read | generated: check drift only |
-| `WebNoder/o/embed/workspace-store.js` | ⬜ not read |  |
+| `WebNoder/o/embed/http-adapter.d.ts` | ✅ read (S2) |  |
+| `WebNoder/o/embed/http-adapter.mjs` | ✅ read (S2) |  |
+| `WebNoder/o/embed/kernel.mjs` | ✅ read (S2) |  |
+| `WebNoder/o/embed/next.d.ts` | ✅ read (S2) |  |
+| `WebNoder/o/embed/next.mjs` | ✅ read (S2) |  |
+| `WebNoder/o/embed/registry-proxy.d.ts` | ✅ read (S2) |  |
+| `WebNoder/o/embed/registry-proxy.mjs` | ✅ read (S2) |  |
+| `WebNoder/o/embed/server.d.ts` | ✅ read (S2) |  |
+| `WebNoder/o/embed/server.mjs` | ✅ read (S2) |  |
+| `WebNoder/o/embed/shared.mjs` | ✅ read (S2) |  |
+| `WebNoder/o/embed/sso.d.ts` | ✅ read (S2) |  |
+| `WebNoder/o/embed/sso.mjs` | ✅ read (S2) |  |
+| `WebNoder/o/embed/vite.d.ts` | ✅ read (S2) |  |
+| `WebNoder/o/embed/vite.mjs` | ✅ read (S2) |  |
+| `WebNoder/o/embed/webnoder-kernel-api.template.js` | ✅ read (S2) |  |
+| `WebNoder/o/embed/webnoder-kernel.d.ts` | ✅ read (S2) |  |
+| `WebNoder/o/embed/webnoder-kernel.js` | ✅ read (S2) | generated: header read; `build-embed.mjs --check` passes (sha256 1b676c0fdd82c474) |
+| `WebNoder/o/embed/workspace-store.js` | ✅ read (S2) |  |
 
 ### WebNoder/o/fixtures/ (12 files)
 
@@ -274,8 +296,8 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 | File | Status | Notes |
 | --- | --- | --- |
-| `WebNoder/o/site/_headers` | ⬜ not read |  |
-| `WebNoder/o/site/coi-sw.js` | ⬜ not read |  |
+| `WebNoder/o/site/_headers` | ✅ read (S2) |  |
+| `WebNoder/o/site/coi-sw.js` | ✅ read (S2) |  |
 | `WebNoder/o/site/index.html` | ⬜ not read |  |
 
 ### WebNoder/test/ (unit and integration suites) (82 files)
@@ -1743,7 +1765,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 - **Where:** `o/site/index.html:52` (IDE stylesheet)
 - **Method:**
   - Parsed every rule that sets `color`. Each colour was paired with the background of its own rule, or else the background of the nearest container rule (`.editor-empty` → `--editor`, `.terminal-panel` → `#101218`, `.tabs` → `#171920`, `.new-project` → `#1d212b`, `.preview-panel` → `#15181f`).
-  - Computed WCAG 2.x contrast ratios. The script is reproduced in the session-1 notes.
+  - Computed WCAG 2.x contrast ratios (relative luminance per WCAG 2.2 §1.4.3, sRGB linearised; computed with a scratch script outside the repository, not kept).
   - Icons were judged against 3:1 (non-text), and they pass.
   - This is a static check. Session 5 must confirm it in the browser, because backgrounds can be overridden by state classes.
 
@@ -1827,3 +1849,331 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
   - The limit **is** documented (`API_REFERENCE.md:200`, `EMBEDDING.md:227`, `GUIDE.md:703`), but it isn't configurable. There's no option on `create()` or `http()`.
   - Preview *pages* get 16 MiB and host responses get 8 MiB, so the asymmetry is deliberate, but upload workflows are common for the Express demos the examples showcase.
   - The ask is a documented, configurable limit, or streaming request bodies.
+
+### Session 2 — SDK (`o/embed/*`) and the service worker (`o/site/coi-sw.js`, `o/site/_headers`)
+
+Method: every line of the files below was read. The behaviour was checked in Node 22 with small scripts outside the repository: the generated `webnoder-kernel.js` was loaded with `autostart: false`, and `registry-proxy.mjs`, `sso.mjs` and `http-adapter.mjs` were driven with fake `fetch` functions and a real `node:http` server. `node tools/build-embed.mjs --check` reports `o/embed/webnoder-kernel.js is current (7673 KiB, sha256 1b676c0fdd82c474)`, so the generated kernel hasn't drifted from its template. There's no browser in the sandbox, so findings that depend on browser behaviour are marked for confirmation in session 5.
+
+#### NTF-135 · Workspace code can read any page on the host's origin, with the user's cookies, through the registry relay
+- **Severity:** S1 · **Category:** SEC
+- **Where:** `o/embed/webnoder-kernel-api.template.js:940-975` (`_relayRegistryRequest`), `:119-123` (relay selection); `o/runtime/frame-kernel.js:1102-1124`; `o/runtime/worker-runtime.js:20194-20206`, `:25808`
+- **What:**
+  - The recommended setup is `registries: { default: '/__webnoder__/registry/' }` (`EMBEDDING.md:281`, `API_REFERENCE.md:355`, `PRIVATE_REGISTRIES_AND_SSO.md:72`). It turns the host page's own origin into a relay base.
+  - Every layer accepts a relay URL when it is under a base **or anywhere on the same origin as a base**: the frame kernel (`frame-kernel.js:1111`), the worker (`registryBaseFor`, line 20204) and the host (`sameOriginBase`, template line 950). This exists so tarballs can live outside the registry path.
+  - When the target is on the page's origin, the host fetches it with `credentials: 'same-origin'` (line 958), so the SSO session cookie goes with it. It then returns the status, headers (except `Set-Cookie`) and the full body to the kernel (line 974).
+  - The `registry-fetch` syscall has no caller check. Any process in the workspace can post `{ type: 'kernel-call', op: 'registry-fetch' }` to its own worker (`self.postMessage` isn't hidden from user code; the runtime itself uses it at line 25808).
+- **Evidence:** In Node, the generated kernel was created with `location.href = 'https://ide.example/app/'`, `registries: { default: '/__webnoder__/registry/', lock: true }` and a recording `hostFetch`. Then `_relayRegistryRequest({ url: 'https://ide.example/api/me/tokens' })` returned `200 {"apiKey":"PAGE-ORIGIN-SECRET"}`, and the recorded request had `credentials: 'same-origin'`. End-to-end confirmation in a browser is scheduled for session 5.
+- **Why it matters:** The SDK's main security promise is that "project code cannot reach this page's storage, cookies or DOM" (template line 457-458). With the documented configuration, a malicious npm package or `postinstall` script can read any authenticated GET endpoint of the host application. That includes account pages, API keys and admin JSON, read as the signed-in user. This is a confused-deputy hole in exactly the deployment that the enterprise docs recommend.
+
+#### NTF-136 · The registry proxy's tarball route fetches any path on the registry host with the server's service token
+- **Severity:** S1 · **Category:** SEC
+- **Where:** `o/embed/registry-proxy.mjs:185-206` (`serveTarball`), `:226-227` (route); `API_REFERENCE.md:375`
+- **What:**
+  - `/-/t/<n>/<base64url>` decodes an arbitrary URL. The only check is that its **origin** equals the upstream origin (or a listed `tarballOrigins` entry). The path isn't checked to be under the registry path, or to be a tarball at all.
+  - For same-origin targets the proxy attaches the server-side credentials (line 199) and streams the answer back.
+  - `authorize` gets a package name worked out by slicing the target path at the **length** of the upstream path (line 195). For paths outside the registry, that name is garbage, or a chosen name when another repository's path has the same length. `authorize` is also optional; only `authenticate` is required.
+- **Evidence:** Proxy set up with `scopes: { '@acme': { url: 'https://acme.jfrog.io/artifactory/api/npm/npm-private/', token: 'SERVICE-TOKEN' } }` and `authorize: (s, t) => t.scope === null || t.name.startsWith('@acme/')` (a common "public packages for everyone" policy). Two forged ids were requested:
+  - `https://acme.jfrog.io/artifactory/api/repositories` (a non-npm admin API);
+  - `…/api/npm/npm-secret1/@acme/x/-/x-1.0.0.tgz` (a different repository).
+
+  Both returned **200**, and the fake upstream recorded `authorization: Bearer SERVICE-TOKEN` on both.
+- **Why it matters:** Any signed-in IDE user, or any workspace code using that user's session (NTF-135), can read whatever the proxy's service token can read on the Artifactory, Nexus or GitHub Packages host. That covers other repositories, repository listings and the management APIs. `API_REFERENCE.md:375` says the proxy "refuses … forged tarball targets (404)", but it only refuses other origins.
+
+#### NTF-137 · "Open preview in another tab" runs untrusted project code with the IDE origin's full privileges on deployed sites
+- **Severity:** S1 · **Category:** SEC
+- **Where:** `o/site/index.html:33222-33232` (`canUseSwCrossTab`, `swPreviewEnabled`), `:34192-34210` (the ↗ button), `:34883-34884`; `o/site/coi-sw.js:395-400`, `:949-1000`, `:1009-1021`
+- **What:**
+  - The coi-sw.js header says same-origin preview is used on "loopback builds only … deliberately not what the deployed IDE uses for untrusted code".
+  - But the ↗ button uses the service-worker bridge whenever a service worker is active and the IDE isn't third-party embedded (`canUseSwCrossTab`). The comment at index.html:33229-33231 says so: "the separate-tab SW bridge … works on any root-hosted or subpath origin".
+  - The tab opens `/__webnoder_preview__/<port>/…` on the IDE's own origin. The service worker serves the project's HTML there with no CSP and no sandbox (only the COOP/COEP/CORP set from `isolated()`). It also injects scripts.
+- **Why it matters:** A cloned repository, a template or a dependency that writes HTML runs as the IDE when the user opens the preview in a tab. From there it can:
+  - read every workspace in IndexedDB, including `.env` files (`webnoder-workspaces-v1`);
+  - read `localStorage`, including preview storage and settings;
+  - unregister or replace the service worker;
+  - open a same-origin frame of `/index.html`, which `trustedControlSource` treats as trusted, and drive the IDE.
+
+  The in-page preview, by contrast, is an opaque-origin `srcdoc` sandbox. Browser confirmation is planned for session 5, but the code path is unconditional.
+
+#### NTF-138 · `import { create } from 'webnoder/kernel'` throws in Node and bundlers, while TypeScript accepts it
+- **Severity:** S2 · **Category:** BUG
+- **Where:** `package.json` `exports["./kernel"]` (`types: ./o/embed/webnoder-kernel.d.ts`, `default: ./o/embed/webnoder-kernel.js`); `tools/consumer-smoke.mjs:19-26`
+- **What:**
+  - `./kernel` points at the classic IIFE bundle. It only assigns `window.WebNoderKernel` and has no `module.exports` or `export`.
+  - Its `types` entry is the same `.d.ts` that declares named ESM exports (`create`, `WorkspaceStore`, …).
+- **Evidence:**
+  - `node --input-type=module -e "import { create } from 'webnoder/kernel'"` gives `SyntaxError: Named export 'create' not found … is a CommonJS module`.
+  - The default import is `{}`.
+  - `tsc --strict --module nodenext` on the same import exits 0.
+  - The consumer smoke test counts `Object.keys(await import(s)).length`, which is 1 (`default`), so it passes.
+- **Why it matters:** The documented subpath fails at runtime with no type error. The test that should catch this ("Import every `exports` entry from Node") reports success. Only the root `webnoder` entry (`kernel.mjs`) works.
+
+#### NTF-139 · Anonymous `/login` requests can sign every user out (shared, evicting session store)
+- **Severity:** S2 · **Category:** SEC
+- **Where:** `o/embed/sso.mjs:174-187` (`createMemorySessionStore`), `:333-353` (`login` writes `tx:<state>`), `:274`
+- **What:**
+  - Every unauthenticated `GET /__webnoder__/auth/login` stores a 10-minute `tx:` record in the **same** store as the `sess:` records.
+  - When the store reaches `maxEntries` (default 100 000), it sweeps expired entries and then deletes the **oldest key**. That is usually a real user's session.
+  - Nothing limits the rate or the number of `tx:` records per client.
+- **Evidence:** With `maxEntries: 1000`, a session for "alice" was stored, followed by 1 000 `/login` requests. The result was `store size 1000 alice still signed in: false`.
+- **Why it matters:** About 100 000 cheap GETs (no IdP round-trip needed) log out every user of a single-instance deployment. The in-memory store is the default whenever `store` is omitted. `PRIVATE_REGISTRIES_AND_SSO.md:243` only says to use a shared store "for several" instances, so single-instance pilots will run with it.
+
+#### NTF-140 · Service-worker previews forward the IDE origin's real cookies, including HttpOnly SSO cookies, to project code
+- **Severity:** S2 · **Category:** SEC
+- **Where:** `o/site/coi-sw.js:954-957` (`reqHeaders = Object.fromEntries(request.headers)`); `o/site/index.html:34288-34290`, `:34416-34424` (`virtualFetch` passes `options.headers` through)
+- **What:**
+  - A request to `/__webnoder_preview__/<port>/…` is a same-origin request, so the browser attaches the origin's real cookies.
+  - The service worker copies every request header, including `Cookie`, into the message for the IDE tab. The tab passes them to the virtual server, appending the virtual jar on top.
+  - On an SDK host or an SSO-protected IDE, that means `__Host-webnoder-session` and any other first-party cookie.
+- **Why it matters:** The OIDC helper's guarantee that "Tokens never reach the browser: the browser only holds an opaque, HttpOnly session cookie" (`sso.mjs:17-18`) is defeated. `HttpOnly` keeps the cookie from page scripts, but here it is handed to whatever Express or Vite server code the workspace runs. That code can log it, write it to a file, or send it out through an allowed domain.
+
+#### NTF-141 · A claimed IDE tab may route its own requests to the virtual server for 30 minutes
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/site/coi-sw.js:504-526`, `:1015-1016`, `:1032-1051`
+- **What:**
+  - Preview requests claim `event.resultingClientId || event.clientId`. A subresource request has no resulting client, so the requesting document is claimed instead.
+  - The comment at lines 1036-1039 says the IDE tab "is itself claimed for routing". After that, every same-origin request from that tab is answered by the virtual server for `CLIENT_CLAIM_TTL` (30 minutes). That includes link navigations to `/docs/…` and `/compare/…`, and an SDK host's own `/api/…` calls.
+  - Only `/`, `/index.html` and `coi-sw.js` are exempt.
+- **Why it matters:** IDE links and host-application calls can return the user's dev-server output, or a 503 "Open the WebNoder IDE tab", instead of the real resource. When the IDE runs inside a larger app, host API traffic with real headers goes to workspace code. This needs reproduction in a browser in session 5 to confirm which requests trigger the claim.
+
+#### NTF-142 · Any site whose hostname starts with `p<digits>.` or `p<digits>-…` is taken over by preview routing
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/site/coi-sw.js:494-499` (`swSubdomainPort`), `:1023-1031`
+- **What:** The service worker treats every request to a hostname matching `/^p(\d{1,5})(?:-[a-z0-9-]+)?\./i` as a request for virtual port N, whatever the configured `previewOrigin`. The match isn't limited to the preview domain.
+- **Why it matters:** The worker can control a whole host application (`Service-Worker-Allowed: /`). An IDE or SDK host on a name like `p1.acme.com` or `p2-portal.acme.com` then has every page and API call (except `coi-sw.js`) sent to the virtual server, and the site breaks once the worker installs. The detection should use the configured preview origin pattern.
+
+#### NTF-143 · The service worker caches authenticated host pages and replays them offline, even after logout
+- **Severity:** S3 · **Category:** SEC
+- **Where:** `o/site/coi-sw.js:207-216`, `:254-260` (`storable`), `:284-305` (`navigation`), `:322-327` (install pre-caches `SCOPE_PATH`)
+- **What:**
+  - Every in-scope GET navigation with a 2xx response is stored unless it says `no-store`. Cookie-authenticated pages count, because only an `Authorization` header is excluded. `Cache-Control: private` is ignored.
+  - Offline, the stored page is matched with `ignoreSearch: true`, and `/index.html` or `/` is used as a fallback for any path.
+  - When the worker controls a host application at `/`, that is the host's signed-in HTML.
+- **Why it matters:** On shared or kiosk machines, signed-in pages, including account details, stay in Cache Storage after sign-out and are shown to the next person who loads the site while offline. Pages for different query strings are mixed up offline.
+
+#### NTF-144 · The service worker's cookie jar puts the query string into the default cookie path
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/site/coi-sw.js:440-452` (`swParseCookie`), `:847` (`path` includes `url.search`), `:983`; compare `webnoder-kernel-api.template.js:197-200` and `index.html` `previewCookieJar.parse`
+- **What:**
+  - The SDK and IDE jars strip `?…` before computing the default path. The service-worker jar doesn't.
+  - A `Set-Cookie` without `Path` on `POST /login?next=/app/home` gets the path `/login?next=/app`. That cookie is never sent again, because the lookup side does strip the query (line 484).
+  - There are now three hand-written cookie jars (template, `index.html` and `coi-sw.js`) with different rules. Only two of them understand `Domain`, `Secure` and `SameSite`.
+- **Why it matters:** Login flows that redirect with a `?next=`, `?redirect=` or OAuth `?code=` parameter lose their session cookie, but only in service-worker previews. That is hard to diagnose.
+
+#### NTF-145 · The preview WebSocket shim connects every localhost socket to the preview's own port, in every IDE tab
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/site/coi-sw.js:583` (`port: previewPort || Number(parsed.port) || 80`); `o/site/index.html:33179-33184`
+- **What:**
+  - When the page knows its preview port, `new WebSocket('ws://localhost:3001/socket')` is sent to the preview port (for example 5173) instead of 3001.
+  - The `webnoder-preview-ws` BroadcastChannel is handled by **every** ready IDE tab on the origin. Each one forwards `open`, `send` and `close` to its own kernel.
+- **Why it matters:** A Vite front end on 5173 talking to an API or socket server on 3001 can't connect in service-worker previews. With two IDE tabs open, one socket opens in two kernels and messages are duplicated or answered by the wrong project.
+
+#### NTF-146 · Inspector `fill` and `press` don't work like a user typing
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/site/coi-sw.js:777-786` (the inspector agent injected into service-worker previews); the `srcdoc` copy is in `preview-bridge.js` (session 4)
+- **What:**
+  - `fill` assigns `el.value = …` on the element and dispatches `input` and `change`. React's value tracker ignores an instance-level assignment, so `onChange` never runs and the state stays empty. The native setter from `HTMLInputElement.prototype` has to be used.
+  - `press` only dispatches synthetic `keydown` and `keyup`. They are untrusted events with no default action, so Enter doesn't submit a form, and no `keypress` or `beforeinput` is sent.
+  - `select` on a `<select>` sets `.value` without checking that the option exists.
+- **Why it matters:** The inspector is sold for automated testing and agent use (`act()` in API_REFERENCE). The most common target, a React form, can't be filled, and the result still reports `{ ok: true }`.
+
+#### NTF-147 · A preview page can call any other virtual port, with that port's HttpOnly cookies
+- **Severity:** S3 · **Category:** SEC
+- **Where:** `o/embed/webnoder-kernel-api.template.js:1131-1137` (WebSocket `open` takes `msg.port`), `:1156-1166` (bridge `request` takes `msg.port`), `:806-809` (`http()` attaches the port's jar including HttpOnly)
+- **What:**
+  - The preview bridge accepts a `port` on every `request` and WebSocket message. It isn't limited to the port the preview was mounted on.
+  - `http()` then adds that port's cookies, HttpOnly ones included, and returns the full response to the preview.
+- **Why it matters:** In a browser, `localhost:3000` and `localhost:4000` are different origins. A cross-origin call needs CORS, and HttpOnly cookies are never readable. Here, an app on one port can read authenticated responses from another app's server. That breaks the per-port isolation that `VirtualCookieJar` is meant to give, and makes previews pass CORS bugs that would fail in production.
+
+#### NTF-148 · Concurrent `run()` calls are accepted, and their output is attributed to the oldest command
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/embed/webnoder-kernel-api.template.js:1453-1466`; `API_REFERENCE.md:146`
+- **What:**
+  - Output from the kernel has no command id. The SDK credits all `stdout` and `stderr` to "the oldest pending" command.
+  - `run()` doesn't queue or reject a second call while one is pending. Background processes started with `&` also write into whichever command is pending.
+  - The docs say "Serialize foreground terminal commands", but the SDK doesn't enforce it.
+- **Why it matters:** `Promise.all([kernel.run('npm test'), kernel.run('node lint.js')])` returns mixed-up, misattributed output and no error. CI-style hosts and AI agents run commands in parallel by default.
+
+#### NTF-149 · `mountPreview()` and `reload()` hang forever after `stop()`
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/embed/webnoder-kernel-api.template.js:1194` (`await this._ready.promise`), `:545-550`
+- **What:**
+  - `stop()` replaces `_ready` with a fresh deferred that only resolves on a later `start()`.
+  - Everything else uses `_whenRunnable()`, which rejects at once when stopped. `mountPreview()` and `handle.reload()` instead await `_ready` directly, with no timeout, and show the loading screen ("Connecting virtual app…").
+- **Why it matters:** A host that stops the kernel (for example when switching projects) and reloads a mounted preview gets a spinner that never ends and a promise that never settles. It doesn't get `ERR_KERNEL_STOPPED`.
+
+#### NTF-150 · The fallback decompressor still waits for the iframe `load` event, the WebKit race the kernel frame already fixed
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/embed/webnoder-kernel-api.template.js:1542-1572` (`gunzipInSandbox`); compare `:470-495`
+- **What:**
+  - The kernel frame's handshake was moved to a `hello` message. The comment explains that keying on `load` lost the init "whenever an engine fired 'load' synchronously … or for the initial about:blank … (WebKit)".
+  - `gunzipInSandbox` is still keyed on `load`. It runs only when `DecompressionStream` is missing, which per the comment means Safari before 16.4 and Firefox before 113.
+  - When it fails, boot stalls for the 600-second timeout.
+- **Why it matters:** The fallback exists for older WebKit, the engine where this race was seen. If it hits, users wait 10 minutes before getting `ERR_ASSET_DECOMPRESS`.
+
+#### NTF-151 · `writeFetchResponse` never settles when the client disconnects during backpressure
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/embed/http-adapter.mjs:39-52` (line 47: `await new Promise(resolve => res.once('drain', resolve))`)
+- **What:** If `res.write()` returns `false` and the socket then closes, `drain` never fires. `onClose` cancels the reader, but the loop is stuck on the drain promise, so `writeFetchResponse` (and the middleware) never returns.
+- **Evidence:** A `node:http` server streamed 200 MiB through `writeFetchResponse`. The client paused and was destroyed after 300 ms. 2.5 s later the promise was still `pending`.
+- **Why it matters:** Every cancelled tarball download through the registry proxy leaks a pending promise and its closures. Under heavy installs, that is a slow memory leak on the customer's server.
+
+#### NTF-152 · The registry proxy refuses legacy package names that contain capital letters
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/embed/registry-proxy.mjs:19` (`PACKAGE_NAME`), `:229`
+- **What:** The name pattern only allows lowercase. npm still serves older packages with capitals (`JSONStream`, `Base64` and others), and they appear in many dependency trees.
+- **Evidence:** `GET /__webnoder__/registry/JSONStream` on the proxy returned **404** without contacting the upstream.
+- **Why it matters:** `npm install` of any project that depends, even transitively, on such a package fails behind the proxy, with a misleading "Not found".
+
+#### NTF-153 · The registry proxy buffers each package document in memory, does a full GET for HEAD, and drops ETags
+- **Severity:** S3 · **Category:** OPS
+- **Where:** `o/embed/registry-proxy.mjs:102`, `:154-183`
+- **What:**
+  - Every package document is read whole, up to `maxPackumentBytes` (default **64 MiB**), parsed, rewritten and serialised again for each request. There's no cache and no limit on concurrent requests.
+  - HEAD requests do the same full upstream GET.
+  - The rewritten response drops `etag` and is marked `private, no-store`, so `If-None-Match` never gives a 304.
+- **Why it matters:** Popular packages have multi-megabyte documents. One `npm install` asks for hundreds. A few users installing at the same time, or one script sending HEAD requests in a loop, can push the customer's Node process to gigabytes of memory, and every reinstall downloads everything again.
+
+#### NTF-154 · Host relay requests can make the page download a whole response with no size limit
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/embed/webnoder-kernel-api.template.js:971-973`, `:1423`
+- **What:**
+  - `_relayRegistryRequest` refuses responses above 512 MiB only when `Content-Length` says so, then calls `response.arrayBuffer()`.
+  - Chunked or compressed responses have no limit. The `host-fetch` relay calls `arrayBuffer()` with no check at all.
+  - Everything is buffered in the host page's memory before it is transferred.
+- **Why it matters:** A large tarball, or a hostile endpoint reachable through the relay (see NTF-135), can crash the host tab. That takes the customer's whole IDE page down, not just the sandbox.
+
+#### NTF-155 · The `network` option isn't documented, and the doc reference points to a section that doesn't exist
+- **Severity:** S3 · **Category:** DOCS
+- **Where:** `API_REFERENCE.md:43` ("see EMBEDDING network policy"); `EMBEDDING.md` (no such section); `o/embed/webnoder-kernel-api.template.js:74-87`, `:1396-1432`
+- **What:**
+  - Neither `EMBEDDING.md` nor any other doc explains `allowedFetchDomains`, `corsProxy` (including its `{url}` template and the relative-path form) or `useHostProxy`.
+  - In the code, `useHostProxy: true` with an **empty** `allowedFetchDomains` lets workspace code make the host page fetch **any** `https://` URL (line 1408 only filters when the list is non-empty).
+  - `allowedFetchDomains` rules containing a port pass validation (`:79`) but never match `hostname` (`:1409`).
+- **Why it matters:** Security reviewers can't learn what the defaults allow. A host that turns on the proxy without a list has opened an unrestricted fetch relay from its origin.
+
+#### NTF-156 · The Node middleware sends COEP `require-corp` to every route of the host app by default
+- **Severity:** S3 · **Category:** UX
+- **Where:** `o/embed/shared.mjs:32`, `o/embed/server.mjs:22-31`, `o/embed/vite.mjs:14-28`
+- **What:**
+  - `createWebNoderMiddleware()` and the Vite plugin apply COOP `same-origin` and COEP `require-corp` to every path unless `exclude` is given.
+  - `credentialless` is opt-in, even though the service worker itself prefers it outside WebKit (`coi-sw.js:242-247`).
+- **Why it matters:** Mounted into an existing app as the docs suggest, it breaks third-party images, YouTube or Stripe embeds, analytics, and OAuth popups (COOP cuts the `window.opener` link) on pages that have nothing to do with the IDE. The breakage shows up far from its cause.
+
+#### NTF-157 · The kernel is served at an unversioned URL that browsers may cache for 5 minutes, so the page and kernel can be different versions after a deploy
+- **Severity:** S3 · **Category:** OPS
+- **Where:** `o/embed/shared.mjs:72`, `:127` (`public, max-age=300` for `/__webnoder__/webnoder-kernel.js`); `o/site/coi-sw.js:307-320` (stale-while-revalidate for in-scope scripts)
+- **What:**
+  - The kernel URL has no version or hash, and HTTP caches may keep it for 300 s.
+  - Inside the worker's scope, scripts are also served stale-while-revalidate: the first load after a deploy always gets the old script, while navigations are network-first and get the new HTML.
+- **Why it matters:** After an upgrade, users run a new host page against an old kernel, or the reverse, until a second reload. Protocol changes between releases (message types, `init` fields) then fail as random boot errors.
+
+#### NTF-158 · `createWebAssetResponse` rebuilds its file cache on every call
+- **Severity:** S4 · **Category:** OPS
+- **Where:** `o/embed/server.mjs:44-45`; `o/embed/shared.mjs:65-82`
+- **What:**
+  - Each call creates a new `createAssetHandler`, so its in-memory cache is always empty. Every kernel request runs `fs.statSync` and then `fs.readFileSync` of the 7.7 MB bundle.
+  - Those calls are synchronous and block the event loop.
+- **Why it matters:** Hosts that use the Fetch-style helper (Next route handlers, Hono, Remix) re-read 7.7 MB from disk and block the event loop on every page load.
+
+#### NTF-159 · Packaging metadata is incomplete, and there's no global type for `window.WebNoderKernel`
+- **Severity:** S4 · **Category:** OPS
+- **Where:** `package.json` (no `type`, `main`, `module`, `types` or `sideEffects`); `o/embed/webnoder-kernel.d.ts` (no `declare global`)
+- **What:**
+  - Tools that don't read `exports` find no entry point or types. That includes older Jest and ts-node setups, `moduleResolution: node`, and some CDNs and linters.
+  - Without `sideEffects`, bundlers can't drop unused adapters. With it they might drop the IIFE, so it should be declared explicitly either way.
+  - The documented script-tag usage (`<script src="/__webnoder__/webnoder-kernel.js">` and then `window.WebNoderKernel.create`) has no typing at all.
+- **Why it matters:** TypeScript users of the script-tag integration, which is the one EMBEDDING leads with, have to write their own declarations. Older toolchains fail to resolve the package.
+
+#### NTF-160 · The service worker takes over open tabs immediately on update
+- **Severity:** S4 · **Category:** OPS
+- **Where:** `o/site/coi-sw.js:322-340`, `:363`
+- **What:**
+  - `install` always calls `skipWaiting()` and `activate` calls `clients.claim()`, so a new worker replaces the old one under running IDE tabs mid-session.
+  - That makes the `skip-waiting` control message pointless.
+- **Why it matters:** An open tab keeps its old page script, which now talks to the new worker. Preview routing or cookie-state formats that change between versions break until the user reloads, and nothing tells them to.
+
+#### NTF-161 · The SDK inspector accepts replies from any window
+- **Severity:** S4 · **Category:** SEC
+- **Where:** `o/embed/webnoder-kernel-api.template.js:1654-1672`
+- **What:**
+  - Besides its private `MessageChannel`, `_sendOnce` also listens on the host `window` for `webnoder-inspect-response` messages.
+  - It doesn't check `event.source`. Request ids are sequential (`ins-1`, `ins-2`, …).
+- **Why it matters:** Any other frame on the host page (ads, widgets, a second preview) can answer inspector queries with forged DOM, console or error data. Agents and test runners that trust `inspector.errors()` can be told that a broken page is clean.
+
+#### NTF-162 · `WebNoderErrorCode` is a closed list, but kernel errors pass other codes through
+- **Severity:** S4 · **Category:** TYPE
+- **Where:** `o/embed/webnoder-kernel.d.ts:88-136`; `o/embed/webnoder-kernel-api.template.js:1361`, `:1500`; `API_REFERENCE.md:496`
+- **What:**
+  - Host-request and HTTP errors take `message.error.code` straight from the runtime. That includes `ENOSPC`, which `API_REFERENCE.md:496` tells hosts to handle, `ENOENT`, `EADDRINUSE` and others.
+  - None of these are in the union, so `switch (error.code)` can't name them without a cast.
+- **Why it matters:** The type says these codes can't happen. Exhaustive handling written against it misses real failures.
+
+#### NTF-163 · Smaller typing and comment drift in the kernel API
+- **Severity:** S4 · **Category:** TYPE
+- **Where:** `o/embed/webnoder-kernel.d.ts:294`; `o/embed/webnoder-kernel-api.template.js:370-381`; `:1627-1630`
+- **What:**
+  - `WebNoderHttpOptions = RequestInit & { timeoutMs }` advertises `redirect`, `mode`, `cache`, `integrity`, `keepalive` and `referrer`, which `http()` silently ignores. Only `method`, `headers`, `body`, `signal` and `credentials: 'omit'` are used.
+  - The constructor's doc comment lists 8 options. It omits `registries`, `storageNamespace`, `profiler`, `hostFetch` and `loading`.
+  - `PreviewInspector.attach()` accepts ports above 65535, which `_send()` then refuses.
+- **Why it matters:** Small things, but they're exactly what IDE integrators read first.
+
+#### NTF-164 · The JWT verifier tries only the first matching key when a token has no `kid`
+- **Severity:** S4 · **Category:** BUG
+- **Where:** `o/embed/sso.mjs:125-141`
+- **What:** With no `kid`, every key of the right type is a candidate, but only `candidates[0]` is tried. During key rotation, when the JWKS holds both the old and new keys, valid tokens signed with the second key fail as `ERR_JWT_SIGNATURE`.
+- **Why it matters:** Some edge proxies and in-house IdPs don't send `kid`. Sign-in breaks for the length of every rotation.
+
+#### NTF-165 · Starting sign-in in two tabs makes the first one fail
+- **Severity:** S4 · **Category:** UX
+- **Where:** `o/embed/sso.mjs:309`, `:351`, `:362-364`
+- **What:** The state cookie has one fixed name (`webnoder-session-tx`), so a second `/login` overwrites the first. Finishing the first tab's sign-in then shows "the sign-in request expired or was started in another browser".
+- **Why it matters:** Users often open several IDE links at once after their session expires. The message wrongly blames "another browser".
+
+#### NTF-166 · Logout works over a plain GET
+- **Severity:** S4 · **Category:** SEC
+- **Where:** `o/embed/sso.mjs:400-424`, `:433`
+- **What:**
+  - POST logout checks `Origin`, but `GET /__webnoder__/auth/logout` ends the session with no check.
+  - The session cookie is `SameSite=Lax`, so a cross-site top-level link or redirect is enough to log the user out, and also end the IdP session (`idpLogout` defaults to true).
+- **Why it matters:** This is a nuisance-level CSRF, but it can throw away unsaved IDE state in other tabs. Most frameworks accept logout by POST only.
+
+#### NTF-167 · The `verify` script doesn't check the generated kernel for drift
+- **Severity:** S4 · **Category:** OPS
+- **Where:** `package.json:25` (`verify`), `:26`, `:37`; `.github/workflows/release-candidate.yml:33`
+- **What:**
+  - `build-embed.mjs --check` runs in `build:check` and `deploy:stage`, but not in `verify`. The release-candidate workflow runs only `verify` before packaging.
+  - The runtime-verify workflow does cover it, through `deploy:stage`.
+- **Why it matters:** A release candidate can be built from a template that no longer matches the shipped `webnoder-kernel.js` if the other workflow didn't run on that commit.
+
+#### NTF-168 · The same logic is maintained by hand in several places
+- **Severity:** S4 · **Category:** OPS
+- **Where:** `o/embed/vite.mjs:14-28` vs `o/embed/server.mjs:18-40`; cookie jars in `webnoder-kernel-api.template.js:178-275`, `index.html` (`previewCookieJar`) and `coi-sw.js:435-493`; the inspector agent in `coi-sw.js:663-807` and `preview-bridge.js`; `basePath` normalisation in `shared.mjs:24` vs `registry-proxy.mjs`
+- **What:** None of these copies are generated from a shared source. Unlike the boot screen, they aren't guarded by `sync-embedded --check`, and they have already drifted (NTF-144).
+- **Why it matters:** Each fix has to be made several times, and it's easy to miss one.
+
+#### NTF-169 · Preview ids and tokens use `Math.random()`
+- **Severity:** S4 · **Category:** SEC
+- **Where:** `o/embed/webnoder-kernel-api.template.js:400` (`previewSessionId`), `:1098` (bridge token); `o/site/coi-sw.js:69`, `:569`
+- **What:** The wildcard preview subdomain label and the preview bridge token come from `Math.random()`, which isn't a cryptographic generator. Web Crypto is available everywhere these run.
+- **Why it matters:** The label is the only thing separating preview origins (`p3000-<id>.preview.example.com`). The token's job is to authenticate bridge messages. Both should be unguessable.
+
+#### NTF-170 · The inspector writes attributes into the app's DOM
+- **Severity:** S4 · **Category:** BROWSER
+- **Where:** `o/site/coi-sw.js:715-722` (`insInteractive` sets `data-webnoder-ref`)
+- **What:** Listing interactive elements adds `data-webnoder-ref="eN"` to each one. The app's MutationObservers, snapshot tests and `outerHTML` all see the change, and the inspector's own `mutationVersion` goes up.
+- **Why it matters:** Inspecting a page changes it. The refs could be kept in a WeakMap instead.
+
+#### NTF-171 · A missing exit code is reported as success
+- **Severity:** S4 · **Category:** BUG
+- **Where:** `o/embed/webnoder-kernel-api.template.js:1491-1493`
+- **What:** `Number(message.code) || 0` turns `undefined`, `null`, `NaN` or a signal-only exit into `code: 0`.
+- **Why it matters:** A process killed by a signal, or a protocol mismatch, looks like a clean exit to CI-style hosts.
+
+#### NTF-172 · The registry proxy builds tarball links from the request's Host header, and uses deprecated APIs
+- **Severity:** S4 · **Category:** SEC
+- **Where:** `o/embed/registry-proxy.mjs:165`, `:24`; `o/embed/http-adapter.mjs:19-24`
+- **What:**
+  - Without `publicOrigin`, rewritten tarball URLs use `new URL(request.url).origin`. That comes from `Host`, or from `X-Forwarded-Host` with `trustProxy`, and neither is checked against an allowlist.
+  - The responses are `private, no-store`, so shared caches shouldn't store a poisoned copy. A misconfigured CDN or proxy that ignores that would still serve links to an attacker's host.
+  - Line 24 uses the deprecated `escape`/`unescape` for base64url.
+- **Why it matters:** This is defence in depth: `publicOrigin` should be required, or at least recommended in the docs, whenever `trustProxy` is set.
