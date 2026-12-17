@@ -10,7 +10,7 @@ tree, and then runs the framework's own API inside the worker runtime.
 | --- | --- |
 | matrix generated | 2026-12-04T21:02:52.000Z |
 | harness Node | v22.22.3 |
-| runtime version string | v22.22.3-webnoder |
+| runtime version string | v22.22.3+webnoder |
 | rows passed | 43 / 43 |
 | total packages installed | 2282 |
 

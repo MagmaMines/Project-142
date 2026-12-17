@@ -1,7 +1,7 @@
 /** Explicit SDK distribution allowlist. No source workers, credentials, caches,
  * node_modules or repository metadata are copied into the candidate package. */
 export const sdkFiles = [
-  'o/embed/webnoder-kernel.js', 'o/embed/kernel.mjs', 'o/embed/webnoder-kernel.d.ts',
+  'o/embed/webnoder-kernel.js', 'o/embed/kernel.mjs', 'o/embed/kernel.cjs', 'o/embed/webnoder-kernel.d.ts',
   'o/embed/shared.mjs', 'o/embed/vite.mjs', 'o/embed/vite.d.ts',
   'o/embed/next.mjs', 'o/embed/next.d.ts', 'o/embed/server.mjs', 'o/embed/server.d.ts',
   'o/embed/http-adapter.mjs', 'o/embed/http-adapter.d.ts', 'o/embed/sso.mjs', 'o/embed/sso.d.ts',

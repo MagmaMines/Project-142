@@ -113,7 +113,7 @@ export function createJwtHeaderAuth(options: JwtHeaderAuthOptions): JwtHeaderAut
 export function cloudflareAccess(options: { teamDomain: string; audience: string } & Partial<JwtHeaderAuthOptions>): JwtHeaderAuth;
 export function googleIap(options: { audience: string } & Partial<JwtHeaderAuthOptions>): JwtHeaderAuth;
 export function createJwtVerifier(options: { jwksUri?: string; resolveJwksUri?: () => Promise<string>; issuer?: string; audience?: string | string[]; algorithms?: string[]; clockToleranceSeconds?: number; maxTokenAgeSeconds?: number; fetch?: typeof fetch; now?: () => number }): JwtVerifier;
-export function createMemorySessionStore(options?: { maxEntries?: number }): SessionStore & { readonly size: number };
+export function createMemorySessionStore(options?: { maxEntries?: number; maxPendingLogins?: number }): SessionStore & { readonly size: number };
 export function decodeJwt(token: string): { header: Record<string, any>; payload: Record<string, any>; signingInput: string; signature: Uint8Array };
 export function base64UrlEncode(bytes: Uint8Array | ArrayBuffer): string;
 export function base64UrlDecode(text: string): Uint8Array;

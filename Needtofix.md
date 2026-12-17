@@ -60,10 +60,23 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
 | 2 | SDK: `o/embed/*` (kernel API template, ESM entry, types, adapters, SSO, workspace store), service worker `o/site/coi-sw.js` | **done**: 20 files, NTF-135–172 (first three S1). Browser confirmation of NTF-135, 137, 141 and 145 moves to session 5 |
 | 3 | Runtime part 1: `o/runtime/worker-runtime.js` lines 1–13,000 | **done**: NTF-173–199 (2 S2). Lines 1–2,922 and the security-relevant blocks read line by line; the rest mapped by section and checked with about 300 Node-vs-runtime probes. Browser confirmation of NTF-173 and 178 moves to session 5 |
 | 4 | Runtime part 2: `worker-runtime.js` 13,000–end; `frame-kernel.js`, `preview-bridge.js`, `stream-kit.js`, installer, other runtime files | **done**: NTF-200–222 (3 S2). `preview-bridge.js`, `api.js`, compat data, `o/netlify.toml` read in full; the rest by security-relevant reading, section map and about 400 probes. The ranges still to read line by line are listed in the session-4 method note and move to session 5, with browser confirmation of NTF-213 and 215 |
-| 5 | IDE: `o/site/index.html` (the hand-written UI around the embedded runtime) used in browsers, plus the examples walkthrough carried over from session 1 and browser confirmation of NTF-129, 135, 137, 141, 145, 173, 178, 213 and 215; the `worker-runtime.js` ranges and partly read runtime files left by session 4; `o/compat/*`, fixtures, templates; `tools/*` | not started |
+| 5 | **Changed by the owner to a fix session** ("fix everything"). The IDE audit and browser confirmations move to session 6 | **done**: 18 findings fixed (16 fully, NTF-204 and NTF-205 partly), each with regression tests in `WebNoder/test/needtofix-fixes.test.mjs`; see the session-5 summary |
 | 6 | Tests (`test/**`), third-party and licensing material, a competitor review (WebContainers, NodePod), final consolidation and ranking | not started |
 
 ## Summary (updated each session)
+
+### After session 5 (fix session): 18 of 222 findings fixed
+
+The owner turned session 5 into a fix session. Fixed, with a regression test for each in `WebNoder/test/needtofix-fixes.test.mjs` (plus updated `registry-proxy`, `sw-preview`, `sso` and `shell` tests):
+
+- **Security (S1):** NTF-135, NTF-136, NTF-137.
+- **Security (S2):** NTF-009, NTF-139, NTF-140, NTF-173, NTF-200.
+- **Bugs and compatibility (S2):** NTF-017, NTF-093, NTF-132, NTF-138, NTF-174, NTF-201, NTF-202.
+- **Shell (S3):** NTF-203 fully; NTF-204 and NTF-205 mostly (each finding's **Status** line lists what is left).
+
+The session-3/4 bash differential (177 shell lines) went from 58 differences to 31, and a 40-script sed differential matches GNU sed exactly. The remaining differences are missing programs (`awk`, `od`), bash-only syntax (brace expansion, arrays, process substitution, `(( ))`) and harness artefacts (paths, stderr colouring). Result: 670 tests, 669 pass; the one failure is the browser-evidence check, which needs the CI browser matrix to be re-run because the SDK bundle changed.
+
+Not fixed yet (top of the list for the next session): NTF-016 (signing, SBOM, provenance), NTF-022, NTF-034 and NTF-049 (loopback preview), NTF-041 (AsyncLocalStorage propagation), NTF-047 and NTF-048 (framework support), NTF-061 (browser evidence for Safari, branded and mobile browsers), and the S2 documentation findings.
 
 ### After session 4: 222 findings (S1 3 · S2 30 · S3 105 · S4 84)
 
@@ -764,6 +777,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-009 · No HSTS and no framing protection on the hosted site
 - **Severity:** S2 · **Category:** SEC
+- **Status:** ✅ fixed in session 5. `Content-Security-Policy: frame-ancestors 'self'`, `X-Frame-Options: SAMEORIGIN` and HSTS (1 year) on every route in all three `netlify.toml` files and the generated `_headers`.
 - **Where:** `netlify.toml:13-22`; IDE CSP `o/site/index.html:8`
 - **What:**
   - The IDE sets its CSP through `<meta http-equiv>` only.
@@ -828,6 +842,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-017 · `bootTimeoutMs` defaults to 10 minutes
 - **Severity:** S2 · **Category:** UX
+- **Status:** ✅ fixed in session 5. `bootTimeoutMs` now defaults to 120 000 ms (2 min); docs and types updated.
 - **Where:** `WebNoder/API_REFERENCE.md:40`; `o/embed/webnoder-kernel-api.template.js:379-386,468`
 - **What:**
   - When a host page's CSP blocks the srcdoc bootstrap, `whenReady()` hangs for **600 s** before `ERR_KERNEL_BOOT_TIMEOUT` fires.
@@ -1461,6 +1476,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-093 · A workspace can grow larger than a backup can hold
 - **Severity:** S2 · **Category:** BUG / UX (verify in session 2)
+- **Status:** ✅ fixed in session 5. Kernel backups, restores and `WorkspaceStore` use a large budget (384 MiB, 256 MiB per file, 40 000 entries, matching the runtime's per-file and entry caps); the standalone helpers keep the 64 MiB default unless `{ limits: 'max' }` is passed. `WORKSPACE_RECOVERY.md` documents the remaining > 384 MiB case.
 - **Where:** `WORKSPACE_RECOVERY.md:113-116` against `PERFORMANCE_REPORT.md:54-55`
 - **What:**
   - Checkpoints are capped at **64 MiB in total and 16 MiB per file**, with base64 overhead counted, so the real binary limit is about 12 MiB per file.
@@ -1848,6 +1864,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-132 · `process.version` is `v22.22.3-webnoder`, which semver reads as a pre-release, so version checks fail
 - **Severity:** S2 · **Category:** BUG / COMP
+- **Status:** ✅ fixed in session 5. `process.version` is `v22.22.3+webnoder` (semver build metadata, so `>=18` / `^22` match). Docs and compat reports updated.
 - **Where:** `o/runtime/worker-runtime.js:2631` (`version:'v22.22.3-webnoder'`); disclosed in `GUIDE.md:426-428`
 - **What:**
   - Under semver, `-webnoder` is a **pre-release tag**, and pre-releases never satisfy ordinary ranges.
@@ -1890,6 +1907,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-135 · Workspace code can read any page on the host's origin, with the user's cookies, through the registry relay
 - **Severity:** S1 · **Category:** SEC
+- **Status:** ✅ fixed in session 5. The relay, frame kernel and worker `registryBaseFor` all compare the normalised URL and never use the origin fallback for the embedding page's origin.
 - **Where:** `o/embed/webnoder-kernel-api.template.js:940-975` (`_relayRegistryRequest`), `:119-123` (relay selection); `o/runtime/frame-kernel.js:1102-1124`; `o/runtime/worker-runtime.js:20194-20206`, `:25808`
 - **What:**
   - The recommended setup is `registries: { default: '/__webnoder__/registry/' }` (`EMBEDDING.md:281`, `API_REFERENCE.md:355`, `PRIVATE_REGISTRIES_AND_SSO.md:72`). It turns the host page's own origin into a relay base.
@@ -1901,6 +1919,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-136 · The registry proxy's tarball route fetches any path on the registry host with the server's service token
 - **Severity:** S1 · **Category:** SEC
+- **Status:** ✅ fixed in session 5. Tarball ids are HMAC-signed (`tarballSecret` ≥ 32 chars or a random secret) and verified before proxying.
 - **Where:** `o/embed/registry-proxy.mjs:185-206` (`serveTarball`), `:226-227` (route); `API_REFERENCE.md:375`
 - **What:**
   - `/-/t/<n>/<base64url>` decodes an arbitrary URL. The only check is that its **origin** equals the upstream origin (or a listed `tarballOrigins` entry). The path isn't checked to be under the registry path, or to be a tarball at all.
@@ -1915,6 +1934,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-137 · "Open preview in another tab" runs untrusted project code with the IDE origin's full privileges on deployed sites
 - **Severity:** S1 · **Category:** SEC
+- **Status:** ✅ fixed in session 5. The cross-tab service-worker preview only runs on loopback hosts (`isLoopbackHost()`).
 - **Where:** `o/site/index.html:33222-33232` (`canUseSwCrossTab`, `swPreviewEnabled`), `:34192-34210` (the ↗ button), `:34883-34884`; `o/site/coi-sw.js:395-400`, `:949-1000`, `:1009-1021`
 - **What:**
   - The coi-sw.js header says same-origin preview is used on "loopback builds only … deliberately not what the deployed IDE uses for untrusted code".
@@ -1930,6 +1950,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-138 · `import { create } from 'webnoder/kernel'` throws in Node and bundlers, while TypeScript accepts it
 - **Severity:** S2 · **Category:** BUG
+- **Status:** ✅ fixed in session 5. `exports["./kernel"]` has `import` (`kernel.mjs`) and `require` (new `kernel.cjs`) conditions; the consumer smoke test now checks for the named `create` export and `require()`.
 - **Where:** `package.json` `exports["./kernel"]` (`types: ./o/embed/webnoder-kernel.d.ts`, `default: ./o/embed/webnoder-kernel.js`); `tools/consumer-smoke.mjs:19-26`
 - **What:**
   - `./kernel` points at the classic IIFE bundle. It only assigns `window.WebNoderKernel` and has no `module.exports` or `export`.
@@ -1943,6 +1964,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-139 · Anonymous `/login` requests can sign every user out (shared, evicting session store)
 - **Severity:** S2 · **Category:** SEC
+- **Status:** ✅ fixed in session 5. Pending logins have their own map capped by `maxPendingLogins` (default 10 000), so anonymous `/login` traffic cannot evict sessions.
 - **Where:** `o/embed/sso.mjs:174-187` (`createMemorySessionStore`), `:333-353` (`login` writes `tx:<state>`), `:274`
 - **What:**
   - Every unauthenticated `GET /__webnoder__/auth/login` stores a 10-minute `tx:` record in the **same** store as the `sess:` records.
@@ -1953,6 +1975,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-140 · Service-worker previews forward the IDE origin's real cookies, including HttpOnly SSO cookies, to project code
 - **Severity:** S2 · **Category:** SEC
+- **Status:** ✅ fixed in session 5. Service-worker previews strip the `Cookie` header unless the preview runs on its own subdomain.
 - **Where:** `o/site/coi-sw.js:954-957` (`reqHeaders = Object.fromEntries(request.headers)`); `o/site/index.html:34288-34290`, `:34416-34424` (`virtualFetch` passes `options.headers` through)
 - **What:**
   - A request to `/__webnoder_preview__/<port>/…` is a same-origin request, so the browser attaches the origin's real cookies.
@@ -2218,6 +2241,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-173 · Without native WebCrypto, `crypto.subtle` AES-GCM ignores the IV and isn't AES-GCM at all
 - **Severity:** S2 · **Category:** SEC
+- **Status:** ✅ fixed in session 5. The fallback AES-GCM delegates to the runtime's real `createCipheriv`/`createDecipheriv` (IV, AAD, tag length, `OperationError` on tamper).
 - **Where:** `o/runtime/worker-runtime.js:435-635` (the pure-JS AES-GCM), `:637` (`browserSubtle`), `:643` (installed as the global `crypto.subtle`)
 - **What:**
   - When `crypto.subtle` is missing (an insecure context, which is the "degraded HTTP" mode the GUIDE describes, or a worker without it), the runtime builds a fallback `SubtleCrypto`. Line 643 then **installs it as the global `crypto.subtle`**, so application code and libraries (jose, Next's Server Actions key, anything that encrypts) use it without knowing.
@@ -2235,6 +2259,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-174 · `readable.setEncoding()` decodes every stream through one shared UTF-8 decoder: wrong encodings, and streams corrupt each other's text
 - **Severity:** S2 · **Category:** BUG
+- **Status:** ✅ fixed in session 5. Each stream has its own `StringDecoder` (base64/hex carry, flushed at end); `setEncoding` validates and re-decodes buffered data.
 - **Where:** `o/runtime/worker-runtime.js:12` (`const … td = new TextDecoder()`), `:1412` (`ch=td.decode(ch,{stream:true})` in `Readable.push`), `:1455` (`setEncoding` only stores the name)
 - **What:**
   - `setEncoding(enc)` records `enc`, but `push()` decodes every chunk with the module-wide UTF-8 `TextDecoder` in streaming mode. As a result:
@@ -2512,6 +2537,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-200 · ECDH accepts public keys that are not on the curve (invalid-curve attack)
 - **Severity:** S2 · **Category:** SEC
+- **Status:** ✅ fixed in session 5. ECDH checks the curve equation, coordinate bounds and compressed/hybrid parity and throws `ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY`.
 - **Where:** `o/runtime/worker-runtime.js:13467-13469` (`_decodePoint`), used by `computeSecret` (`:13503`)
 - **What:**
   - Only compressed points (`02`/`03`) are checked. Uncompressed (`04`) and hybrid (`06`/`07`) points are decoded and used without checking that they lie on the curve, and the hybrid parity bit is never checked.
@@ -2521,6 +2547,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-201 · Program output is silently cut: 32 KiB per write, and child-process pipes lose data
 - **Severity:** S2 · **Category:** BUG
+- **Status:** ✅ fixed in session 5. Output is queued at 512 KiB/s in 32 KiB messages instead of being truncated; piped output is never dropped; `done` is delivered after the output.
 - **Where:**
   - worker: `o/runtime/worker-runtime.js:421` (`emitOutput`: `String(value).slice(0,32768)`, then a 128 KiB-per-second budget);
   - kernel: `o/runtime/frame-kernel.js:680-700` (`emitOutput(actor, …)`: `slice(0, 32768)` again, and `if (++actor.outputMessages > 256) return;`).
@@ -2534,6 +2561,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-202 · `find` ignores `-name`, `-type` and `-maxdepth`, so `find … | xargs rm` deletes everything
 - **Severity:** S2 · **Category:** BUG
+- **Status:** ✅ fixed in session 5. `find` rewritten: multiple roots, `-name/-iname/-path/-ipath/-type/-maxdepth/-mindepth/-empty`, `!`/`-a`/`-o`/parentheses, `-print/-print0/-delete`, `-exec … ;` and `-exec … +`; unknown predicates are errors.
 - **Where:** `o/runtime/worker-runtime.js:23562-23583` (`case 'find'`), `:22334` (`parseFlags`); `USAGE.find` at `:22370` documents the three options.
 - **What:**
   - `parseFlags` treats a single-dash word as a cluster of one-letter flags, so `-name` becomes `-n -a -m -e`. `values.name`, `values.type` and `values.maxdepth` are never set, and the pattern argument is ignored.
@@ -2546,6 +2574,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-203 · POSIX parameter expansion (`${VAR:-default}`, `${VAR%.ext}`, `${#VAR}`, `${VAR:?msg}`) is left as literal text
 - **Severity:** S3 · **Category:** BUG / DOCS
+- **Status:** ✅ fixed in session 5. Parameter operators `${#V} ${V:-} ${V:=} ${V:?} ${V:+} ${V%} ${V%%} ${V#} ${V##} ${V:off:len} ${V/p/r} ${V//p/r}`, `$RANDOM`.
 - **Where:** `o/runtime/worker-runtime.js:21756-21770` (`expandVariables` only matches `${NAME}`, `${1}`, `${#}`, `${@}`, `${*}`); header comment `:21740` ("Supports quoting, parameter expansion, …"); `GUIDE.md:157`.
 - **What:**
   - Any `${…}` with an operator is passed through unchanged: `X=; echo "${X:-def}"` prints `${X:-def}` (bash: `def`).
@@ -2556,6 +2585,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-204 · Shell commands silently do the wrong thing: `env VAR=x cmd` doesn't run `cmd`, `tail -n +N`, `xargs -I`, and unknown flags are accepted
 - **Severity:** S3 · **Category:** BUG
+- **Status:** ✅ fixed in session 5 (partly). `env -i/-u/NAME=v cmd`, `head -n -N`, `tail -n +N`, `-c` byte counts, `wc -l` counts newlines, `xargs -0/-n/-I/-d` with quoting, a real `sed` (addresses, ranges, `p d q n N h H g G x y a i c = l b t T`, BRE/ERE, `-n -E -s -i[SUFFIX] -f`), `grep -o -A -B -C -m -x -L -H --include/--exclude` with `./`-relative `-r` paths, `sort -t -k -h -V -s -o`, `cut -c/-b/--complement`, `ls -t -r -S -d -p`, plain one-per-line `ls` when piped, `ls` exit 2, verbose/no-clobber flags for `cp mv rm mkdir ln`, `tac rev paste yes readlink`, `stat -c`, `date -u -d +FORMAT`, `printf %b %q %e %g`. Unknown options are rejected (status 1, `ls`/`grep`/`sort` 2) for `ls cat wc grep sort uniq cut tr tee du mkdir rm rmdir cp mv ln sed stat`. Still missing: `awk`, `od`, `pushd/popd`, `alias`.
 - **Where:** `o/runtime/worker-runtime.js:23863` (`case 'env'` prints the environment and ignores its arguments), `:23271` (`head`/`tail`), `:23826` (`xargs`), `:22334` (`parseFlags` accepts any flag).
 - **What:** Every case below ran in bash and in the runtime shell. Each exits 0 or gives plausible output instead of an error:
 
@@ -2577,6 +2607,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-205 · Shell syntax gaps beyond the documented list: trailing comments, field splitting, arithmetic, `trap`
 - **Severity:** S3 · **Category:** BUG / DOCS
+- **Status:** ✅ fixed in session 5 (partly). Field splitting of unquoted expansions (IFS, including non-blank IFS), `"$@"` as separate fields, empty unquoted expansions dropped, tilde expansion, trailing `#` comments, full arithmetic (`?:`, assignments, `++/--`, `**`, hex/octal), `NAME+=value`, `let`, `trap … EXIT` in `sh`/`bash` children, `export NAME`, `test`/`[`/`[[` with `! ( ) -a -o`, `<`/`>`, `-nt/-ot/-ef`, globbing and `=~` in `[[`, integer errors (status 2), `/dev/null` and `/dev/stdin` as inputs, `$SHELL`. Still missing: brace expansion, arrays, process substitution, `(( … ))` commands.
 - **Where:** `o/runtime/worker-runtime.js:21772` (`splitArgs`), `:22837` (`shellScriptText` strips only whole-line comments), `:22876` (`evaluateArithmetic`); `GUIDE.md:155-195`.
 - **What:**
   - **Comments:** `echo ok # trailing comment` prints `ok # trailing comment`, and `echo a; # c ; echo b` fails with `Unknown command: #`. The GUIDE says comments are supported.

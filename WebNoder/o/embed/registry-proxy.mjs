@@ -27,6 +27,36 @@ function unb64url(text) {
   const value = text.replace(/-/g, '+').replace(/_/g, '/');
   return decodeURIComponent(escape(atob(value + '='.repeat((4 - (value.length % 4)) % 4))));
 }
+/* Tarball ids are signed so the proxy only fetches URLs it wrote into a
+ * packument itself (NTF-136): a forged id cannot point the service token at
+ * another repository or at the registry's management API. */
+async function hmacKey(secret) {
+  const raw = typeof secret === 'string' ? new TextEncoder().encode(secret) : secret;
+  return globalThis.crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+}
+async function signTarball(key, index, name, href) {
+  const mac = new Uint8Array(await globalThis.crypto.subtle.sign('HMAC', key, new TextEncoder().encode(index + '\n' + name + '\n' + href)));
+  let bin = '';
+  for (let i = 0; i < 18; i++) bin += String.fromCharCode(mac[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function timingSafeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+/** The package a standard npm tarball path belongs to (`<base><name>/-/<file>.tgz`), or null. */
+function tarballPackageName(target, upstreamUrl) {
+  const basePathname = new URL(upstreamUrl).pathname;
+  if (target.search || target.hash || !target.pathname.startsWith(basePathname)) return null;
+  const match = /^((?:@[^/]+\/)?[^/@][^/]*)\/-\/(?:@[^/]+\/)?[^/]+\.tgz$/.exec(target.pathname.slice(basePathname.length));
+  if (!match) return null;
+  let name;
+  try { name = decodeURIComponent(match[1]).toLowerCase(); } catch { return null; }
+  if (name.length > 214 || !PACKAGE_NAME.test(name) || name.split('/').some(part => part === '.' || part === '..')) return null;
+  return name;
+}
 function isLoopback(hostname) { return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(String(hostname).toLowerCase()); }
 
 function normaliseUpstream(value, label) {
@@ -85,6 +115,7 @@ async function readLimited(response, limit) {
  * @param {Function} [options.authenticate]    async (request) => session | null, e.g. oidc.authenticate (required unless allowAnonymous)
  * @param {boolean}  [options.allowAnonymous]  serve without a session (only for trusted networks)
  * @param {Function} [options.authorize]       async (session, { name, scope, upstream }) => boolean, per-package access control
+ * @param {string}   [options.tarballSecret]   shared key (32+ characters) for signed tarball ids when several proxy instances serve one site
  */
 export function createRegistryProxy(options = {}) {
   if (typeof options.authenticate !== 'function' && options.allowAnonymous !== true) {
@@ -99,6 +130,14 @@ export function createRegistryProxy(options = {}) {
     if (!SCOPE_NAME.test(scope)) throw new TypeError('createRegistryProxy: invalid scope ' + rawScope + ' (expected "@org").');
     scopeIndex[scope] = upstreams.push(normaliseUpstream(spec, scope + ' registry')) - 1;
   }
+  if (options.tarballSecret !== undefined && (typeof options.tarballSecret !== 'string' || options.tarballSecret.length < 32)) {
+    throw new TypeError('createRegistryProxy: tarballSecret must be a string of at least 32 characters.');
+  }
+  /* A per-instance random key unless the deployment shares one: with several
+   * instances behind a load balancer, set `tarballSecret` so ids written by
+   * one instance verify on the others. Lockfiles written earlier keep working
+   * for standard npm tarball paths, which are re-validated without a signature. */
+  const tarballKey = hmacKey(options.tarballSecret || globalThis.crypto.getRandomValues(new Uint8Array(32)));
   const maxPackumentBytes = options.maxPackumentBytes || 64 * 1024 * 1024;
   const timeoutMs = options.timeoutMs || 120000;
 
@@ -173,7 +212,8 @@ export function createRegistryProxy(options = {}) {
       try { t = new URL(tarball); } catch { continue; }
       if (t.origin !== upstream.origin && !upstream.tarballOrigins.includes(t.origin)) continue;
       const file = (t.pathname.split('/').pop() || 'package.tgz').replace(/[^A-Za-z0-9._-]/g, '');
-      version.dist.tarball = origin + basePath + '/-/t/' + index + '/' + b64url(t.href) + '/' + file;
+      const sig = await signTarball(await tarballKey, index, name, t.href);
+      version.dist.tarball = origin + basePath + '/-/t/' + index + '/' + b64url(t.href) + '.' + b64url(name) + '.' + sig + '/' + file;
     }
     const body = JSON.stringify(doc);
     const out = relayResponse(response, { 'content-type': response.headers.get('content-type') || 'application/json', 'cache-control': 'private, no-store' });
@@ -185,14 +225,23 @@ export function createRegistryProxy(options = {}) {
   async function serveTarball(request, index, id, session) {
     const upstream = upstreams[index];
     if (!upstream) return jsonResponse(404, { error: 'Not found' });
-    let target;
-    try { target = new URL(unb64url(id)); } catch { return jsonResponse(404, { error: 'Not found' }); }
+    const [urlPart, namePart, sigPart] = id.split('.');
+    let target, name = null;
+    try { target = new URL(unb64url(urlPart)); } catch { return jsonResponse(404, { error: 'Not found' }); }
     /* Only the upstream's own origin (or origins it explicitly lists): no open proxy. */
     const sameOrigin = target.origin === upstream.origin;
     if (!sameOrigin && !upstream.tarballOrigins.includes(target.origin)) return jsonResponse(404, { error: 'Not found' });
     if (target.username || target.password) return jsonResponse(404, { error: 'Not found' });
+    if (namePart && sigPart) {
+      let claimed;
+      try { claimed = unb64url(namePart); } catch { claimed = null; }
+      if (claimed && timingSafeEqual(sigPart, await signTarball(await tarballKey, index, claimed, target.href))) name = claimed;
+    }
+    /* Unsigned (or signed by another instance): accept only a standard npm
+     * tarball path under this upstream's registry path. */
+    if (name === null) name = tarballPackageName(target, upstream.url);
+    if (name === null) return jsonResponse(404, { error: 'Not found' });
     if (typeof options.authorize === 'function') {
-      const name = decodeURIComponent(target.pathname.slice(new URL(upstream.url).pathname.length).split('/-/')[0] || '');
       const scope = name.startsWith('@') ? name.split('/')[0] : null;
       if (!(await options.authorize(session, { name, scope, upstream: upstream.url }))) return jsonResponse(403, { error: 'forbidden' });
     }
@@ -222,7 +271,7 @@ export function createRegistryProxy(options = {}) {
         const user = session.user || session;
         return jsonResponse(200, { username: String(user.email || user.name || user.sub || 'user') });
       }
-      const tarball = /^-\/t\/(\d{1,3})\/([A-Za-z0-9_-]{8,8192})(?:\/[A-Za-z0-9._-]*)?$/.exec(rest);
+      const tarball = /^-\/t\/(\d{1,3})\/([A-Za-z0-9_-]{8,8192}(?:\.[A-Za-z0-9_-]{1,400}\.[A-Za-z0-9_-]{16,64})?)(?:\/[A-Za-z0-9._-]*)?$/.exec(rest);
       if (tarball) return await serveTarball(request, Number(tarball[1]), tarball[2], session);
       let name;
       try { name = decodeURIComponent(rest); } catch { name = null; }

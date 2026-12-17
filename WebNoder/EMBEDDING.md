@@ -51,7 +51,7 @@ Options:
 | `container`  | element or selector | where the hidden kernel iframe goes (default `<body>`)        |
 | `limits`     | object  | `{bytes, perFile, entries}` workspace budget overrides                  |
 | `autostart`  | boolean | boot immediately (default `true`)                                       |
-| `bootTimeoutMs` | number | boot-handshake deadline in ms (default `600000`); set lower to fail fast when a strict host CSP blocks the kernel bootstrap |
+| `bootTimeoutMs` | number | boot-handshake deadline in ms (default `120000`); set lower to fail fast when a strict host CSP blocks the kernel bootstrap |
 
 ### Lifecycle
 
@@ -250,7 +250,7 @@ default, override with the `limits` option). Exceeding them fails with `ENOSPC`
   allow inline scripts there (e.g. add `'unsafe-inline'`), or scope the
   directive so it does not restrict the document that creates the kernel.
   Set `bootTimeoutMs` if you want a fast, explicit failure instead of the
-  600 s default when a host CSP or browser policy blocks the bootstrap.
+  120 s default when a host CSP or browser policy blocks the bootstrap.
 - **Your page's CSP does not need `unsafe-eval`.** The client code never
   evaluates anything in your page. On engines without `DecompressionStream`
   without `DecompressionStream` the esbuild wasm is gunzipped inside a second

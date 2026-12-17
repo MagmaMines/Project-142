@@ -29,7 +29,9 @@ test('shell expands variables and honours NAME=value prefixes', () => withScratc
   const prefixed = await run('PREFIX_ONLY=42 env | grep PREFIX_ONLY');
   assert.match(prefixed.stdout, /PREFIX_ONLY=42/);
   assert.equal((await run('env | grep PREFIX_ONLY')).code, 1, 'the prefix must not leak into the shell environment');
-  await assert.rejects(run('export MISSING'), /Usage: export/, 'export without a value reports an error instead of storing "undefined"');
+  /* POSIX: `export NAME` marks a variable for export; it never stores "undefined". */
+  assert.equal((await run('export MISSING_NTF; echo "[$MISSING_NTF]"')).stdout, '[]\n');
+  await assert.rejects(run('export 1BAD'), /not a valid identifier/);
   await run('export DEFINED=value');
   assert.match((await run('export')).stdout, /declare -x DEFINED="value"/);
 }));
@@ -155,7 +157,10 @@ test('unknown commands and bad usage fail with helpful messages', () => withScra
   assert.equal((await run('echo a; echo b')).stdout, 'a\nb\n');
   assert.equal((await run('false; echo $?')).stdout, '1\n');
   assert.equal((await run('false && echo no; echo yes')).stdout, 'yes\n');
-  assert.match((await run('ls --help')).stdout, /ls \[-laRh1\]/);
+  assert.match((await run('ls --help')).stdout, /ls \[-aAlRh1trSdpF\]/);
+  const badFlag = await run('cp --unknown-flag a b || echo "status $?"');
+  assert.match(badFlag.stderr, /cp: unrecognized option '--unknown-flag'/);
+  assert.equal(badFlag.stdout, 'status 1\n');
   assert.match((await run('help')).stdout, /WebNoder shell/);
 }));
 
@@ -175,9 +180,13 @@ test('stream duplication and line counts match the POSIX behaviour', () => withS
   assert.equal((await run("printf 'a\\nb\\n' | head -n 0")).stdout, '');
   assert.equal((await run("printf 'a\\nb\\n' | tail -n 0")).stdout, '');
   assert.equal((await run("printf 'a\\nb\\n' | head -n 1")).stdout, 'a\n');
-  const negative = await run("printf 'a\\n' | head -n -1");
-  assert.equal(negative.code, 1, 'a negative count fails the stage without killing the shell');
-  assert.match(negative.stderr, /0 or more/);
+  /* GNU head: -n -N prints all but the last N lines (NTF-204). */
+  const allBut = await run("printf 'a\\nb\\n' | head -n -1");
+  assert.equal(allBut.code, 0);
+  assert.equal(allBut.stdout, 'a\n');
+  const invalid = await run("printf 'a\\n' | head -n x");
+  assert.equal(invalid.code, 1, 'an invalid count fails the stage without killing the shell');
+  assert.match(invalid.stderr, /invalid number of lines/);
 }));
 
 test('&& and || short-circuit while $? follows the last command', () => withScratch(async () => {

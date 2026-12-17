@@ -63,7 +63,7 @@ export interface WebNoderKernelOptions {
   profiler?: boolean | { enabled?: boolean; maxSpans?: number };
   hostFetch?: (url: string, init?: { method?: string; headers?: Record<string, string>; body?: unknown }) => Promise<Response>;
   autostart?: boolean;
-  /** Boot handshake deadline in ms (default 600000). Lower it to fail fast when a strict host CSP or browser policy blocks the kernel bootstrap. */
+  /** Boot handshake deadline in ms (default 120000). Lower it to fail fast when a strict host CSP or browser policy blocks the kernel bootstrap. */
   bootTimeoutMs?: number;
   /** Show startup inside mounted port-preview iframes only. Default true; never covers the host page. */
   loading?: boolean;
@@ -260,8 +260,12 @@ export class WorkspaceStore {
   list(): Promise<Array<{ key: string; revision: number; savedAt: string; hasPrevious: boolean; deleted: boolean }>>;
   storageStatus(options?: { requestPersistence?: boolean }): Promise<{ supported: boolean; persisted: boolean; usage: number | null; quota: number | null; durability: string }>;
 }
-export function createBackup(files: WorkspaceBackup['files'], options?: { createdAt?: string }): Promise<WorkspaceBackup>;
-export function validateBackup(input: WorkspaceBackup | string): Promise<WorkspaceBackup>;
+/** Backup size budget. The default is 64 MiB total, 16 MiB per file and 20,000
+ * entries; `'max'` (used by `createWorkspaceBackup`, `restoreWorkspace` and
+ * `WorkspaceStore`) allows 384 MiB, 256 MiB per file and 40,000 entries. */
+export type WorkspaceBackupLimits = 'max' | { bytes?: number; perFile?: number; entries?: number };
+export function createBackup(files: WorkspaceBackup['files'], options?: { createdAt?: string; limits?: WorkspaceBackupLimits }): Promise<WorkspaceBackup>;
+export function validateBackup(input: WorkspaceBackup | string, options?: { limits?: WorkspaceBackupLimits }): Promise<WorkspaceBackup>;
 
 export interface WebNoderProcessInfo {
   pid: number;

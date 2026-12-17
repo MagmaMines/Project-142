@@ -68,6 +68,7 @@
   "files": [
     "o/embed/webnoder-kernel.js",
     "o/embed/kernel.mjs",
+    "o/embed/kernel.cjs",
     "o/embed/webnoder-kernel.d.ts",
     "o/embed/shared.mjs",
     "o/embed/vite.mjs",
@@ -113,6 +114,8 @@
     },
     "./kernel": {
       "types": "./o/embed/webnoder-kernel.d.ts",
+      "import": "./o/embed/kernel.mjs",
+      "require": "./o/embed/kernel.cjs",
       "default": "./o/embed/webnoder-kernel.js"
     },
     "./vite": {

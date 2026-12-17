@@ -90,7 +90,7 @@ const unsharedView = bytes => (bytes && ArrayBuffer.isView(bytes) && isSharedBuf
   : bytes);
 const decodeBytes = (bytes, decoder = td) => decoder.decode(unsharedView(bytes));
 const bridgePost = self.postMessage.bind(self);
-const post = (m) => self.postMessage(m);
+const post = (m) => { if (typeof outputQueue !== 'undefined' && outputQueue && outputQueue.length && m && OUTPUT_ORDERED.has(m.type)) pumpOutput(true); self.postMessage(m); };
 const PROFILER = {
   enabled: false,
   maxSpans: 5000,
@@ -285,7 +285,8 @@ function setNetworkConfig(config) {
       default: typeof r.default === 'string' ? r.default : null,
       scopes: r.scopes && typeof r.scopes === 'object' ? Object.fromEntries(Object.entries(r.scopes).filter(([k, v]) => typeof k === 'string' && typeof v === 'string').map(([k, v]) => [k.toLowerCase(), v])) : {},
       relay: Array.isArray(r.relay) ? r.relay.filter(v => typeof v === 'string') : [],
-      lock: Boolean(r.lock)
+      lock: Boolean(r.lock),
+      pageOrigin: typeof r.pageOrigin === 'string' ? r.pageOrigin : null
     } : null;
   }
 }
@@ -415,10 +416,41 @@ self.fetch = (input, init = {}) => {
   pendingFetches.set(__fetchId, entrySeq);
   return runtimeFetch(input, init, { allowKernelHttp: false }).finally(() => pendingFetches.delete(__fetchId));
 };
-/* Terminal output budget: 128 KiB per second, reset for every new command line
- * so one noisy command cannot swallow the next command's output. */
-let outputStart=performance.now(), outputBytes=0, outputWarned=false, outputSeq=-1;
-function emitOutput(type, value){const now=performance.now();let seq=0;try{seq=entrySeq;}catch{/* before the shell state exists */}if(now-outputStart>1000||outputSeq!==seq){outputStart=now;outputBytes=0;outputWarned=false;outputSeq=seq;}const text=String(value).slice(0,32768);outputBytes+=text.length;if(outputBytes<131072)post({type,data:text});else if(!outputWarned){outputWarned=true;post({type:'stderr',data:'\n[output throttled: 128 KiB per second · pipe through head/tail or redirect with > file to keep the full output]\n'});}}
+/* Terminal output budget: 512 KiB per second, reset for every new command
+ * line so one noisy command cannot swallow the next command's output. Output
+ * over the budget is queued, not dropped, and long writes are split into
+ * 32 KiB messages instead of being cut (NTF-201). Only a backlog beyond 4 MiB
+ * (a runaway print loop) is discarded, and then with a visible notice. */
+const OUTPUT_RATE = 524288, OUTPUT_CHUNK = 32768, OUTPUT_BACKLOG = 4 * 1048576;
+const outputSetTimeout = self.setTimeout.bind(self);
+var outputQueue = [], outputQueued = 0, outputDropped = 0, outputTimer = 0, outputMicrotask = false, outputLastFlush = 0;
+let outputStart=performance.now(), outputBytes=0, outputSeq=-1;
+function pumpOutput(force){
+  const now=performance.now();let seq=0;try{seq=entrySeq;}catch{/* before the shell state exists */}
+  if(now-outputStart>1000||outputSeq!==seq){outputStart=now;outputBytes=0;outputSeq=seq;}
+  while(outputQueue.length&&(force||outputBytes<OUTPUT_RATE)){const message=outputQueue.shift();outputQueued-=message.data.length;outputBytes+=message.data.length;self.postMessage(message);}
+  if(!outputQueue.length&&outputDropped){const dropped=outputDropped;outputDropped=0;self.postMessage({type:'stderr',data:'\n[output truncated: '+dropped+' characters dropped because more than 4 MiB was waiting to be shown · redirect with > file to keep everything]\n'});}
+  if(outputQueue.length&&!outputTimer)outputTimer=outputSetTimeout(()=>{outputTimer=0;pumpOutput(false);},Math.max(10,1000-(performance.now()-outputStart)));
+}
+function emitOutput(type, value){
+  const text=String(value);
+  if(!text.length){if(!outputQueue.length)self.postMessage({type,data:text});return;}
+  for(let i=0;i<text.length;i+=OUTPUT_CHUNK){
+    const data=text.slice(i,i+OUTPUT_CHUNK);
+    if(outputQueued+data.length>OUTPUT_BACKLOG){outputDropped+=data.length;continue;}
+    const last=outputQueue[outputQueue.length-1];
+    if(last&&last.type===type&&last.data.length+data.length<=OUTPUT_CHUNK)last.data+=data;else outputQueue.push({type,data});
+    outputQueued+=data.length;
+  }
+  /* Writes in one synchronous burst (a console.log loop) are coalesced into
+   * few messages; a busy loop still shows progress every 16 ms or 32 KiB. */
+  const nowMs=performance.now();
+  if(outputQueued>=OUTPUT_CHUNK||nowMs-outputLastFlush>16){outputLastFlush=nowMs;pumpOutput(false);}
+  else if(!outputMicrotask){outputMicrotask=true;queueMicrotask(()=>{outputMicrotask=false;outputLastFlush=performance.now();pumpOutput(false);});}
+}
+/* Messages that end a command, or that the host shows in line with output,
+ * must not overtake output still waiting in the queue. */
+const OUTPUT_ORDERED = new Set(['done', 'ready', 'question', 'questionend', 'clear', 'kernel-exit', 'fatal', 'close', 'thread-exit', 'api-reply', 'exit']);
 let shellCapture=null; // set by the shell while a pipeline stage is captured
 /* Captures nest, but lines in one realm can also overlap (two in-realm child
  * lines awaiting at once). Restoring "whatever was current when I started"
@@ -430,211 +462,46 @@ function popShellCapture(buffers){buffers.done=true;if(shellCapture!==buffers)re
 /* `2>&1` / `1>&2` merge at capture time (shellCapture.merge), so the two
  * streams keep their write order instead of being concatenated afterwards. */
 const out=s=>{const text=String(s);if(shellCapture&&shellCapture.captureStdout){(shellCapture.merge==='stderr'?shellCapture.stderr:shellCapture.stdout).push(text);return;}emitOutput('stdout',text);};
-/* Pure-JS AES-GCM: enables crypto.subtle.encrypt/decrypt when WebCrypto
- * SubtleCrypto is unavailable. Implements AES-128/192/256-GCM with 96-bit IVs. */
-function aesGcmEncrypt(keyBytes, iv, plaintext) {
-  const keyLen = keyBytes.length;
-  const blockSize = 16;
-  const counter = iv.slice(0, 12);
-  while (counter.length < 12) counter.push(0);
-  const sbox = new Uint8Array(256);
-  const rcon = new Uint8Array(256);
-  (function initAesTables() {
-    const p = new Uint8Array(256), q = new Uint8Array(256);
-    for (let i = 0; i < 256; i++) p[i] = i;
-    let x = 1;
-    for (let i = 0; i < 256; i++) {
-      const xt = x << 1;
-      x = (xt ^ ((xt & 0x80) ? 0x1b : 0)) & 0xff;
-      const tmp = p[i];
-      p[i] = p[x] ^ p[(x << 1) & 0xff] ^ p[(x << 2) & 0xff] ^ p[(x << 3) & 0xff] ^ p[(x << 4) & 0xff];
-      q[tmp] = ((q[tmp] ^ (x << 1) ^ ((x & 0x80) ? 0x1b : 0)) ^ ((x & 0x80) ? 0x80 : 0)) & 0xff;
-    }
-    for (let i = 0; i < 256; i++) sbox[i] = q[p[p[i] ^ q[i]]] ^ ((i & 1) ? 0x63 : 0);
-    rcon[0] = 0x01;
-    let rc = 1;
-    for (let i = 1; i < 256; i++) { rc = (rc << 1) ^ ((rc & 0x80) ? 0x1b : 0); rcon[i] = rc & 0xff; }
-  })();
-  function xtime(a) { return ((a << 1) ^ ((a & 0x80) ? 0x1b : 0)) & 0xff; }
-  function expandKey(key) {
-    const nKeys = keyLen * 4;
-    const rconIdx = keyLen * 4 - keyLen;
-    const w = new Array(nKeys);
-    for (let i = 0; i < keyLen / 4; i++) w[i] = [key[4*i], key[4*i+1], key[4*i+2], key[4*i+3]];
-    for (let i = keyLen / 4; i < nKeys; i++) {
-      const temp = w[i-1].slice();
-      if (i % (keyLen / 4) === 0) {
-        temp.unshift(temp.pop());
-        for (let j = 0; j < 4; j++) temp[j] = sbox[temp[j]];
-        temp[0] ^= rcon[rconIdx + (i / (keyLen / 4) - 1)];
-      } else if (keyLen > 6 && i % (keyLen / 4) === 4) {
-        for (let j = 0; j < 4; j++) temp[j] = sbox[temp[j]];
-      }
-      w[i] = w[i-1].map((v, j) => v ^ temp[j]);
-    }
-    return w;
-  }
-  function encryptBlock(w, block) {
-    const state = block.slice();
-    for (let i = 0; i < 16; i++) state[i] ^= w[i][i % 4];
-    const rounds = keyLen / 4 + 6;
-    for (let round = 1; round < rounds; round++) {
-      for (let i = 0; i < 16; i++) state[i] = sbox[state[i]];
-      const tmp = state.slice();
-      for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) state[i + 4*j] = tmp[i + 4*((j + i) % 4)];
-      if (round < rounds - 1) {
-        for (let i = 0; i < 16; i += 4) {
-          const a = state[i], b = state[i+1], c = state[i+2], d = state[i+3];
-          state[i]   = xtime(a) ^ (xtime(b)^b) ^ c ^ d;
-          state[i+1] = a ^ xtime(b) ^ (xtime(c)^c) ^ d;
-          state[i+2] = a ^ b ^ xtime(c) ^ (xtime(d)^d);
-          state[i+3] = (xtime(a)^a) ^ b ^ c ^ xtime(d);
-        }
-      }
-      const wIdx = round * 4;
-      for (let i = 0; i < 16; i++) state[i] ^= w[wIdx + (i % 4)][i >> 2];
-    }
-    return state;
-  }
-  function ghash(h, data) {
-    const result = new Uint8Array(16);
-    const len = data.length;
-    const blocks = Math.ceil(len / 16);
-    const padded = new Uint8Array(blocks * 16);
-    padded.set(data);
-    if (len % 16 !== 0) padded[len] = 0x80;
-    for (let b = 0; b < blocks; b++) {
-      for (let i = 0; i < 16; i++) result[i] ^= padded[b*16 + i];
-      let z = new Uint8Array(16), v = new Uint8Array(16);
-      v.set(result);
-      for (let i = 0; i < 128; i++) {
-        if (v[i >> 3] & (0x80 >> (i & 7))) for (let j = 0; j < 16; j++) z[j] ^= h[j];
-        let carry = 0;
-        for (let j = 15; j >= 0; j--) { const bit = v[j] & 1; v[j] = (v[j] >> 1) | (carry << 7); carry = bit; }
-        if (carry) v[15] ^= 0xe1;
-      }
-      result.set(z);
-    }
-    return result;
-  }
-  const w = expandKey(keyBytes);
-  const h = new Uint8Array(encryptBlock(w, new Uint8Array(16)));
-  const counterBlock = new Uint8Array(16);
-  counterBlock.set(counter);
-  const ct = new Uint8Array(plaintext.length);
-  const lenBlock = new Uint8Array(16);
-  let v = plaintext.length;
-  for (let i = 15; i >= 8; i--) { lenBlock[i] = v & 0xff; v = v >> 8; }
-  const allData = new Uint8Array(ct.length + 16);
-  allData.set(ct);
-  allData.set(lenBlock, ct.length);
-  for (let blockIdx = 0; blockIdx < Math.ceil(plaintext.length / 16); blockIdx++) {
-    let val = (counterBlock[12] << 24) | (counterBlock[13] << 16) | (counterBlock[14] << 8) | counterBlock[15];
-    val = (val + 1) & 0xffffffff;
-    counterBlock[12] = (val >> 24) & 0xff; counterBlock[13] = (val >> 16) & 0xff;
-    counterBlock[14] = (val >> 8) & 0xff; counterBlock[15] = val & 0xff;
-    const keystream = new Uint8Array(encryptBlock(w, counterBlock));
-    const start = blockIdx * 16;
-    const end = Math.min(start + 16, plaintext.length);
-    for (let i = start; i < end; i++) { ct[i] = plaintext[i] ^ keystream[i - start]; allData[i] = ct[i]; }
-  }
-  const tag = ghash(h, allData);
-  let val = (counterBlock[12] << 24) | (counterBlock[13] << 16) | (counterBlock[14] << 8) | counterBlock[15];
-  const finalCounter = new Uint8Array(16);
-  finalCounter.set(counter);
-  finalCounter[12] = (val >> 24) & 0xff; finalCounter[13] = (val >> 16) & 0xff;
-  finalCounter[14] = (val >> 8) & 0xff; finalCounter[15] = val & 0xff;
-  const finalKeystream = new Uint8Array(encryptBlock(w, finalCounter));
-  for (let i = 0; i < 16; i++) tag[i] ^= finalKeystream[i];
-  const out = new Uint8Array(ct.length + 16);
-  out.set(ct); out.set(tag, ct.length);
+/* AES-GCM for the fallback crypto.subtle (no native WebCrypto, e.g. an
+ * insecure context). It delegates to the runtime's createCipheriv(), whose
+ * AES-GCM is verified byte for byte against OpenSSL in
+ * test/crypto-cipher.test.mjs. Earlier revisions carried a separate pure-JS
+ * cipher here that ignored the IV and was not AES (NTF-173). */
+function subtleAesGcmParams(algorithm, keyBytes) {
+  if (![16, 24, 32].includes(keyBytes.length)) throw subtleError('OperationError', 'AES-GCM keys must be 128, 192 or 256 bits.');
+  const iv = algorithm && algorithm.iv;
+  if (!iv || typeof iv.byteLength !== 'number' || iv.byteLength < 1) throw subtleError('OperationError', 'AES-GCM needs a non-empty algorithm.iv.');
+  const tagLength = algorithm.tagLength === undefined ? 128 : Number(algorithm.tagLength);
+  if (![32, 64, 96, 104, 112, 120, 128].includes(tagLength)) throw subtleError('OperationError', 'Invalid AES-GCM tagLength: ' + algorithm.tagLength);
+  const view = value => (value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+  return { iv: view(iv), aad: algorithm.additionalData ? view(algorithm.additionalData) : null, tagBytes: tagLength / 8, cipher: 'aes-' + keyBytes.length * 8 + '-gcm', view };
+}
+function subtleError(name, message) {
+  try { return new DOMException(message, name); } catch { const error = new Error(message); error.name = name; return error; }
+}
+function aesGcmEncrypt(keyBytes, algorithm, plaintext) {
+  const params = subtleAesGcmParams(algorithm, keyBytes);
+  const cipher = CRYPTO.createCipheriv(params.cipher, Buffer.from(keyBytes), Buffer.from(params.iv), { authTagLength: params.tagBytes });
+  if (params.aad) cipher.setAAD(Buffer.from(params.aad));
+  const body = Buffer.concat([cipher.update(Buffer.from(plaintext)), cipher.final()]);
+  const out = new Uint8Array(body.length + params.tagBytes);
+  out.set(body, 0);
+  out.set(cipher.getAuthTag().subarray(0, params.tagBytes), body.length);
   return out;
 }
-function aesGcmDecrypt(keyBytes, iv, ciphertext) {
-  const ctLen = ciphertext.length - 16;
-  if (ctLen < 0) throw new Error('AES-GCM: ciphertext too short');
-  const ct = ciphertext.slice(0, ctLen);
-  const tag = ciphertext.slice(ctLen);
-  const expectedTag = aesGcmEncrypt(keyBytes, iv, new Uint8Array(ct.length)).slice(ctLen);
-  let mismatch = false;
-  for (let i = 0; i < 16; i++) if (tag[i] !== expectedTag[i]) { mismatch = true; break; }
-  if (mismatch) throw new Error('AES-GCM: authentication tag mismatch');
-  // CTR-only decryption
-  const keyLen = keyBytes.length;
-  const counter = iv.slice(0, 12);
-  while (counter.length < 12) counter.push(0);
-  const sbox = new Uint8Array(256);
-  const rcon = new Uint8Array(256);
-  (function initAesTables() {
-    const p = new Uint8Array(256), q = new Uint8Array(256);
-    for (let i = 0; i < 256; i++) p[i] = i;
-    let x = 1;
-    for (let i = 0; i < 256; i++) {
-      const xt = x << 1;
-      x = (xt ^ ((xt & 0x80) ? 0x1b : 0)) & 0xff;
-      const tmp = p[i];
-      p[i] = p[x] ^ p[(x << 1) & 0xff] ^ p[(x << 2) & 0xff] ^ p[(x << 3) & 0xff] ^ p[(x << 4) & 0xff];
-      q[tmp] = ((q[tmp] ^ (x << 1) ^ ((x & 0x80) ? 0x1b : 0)) ^ ((x & 0x80) ? 0x80 : 0)) & 0xff;
-    }
-    for (let i = 0; i < 256; i++) sbox[i] = q[p[p[i] ^ q[i]]] ^ ((i & 1) ? 0x63 : 0);
-    rcon[0] = 0x01;
-    let rc = 1;
-    for (let i = 1; i < 256; i++) { rc = (rc << 1) ^ ((rc & 0x80) ? 0x1b : 0); rcon[i] = rc & 0xff; }
-  })();
-  function xtime(a) { return ((a << 1) ^ ((a & 0x80) ? 0x1b : 0)) & 0xff; }
-  function expandKey(key) {
-    const nKeys = keyLen * 4;
-    const rconIdx = keyLen * 4 - keyLen;
-    const w = new Array(nKeys);
-    for (let i = 0; i < keyLen / 4; i++) w[i] = [key[4*i], key[4*i+1], key[4*i+2], key[4*i+3]];
-    for (let i = keyLen / 4; i < nKeys; i++) {
-      const temp = w[i-1].slice();
-      if (i % (keyLen / 4) === 0) { temp.unshift(temp.pop()); for (let j = 0; j < 4; j++) temp[j] = sbox[temp[j]]; temp[0] ^= rcon[rconIdx + (i / (keyLen / 4) - 1)]; }
-      else if (keyLen > 6 && i % (keyLen / 4) === 4) { for (let j = 0; j < 4; j++) temp[j] = sbox[temp[j]]; }
-      w[i] = w[i-1].map((v, j) => v ^ temp[j]);
-    }
-    return w;
+function aesGcmDecrypt(keyBytes, algorithm, data) {
+  const params = subtleAesGcmParams(algorithm, keyBytes);
+  if (data.length < params.tagBytes) throw subtleError('OperationError', 'The ciphertext is shorter than the AES-GCM tag.');
+  const decipher = CRYPTO.createDecipheriv(params.cipher, Buffer.from(keyBytes), Buffer.from(params.iv), { authTagLength: params.tagBytes });
+  if (params.aad) decipher.setAAD(Buffer.from(params.aad));
+  decipher.setAuthTag(Buffer.from(data.subarray(data.length - params.tagBytes)));
+  try {
+    return new Uint8Array(Buffer.concat([decipher.update(Buffer.from(data.subarray(0, data.length - params.tagBytes))), decipher.final()]));
+  } catch {
+    throw subtleError('OperationError', 'The operation failed for an operation-specific reason');
   }
-  function encryptBlock(w, block) {
-    const state = block.slice();
-    for (let i = 0; i < 16; i++) state[i] ^= w[i][i % 4];
-    const rounds = keyLen / 4 + 6;
-    for (let round = 1; round < rounds; round++) {
-      for (let i = 0; i < 16; i++) state[i] = sbox[state[i]];
-      const tmp = state.slice();
-      for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) state[i + 4*j] = tmp[i + 4*((j + i) % 4)];
-      if (round < rounds - 1) {
-        for (let i = 0; i < 16; i += 4) {
-          const a = state[i], b = state[i+1], c = state[i+2], d = state[i+3];
-          state[i]   = xtime(a) ^ (xtime(b)^b) ^ c ^ d;
-          state[i+1] = a ^ xtime(b) ^ (xtime(c)^c) ^ d;
-          state[i+2] = a ^ b ^ xtime(c) ^ (xtime(d)^d);
-          state[i+3] = (xtime(a)^a) ^ b ^ c ^ xtime(d);
-        }
-      }
-      const wIdx = round * 4;
-      for (let i = 0; i < 16; i++) state[i] ^= w[wIdx + (i % 4)][i >> 2];
-    }
-    return state;
-  }
-  const w = expandKey(keyBytes);
-  const counterBlock = new Uint8Array(16);
-  counterBlock.set(counter);
-  const plaintext = new Uint8Array(ct.length);
-  for (let blockIdx = 0; blockIdx < Math.ceil(ct.length / 16); blockIdx++) {
-    let val = (counterBlock[12] << 24) | (counterBlock[13] << 16) | (counterBlock[14] << 8) | counterBlock[15];
-    val = (val + 1) & 0xffffffff;
-    counterBlock[12] = (val >> 24) & 0xff; counterBlock[13] = (val >> 16) & 0xff;
-    counterBlock[14] = (val >> 8) & 0xff; counterBlock[15] = val & 0xff;
-    const keystream = new Uint8Array(encryptBlock(w, counterBlock));
-    const start = blockIdx * 16;
-    const end = Math.min(start + 16, ct.length);
-    for (let i = start; i < end; i++) plaintext[i] = ct[i] ^ keystream[i - start];
-  }
-  return plaintext;
 }
-
-const browserSubtle=(browserCrypto&&browserCrypto.subtle)||{async digest(algorithm,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name).toLowerCase().split('-').join('');const fn=WebNoderHashes[name];if(!fn)throw new Error('Unsupported digest: '+name);const bytes=data instanceof ArrayBuffer?new Uint8Array(data):new Uint8Array(data.buffer,data.byteOffset,data.byteLength);return fn(bytes).buffer;},async generateKey(algorithm,extractable,usages){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();const len=Number(algorithm&&algorithm.length)||256;if(name==='aes-gcm'){const keyBytes=new Uint8Array(len/8);secureRandomBytes(keyBytes);return {__webnoderKey:keyBytes,extractable:!!extractable,usages:usages||[]};}throw new Error('Unsupported generateKey algorithm: '+name);},async exportKey(format,key){if(format==='raw'&&key&&key.__webnoderKey){const k=key.__webnoderKey;return k.buffer.slice(k.byteOffset,k.byteOffset+k.byteLength);}throw new Error('Unsupported exportKey format: '+format);},async encrypt(algorithm,key,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();if(name!=='aes-gcm'&&name!=='aes-128-gcm'&&name!=='aes-192-gcm'&&name!=='aes-256-gcm')throw new Error('Unsupported encrypt algorithm: '+name);const keyBytes=key&&key.__webnoderKey?key.__webnoderKey:new Uint8Array(await exportKeyRaw(key));const iv=new Uint8Array(data&&data.iv||data||[]);const pt=data&&data.buffer?new Uint8Array(data.buffer):new Uint8Array(data||[]);const ivBytes=iv.length>=12?iv.slice(0,12):iv;const out=aesGcmEncrypt(keyBytes,ivBytes,pt);return out.buffer;},async decrypt(algorithm,key,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();if(name!=='aes-gcm'&&name!=='aes-128-gcm'&&name!=='aes-192-gcm'&&name!=='aes-256-gcm')throw new Error('Unsupported decrypt algorithm: '+name);const keyBytes=key&&key.__webnoderKey?key.__webnoderKey:new Uint8Array(await exportKeyRaw(key));const ct=new Uint8Array(data&&data.buffer?data.buffer:data||[]);const iv=ct.length>16?ct.slice(ct.length-16,ct.length):new Uint8Array(12);return aesGcmDecrypt(keyBytes,iv,ct).buffer;}};
+const browserSubtle=(browserCrypto&&browserCrypto.subtle)||{async digest(algorithm,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name).toLowerCase().split('-').join('');const fn=WebNoderHashes[name];if(!fn)throw new Error('Unsupported digest: '+name);const bytes=data instanceof ArrayBuffer?new Uint8Array(data):new Uint8Array(data.buffer,data.byteOffset,data.byteLength);return fn(bytes).buffer;},async generateKey(algorithm,extractable,usages){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();const len=Number(algorithm&&algorithm.length)||256;if(name==='aes-gcm'){const keyBytes=new Uint8Array(len/8);secureRandomBytes(keyBytes);return {__webnoderKey:keyBytes,extractable:!!extractable,usages:usages||[]};}throw new Error('Unsupported generateKey algorithm: '+name);},async exportKey(format,key){if(format==='raw'&&key&&key.__webnoderKey){const k=key.__webnoderKey;return k.buffer.slice(k.byteOffset,k.byteOffset+k.byteLength);}throw new Error('Unsupported exportKey format: '+format);},async encrypt(algorithm,key,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();if(name!=='aes-gcm'&&name!=='aes-128-gcm'&&name!=='aes-192-gcm'&&name!=='aes-256-gcm')throw new Error('Unsupported encrypt algorithm: '+name);const keyBytes=key&&key.__webnoderKey?key.__webnoderKey:new Uint8Array(await exportKeyRaw(key));const pt=data instanceof ArrayBuffer?new Uint8Array(data):new Uint8Array(data.buffer,data.byteOffset,data.byteLength);return aesGcmEncrypt(keyBytes,algorithm,pt).buffer;},async decrypt(algorithm,key,data){const name=String(typeof algorithm==='string'?algorithm:algorithm.name||'').toLowerCase();if(name!=='aes-gcm'&&name!=='aes-128-gcm'&&name!=='aes-192-gcm'&&name!=='aes-256-gcm')throw new Error('Unsupported decrypt algorithm: '+name);const keyBytes=key&&key.__webnoderKey?key.__webnoderKey:new Uint8Array(await exportKeyRaw(key));const ct=data instanceof ArrayBuffer?new Uint8Array(data):new Uint8Array(data.buffer,data.byteOffset,data.byteLength);return aesGcmDecrypt(keyBytes,algorithm,ct).buffer;},async importKey(format,keyData,algorithm,extractable,usages){const name=String(typeof algorithm==='string'?algorithm:algorithm&&algorithm.name||'').toLowerCase();if(format!=='raw'||name!=='aes-gcm')throw subtleError('NotSupportedError','This browser has no WebCrypto; only raw AES-GCM keys can be imported.');const bytes=keyData instanceof ArrayBuffer?new Uint8Array(keyData.slice(0)):new Uint8Array(keyData.buffer.slice(keyData.byteOffset,keyData.byteOffset+keyData.byteLength));if(![16,24,32].includes(bytes.length))throw subtleError('DataError','AES-GCM keys must be 128, 192 or 256 bits.');return {__webnoderKey:bytes,extractable:!!extractable,usages:usages||[],algorithm:{name:'AES-GCM',length:bytes.length*8},type:'secret'};}};
 async function exportKeyRaw(key){if(key&&key.__webnoderKey)return key.__webnoderKey;if(key&&key.raw)return new Uint8Array(key.raw);throw new Error('Cannot export key');}
 // The global `crypto` object exists but its `subtle` is undefined in workers
 // that don't inherit cross-origin isolation for SubtleCrypto. Next.js (and
@@ -1406,10 +1273,12 @@ class Readable extends Stream {
     // microtask drain. Producers that push from promise callbacks (Readable.from)
     // therefore fill the buffer before a consumer reacts, and read() hands back
     // one coalesced chunk — exactly what Node does.
+    if(ch===null&&this._decoder&&!this._ended){const tail=this._decoder.end();this._decoder=null;if(tail)this.push(tail);this._reading=false;}
     if(ch===null){this._ended=true;deferStreamNotify(()=>{this._emitReadable();if(!this._buf.length&&!this.readableEnded)this._maybeEnd();});return false;}
     /* Node: a zero-length chunk outside objectMode is not data (no 'data' event). */
     if(!this._objectMode&&ch!==undefined&&(typeof ch==='string'||ArrayBuffer.isView(ch))&&ch.length===0){deferStreamNotify(()=>{if(this._wantRead||this.readableFlowing===true)this._maybeRead();});return this._buf.length<this.readableHighWaterMark;}
-    if(this._encoding&&ArrayBuffer.isView(ch))ch=td.decode(ch,{stream:true});
+    /* One decoder per stream, for the chosen encoding (NTF-174). */
+    if(this._encoding&&ArrayBuffer.isView(ch)){ch=(this._decoder||(this._decoder=new NodeStringDecoder(this._encoding))).write(ch);if(!ch.length)return this._buf.length<this.readableHighWaterMark;}
     if(!this._pushIsSync&&this.readableFlowing===true&&!this._paused&&!this._buf.length&&!this._destroyed&&this.listenerCount('data')>0){
       this._didRead=true;this.emit('data',ch);
       deferStreamNotify(()=>{if(this._wantRead)this._maybeRead();});
@@ -1452,7 +1321,15 @@ class Readable extends Stream {
     this._buf[0]=bytes.subarray(size);
     return bytes.subarray(0,size);
   }
-  setEncoding(enc='utf8'){this._encoding=enc;return this;}
+  setEncoding(enc='utf8'){
+    const name=String(enc||'utf8').toLowerCase();
+    const normal=name==='utf-8'?'utf8':name==='binary'?'latin1':name==='ucs2'||name==='ucs-2'||name==='utf-16le'?'utf16le':name;
+    if(!Buffer.isEncoding(normal)){const error=new TypeError('Unknown encoding: '+enc);error.code='ERR_UNKNOWN_ENCODING';throw error;}
+    this._encoding=normal;this._decoder=new NodeStringDecoder(normal);
+    /* Node re-decodes what is already buffered. */
+    if(!this._objectMode&&this._buf.length){const bytes=this._buf.filter(c=>ArrayBuffer.isView(c));if(bytes.length===this._buf.length){const text=this._decoder.write(Buffer.concat(bytes.map(c=>Buffer.from(c.buffer,c.byteOffset,c.byteLength))));this._buf.length=0;if(text)this._buf.push(text);}}
+    return this;
+  }
   /* Node's resume() only schedules the flow (resume_ runs on the next tick),
    * so data already buffered reaches 'data' listeners after the current
    * synchronous code - e.g. after a sibling stream's synchronous push. */
@@ -2628,7 +2505,7 @@ const processObj = {
    * differentially tested against (22.22.3) - claiming an older line made
    * version-gating tools (Astro requires >=22) reject a runtime whose exports
    * were actually measured against 22. */
-  version:'v22.22.3-webnoder', versions:{webnoder:'3.0.0-rc.6',node:'22.22.3',v8:'12.4',uv:'1.48.0',zlib:'1.3.1',brotli:'1.1.0',modules:'127'}, release:{name:'node',lts:'Jod',sourceUrl:'https://nodejs.org/download/release/v22.22.3/',headersUrl:'https://nodejs.org/download/release/v22.22.3/headers.tar.gz'}, execPath:'/usr/bin/node',execArgv:[],mainModule:null,title:'node',features:{inspector:false,debug:false,uv:true,ipv6:true,tls_alpn:true,tls_sni:true,tls_ocsp:false,wasm:true},allowedNodeEnvironmentFlags:new Set(['--inspect','--trace-warnings','--enable-source-maps']),
+  version:'v22.22.3+webnoder', versions:{webnoder:'3.0.0-rc.6',node:'22.22.3',v8:'12.4',uv:'1.48.0',zlib:'1.3.1',brotli:'1.1.0',modules:'127'}, release:{name:'node',lts:'Jod',sourceUrl:'https://nodejs.org/download/release/v22.22.3/',headersUrl:'https://nodejs.org/download/release/v22.22.3/headers.tar.gz'}, execPath:'/usr/bin/node',execArgv:[],mainModule:null,title:'node',features:{inspector:false,debug:false,uv:true,ipv6:true,tls_alpn:true,tls_sni:true,tls_ocsp:false,wasm:true},allowedNodeEnvironmentFlags:new Set(['--inspect','--trace-warnings','--enable-source-maps']),
   cwd:()=>CWD, chdir:p=>{if(typeof p!=='string')throw nodeArgTypeError('directory','of type string',p);const next=resolve(p);if(!FS[next]?.d)throw fsError(FS[next]?'ENOTDIR':'ENOENT','chdir',CWD,next);CWD=next;processObj.env.PWD=CWD;}, exit:(c)=>{ const virtualWorker=currentVirtualWorker(); if(virtualWorker){ /* An in-realm worker_threads Worker (degraded mode) ends only itself, like a real thread: the main program's status is untouched. */ const workerCode=c===undefined||c===null?(Number(virtualWorker._processExitCode)||0):(Number(c)||0); virtualWorker._requestExit(workerCode); throw {__exit:workerCode,__virtualWorker:true}; } if(c===undefined||c===null) c=processObj.exitCode; /* Node records the status; async callers throw the sentinel past awaits, so the shell reads exitCode after the entry settles instead of catching it synchronously. */ processObj.exitCode=Number(c)||0; processExitRequested=true; /* The dying entry never consumes its in-flight wasm service calls. */ globalThis.__webnoderEsbuildJobs=0; throw {__exit:c||0}; }, abort:()=>{throw new Error('process.abort is disabled in the browser runtime');},
   getBuiltinModule:id=>CORE[String(id).replace(/^node:/,'')]||undefined,setSourceMapsEnabled:()=>{},getActiveResourcesInfo:()=>[...SERVERS.keys()].map(p=>'HTTPServer'),_getActiveHandles:()=>[...SERVERS.values(),...NET_SERVERS.values()],_getActiveRequests:()=>[],resourceUsage:()=>({userCPUTime:0,systemCPUTime:0,maxRSS:50000,sharedMemorySize:0,unsharedDataSize:0,unsharedStackSize:0,minorPageFault:0,majorPageFault:0,swappedOut:0,fsRead:0,fsWrite:0,ipcSent:0,ipcReceived:0,signalsCount:0,voluntaryContextSwitches:0,involuntaryContextSwitches:0}),
   nextTick:(f,...a)=>queueMicrotask(()=>f(...a)), hrtime:Object.assign((p)=>{ const t=performance.now()*1e6; if(p){const d=t-(p[0]*1e9+p[1]); return [Math.floor(d/1e9), d%1e9];} return [Math.floor(t/1e9), t%1e9]; },{bigint:()=>BigInt(Math.round(performance.now()*1e6))}),
@@ -2650,7 +2527,7 @@ const processObj = {
 /* Like real Node, NODE_ENV starts unset: tools set it per command (next build
  * -> production, next/vite/nuxt dev -> development). A global 'development'
  * default made `next build` load the dev server runtime and fail prerendering. */
-const envStore = Object.assign(Object.create(null), { HOME: '/', PATH: '/usr/bin', PWD: CWD });
+const envStore = Object.assign(Object.create(null), { HOME: '/', PATH: '/usr/bin', PWD: CWD, SHELL: '/bin/sh' });
 let shareEnvActive = false, applyingRemoteShareEnv = false;
 const envProxy = new Proxy(envStore, {
   get(target, key) { return typeof key === 'symbol' ? undefined : (Object.prototype.hasOwnProperty.call(target, key) ? target[key] : undefined); },
@@ -13467,7 +13344,16 @@ b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e15619395
     _decodePoint(peer) {
       const { size } = this._curve;
       if (peer.length === 1 + 2 * size && (peer[0] === 4 || peer[0] === 6 || peer[0] === 7)) {
-        return [ecToBigInt(peer.subarray(1, 1 + size)), ecToBigInt(peer.subarray(1 + size))];
+        /* Reject points that are not on this curve (invalid-curve attack,
+         * NTF-200): multiplying such a point by our private key would leak
+         * the key a residue at a time. Node/OpenSSL refuse them too. */
+        const x = ecToBigInt(peer.subarray(1, 1 + size)), y = ecToBigInt(peer.subarray(1 + size));
+        const { p, a, b } = this._curve;
+        const invalid = () => Object.assign(new Error('Public key is not valid for specified curve'), { code: 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY' });
+        if (x >= p || y >= p) throw invalid();
+        if (ecMod(y * y, p) !== ecMod(x * x * x + a * x + b, p)) throw invalid();
+        if (peer[0] !== 4 && (y & 1n) !== BigInt(peer[0] === 7 ? 1 : 0)) throw invalid();
+        return [x, y];
       }
       if (peer.length === 1 + size && (peer[0] === 2 || peer[0] === 3)) {
         /* Decompress: y^2 = x^3 + ax + b. Every NIST prime here is 3 (mod 4), so
@@ -20192,16 +20078,23 @@ function allowedRegistryBases(config = registryConfig()) {
   return [...bases];
 }
 function registryBaseFor(url, config = registryConfig()) {
-  const href = String(url);
+  /* Compare the normalised URL so `/npm/../account` cannot pass a prefix
+   * check that the browser would resolve somewhere else (NTF-135). */
+  let parsed;
+  try { parsed = new URL(String(url)); } catch { return null; }
+  const href = parsed.href;
   let best = null;
   for (const base of allowedRegistryBases(config)) if (href.startsWith(base) && (!best || base.length > best.length)) best = base;
   if (best) return best;
   /* Registries serve tarballs from their own origin, sometimes outside the
    * registry path (Artifactory, GitHub Packages): accept the origin, but no
-   * credentials are attached unless the nerf dart also matches. */
-  let origin;
-  try { origin = new URL(href).origin; } catch { return null; }
-  for (const base of allowedRegistryBases(config)) if (new URL(base).origin === origin) return base;
+   * credentials are attached unless the nerf dart also matches. Never for the
+   * embedding page's own origin: a same-origin registry path must not turn
+   * every page route into a reachable, cookie-bearing URL. */
+  const host = hostRegistryPolicy();
+  const pageOrigin = host && typeof host.pageOrigin === 'string' ? host.pageOrigin : null;
+  if (pageOrigin && parsed.origin === pageOrigin) return null;
+  for (const base of allowedRegistryBases(config)) { try { if (new URL(base).origin === parsed.origin) return base; } catch { /* skip */ } }
   return null;
 }
 function registryAuthHeader(url, config = registryConfig()) {
@@ -21752,10 +21645,106 @@ const stdinText = () => (typeof SHELL.stdin === 'string' ? SHELL.stdin : '');
 const contentText = value => (typeof value === 'string' ? value : decodeBytes(value));
 const expandPath = word => (typeof word === 'string' && word.startsWith('~') ? word.replace(/^~\/?/, '/') : word);
 
+/** Value of a shell parameter, or undefined when it is unset. */
+function shellParameter(name) {
+  if (name === '?') return String(SHELL.lastCode || 0);
+  if (name === '$') return String(processObj.pid || 1);
+  if (/^\d+$/.test(name)) { const value = SHELL.positional[Number(name)]; return value === undefined ? (name === '0' ? 'sh' : undefined) : String(value); }
+  if (name === '#') return String(Math.max(0, SHELL.positional.length - 1));
+  if (name === '@' || name === '*') return SHELL.positional.slice(1).join(' ');
+  if (name === 'RANDOM') return String(Math.floor(Math.random() * 32768));
+  const value = processObj.env[name];
+  return value === undefined ? undefined : String(value);
+}
+/* POSIX parameter expansion with operators: ${V:-w} ${V-w} ${V:=w} ${V=w}
+ * ${V:?w} ${V?w} ${V:+w} ${V+w} ${#V} ${V%p} ${V%%p} ${V#p} ${V##p}, plus the
+ * common bash forms ${V:offset[:length]} and ${V/p/r} ${V//p/r} (NTF-203). */
+function expandParameterOperators(word) {
+  if (word.indexOf('${') < 0) return word;
+  let result = '';
+  for (let i = 0; i < word.length; i++) {
+    if (!(word[i] === '$' && word[i + 1] === '{')) { result += word[i]; continue; }
+    let depth = 0, end = -1;
+    for (let j = i + 1; j < word.length; j++) {
+      if (word[j] === '\\') { j++; continue; }
+      if (word[j] === '{') depth++;
+      else if (word[j] === '}' && --depth === 0) { end = j; break; }
+    }
+    if (end < 0) { result += word.slice(i); break; }
+    const inner = word.slice(i + 2, end);
+    const replaced = shellParameterOperator(inner);
+    result += replaced === null ? word.slice(i, end + 1) : replaced;
+    i = end;
+  }
+  return result;
+}
+function shellParameterOperator(inner) {
+  if (/^#([A-Za-z_]\w*|\d+)$/.test(inner)) {
+    const value = shellParameter(inner.slice(1));
+    if (value === undefined && SHELL.nounset) throw new Error(inner.slice(1) + ': parameter not set');
+    return String((value || '').length);
+  }
+  const match = /^([A-Za-z_]\w*|\d+|[@*#?$])(:?[-=?+]|%%?|##?|:(?=[\s\d-])|\/\/?)([^]*)$/.exec(inner);
+  if (!match) return null;
+  const [, name, op, rest] = match;
+  const value = shellParameter(name);
+  const isNull = value === undefined || (op[0] === ':' && value === '');
+  const word = () => { const quotedWord = /^"([^"]*)"$/.exec(rest); return expandVariables(quotedWord ? quotedWord[1] : rest); };
+  switch (op) {
+    case ':-': case '-': return isNull ? word() : value;
+    case ':=': case '=': {
+      if (!isNull) return value;
+      if (!/^[A-Za-z_]\w*$/.test(name)) throw new Error('$' + name + ': cannot assign in this way');
+      const assigned = word();
+      processObj.env[name] = assigned;
+      return assigned;
+    }
+    case ':?': case '?': {
+      if (!isNull) return value;
+      /* POSIX: the message goes to stderr and the rest of the line or
+       * script is abandoned (a non-interactive shell exits). */
+      errOut(PRESENT.error(name + ': ' + (rest ? word() : (value === undefined ? 'parameter not set' : 'parameter null or not set'))));
+      throw Object.assign(new Error(name + ': parameter null or not set'), { __shellExit: 1 });
+    }
+    case ':+': case '+': return isNull ? '' : word();
+    case '%': case '%%': case '#': case '##': {
+      const text = value || '';
+      const regex = shellGlobRegex(word());
+      const longest = op.length === 2;
+      if (op[0] === '#') {
+        for (let n = longest ? text.length : 0; longest ? n >= 0 : n <= text.length; n += longest ? -1 : 1) if (regex.test(text.slice(0, n))) return text.slice(n);
+      } else {
+        for (let n = longest ? 0 : text.length; longest ? n <= text.length : n >= 0; n += longest ? 1 : -1) if (regex.test(text.slice(n))) return text.slice(0, n);
+      }
+      return text;
+    }
+    case ':': {
+      const text = value || '';
+      const [offsetText, lengthText] = rest.split(':');
+      let offset = Number(evaluateArithmetic(offsetText.trim() || '0'));
+      if (offset < 0) offset = Math.max(0, text.length + offset);
+      if (lengthText === undefined) return text.slice(offset);
+      let length = Number(evaluateArithmetic(lengthText.trim() || '0'));
+      return length < 0 ? text.slice(offset, Math.max(offset, text.length + length)) : text.slice(offset, offset + length);
+    }
+    case '/': case '//': {
+      const text = value || '';
+      const slash = rest.indexOf('/');
+      const pattern = expandVariables(slash < 0 ? rest : rest.slice(0, slash));
+      const replacement = slash < 0 ? '' : expandVariables(rest.slice(slash + 1));
+      if (!pattern) return text;
+      const source = shellGlobRegex(pattern).source.slice(1, -1);
+      return text.replace(new RegExp(source, op === '//' ? 'g' : ''), () => replacement);
+    }
+    default: return null;
+  }
+}
 /** Expands $VAR, ${VAR}, $? and $$ using the shell environment. */
 function expandVariables(word) {
+  word = expandParameterOperators(word);
   return word.replace(/\$\{([A-Za-z_]\w*|\d+|[#@*])\}|\$([A-Za-z_]\w*|\?|\$|\d|[#@*])/g, (whole, braced, plain) => {
     const name = braced || plain;
+    if (name === 'RANDOM' && processObj.env.RANDOM === undefined) return shellParameter(name);
     if (name === '?') return String(SHELL.lastCode || 0);
     if (name === '$') return String(processObj.pid || 1);
     // Positional parameters of `sh script.sh a b` / `sh -c '...' name a b`.
@@ -21769,14 +21758,96 @@ function expandVariables(word) {
 }
 
 /** Splits a command line on whitespace while honouring per-segment quotes and escapes. */
+/* Word splitting (NTF-205). Unquoted parameter expansions are split into
+ * fields on IFS whitespace and an unquoted expansion that is empty produces no
+ * field at all; "$@" yields one field per positional parameter. Assignment
+ * words (NAME=$X, export NAME=$X) are not split, as in bash. */
+const SHELL_DECLARATION_WORDS = new Set(['export', 'local', 'readonly', 'declare', 'typeset']);
+function shellIfsSplitter() {
+  const ifs = processObj.env.IFS === undefined ? ' \t\n' : String(processObj.env.IFS);
+  if (!ifs) return null;
+  const escape = chars => chars.replace(/[\]\\^-]/g, '\\$&').replace(/\t/g, '\\t').replace(/\n/g, '\\n');
+  const ws = ifs.replace(/[^ \t\n]/g, ''), other = ifs.replace(/[ \t\n]/g, '');
+  const wsClass = ws ? '[' + escape(ws) + ']' : '';
+  return {
+    hard: Boolean(other),
+    regex: new RegExp(other ? (wsClass ? wsClass + '*' : '') + '[' + escape(other) + ']' + (wsClass ? wsClass + '*' : '') + (wsClass ? '|' + wsClass + '+' : '') : wsClass + '+'),
+  };
+}
 function splitArgs(line) {
   const result = [], quoted = [];
-  let current = '', seg = '', quote = null, started = false, anyQuote = false;
+  let current = '', seg = '', quote = null, started = false, anyQuote = false, hadLiteral = false;
+  const assignmentContext = () => {
+    if (!/^[A-Za-z_]\w*\+?=/.test(current)) return false;
+    if (result.length && SHELL_DECLARATION_WORDS.has(result[0])) return true;
+    return result.every(word => /^[A-Za-z_]\w*\+?=/.test(word));
+  };
+  const pushField = () => {
+    result.push(current);
+    quoted.push(anyQuote ? 1 : 0);
+    current = ''; anyQuote = false; hadLiteral = false;
+  };
+  /* Appends an unquoted expansion's value, starting a new field at each run
+   * of IFS whitespace. */
+  const appendFields = value => {
+    const splitter = shellIfsSplitter();
+    if (!splitter || assignmentContext()) { current += value; if (value) hadLiteral = true; return; }
+    const parts = value.split(splitter.regex);
+    /* With a non-blank IFS character every delimiter ends a field, so empty
+     * fields survive (a::b gives a, '', b) except after the last one. */
+    if (splitter.hard && parts.length > 1 && parts[parts.length - 1] === '') parts.pop();
+    for (let index = 0; index < parts.length; index++) {
+      if (index > 0 && (current !== '' || anyQuote || hadLiteral || (splitter.hard && index > 0))) pushField();
+      if (parts[index]) { current += parts[index]; hadLiteral = true; }
+    }
+  };
+  const expandUnquoted = text => {
+    /* Literal characters stay literal; each $NAME, ${…} or $? is expanded and
+     * split on its own. */
+    const re = /\$\{|\$(?:[A-Za-z_]\w*|[?#@*$!0-9-])/g;
+    let last = 0, match;
+    while ((match = re.exec(text))) {
+      if (match.index > last) { current += text.slice(last, match.index); hadLiteral = true; }
+      let unit = match[0];
+      if (unit === '${') {
+        let depth = 0, close = -1;
+        for (let j = match.index + 1; j < text.length; j++) {
+          if (text[j] === '\\') { j++; continue; }
+          if (text[j] === '{') depth++;
+          else if (text[j] === '}' && --depth === 0) { close = j; break; }
+        }
+        if (close < 0) { current += text.slice(match.index); hadLiteral = true; last = text.length; break; }
+        unit = text.slice(match.index, close + 1);
+      }
+      const value = expandVariables(unit);
+      /* A quoted operator word (${X:-"a b"}) is not split. */
+      if (unit.startsWith('${') && /["']/.test(unit)) { current += value; if (value) hadLiteral = true; }
+      else appendFields(value);
+      last = match.index + unit.length;
+      re.lastIndex = last;
+    }
+    if (last < text.length) { current += expandVariables(text.slice(last)); hadLiteral = true; }
+  };
+  const expandDoubleQuoted = text => {
+    /* "$@" and "${@}" expand to one field per positional parameter. */
+    const at = /\$\{@\}|\$@/.exec(text);
+    if (!at || typeof SHELL !== 'object' || !SHELL || !Array.isArray(SHELL.positional)) { current += expandVariables(text); return; }
+    const params = SHELL.positional.slice(1).map(String);
+    const before = expandVariables(text.slice(0, at.index));
+    const after = text.slice(at.index + at[0].length);
+    if (!params.length) { current += before; expandDoubleQuoted(after); return; }
+    current += before + params[0];
+    for (let index = 1; index < params.length; index++) { pushField(); anyQuote = true; current = params[index]; }
+    expandDoubleQuoted(after);
+  };
   const flushSeg = () => {
     if (!seg) return;
-    current += quote === "'" ? seg : expandVariables(seg);
+    if (quote === "'") current += seg;
+    else if (quote === '"') expandDoubleQuoted(seg);
+    else expandUnquoted(seg);
     seg = '';
   };
+  let atOnly = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (ch === '\\' && quote !== "'") {
@@ -21784,6 +21855,7 @@ function splitArgs(line) {
       if (next !== undefined && (quote !== '"' || ['"', '\\', '$', '`'].includes(next))) {
         flushSeg();
         current += next;
+        hadLiteral = true;
         i++;
         started = true;
         continue;
@@ -21791,7 +21863,11 @@ function splitArgs(line) {
       seg += ch; started = true; continue;
     }
     if (quote) {
-      if (ch === quote) { flushSeg(); quote = null; }
+      if (ch === quote) {
+        /* A bare "$@" with no positional parameters produces no field. */
+        if (quote === '"' && /^(\$@|\$\{@\})$/.test(seg) && current === '' && !hadLiteral && typeof SHELL === 'object' && SHELL && Array.isArray(SHELL.positional) && SHELL.positional.length <= 1) atOnly = true;
+        flushSeg(); quote = null;
+      }
       else seg += ch;
       started = true;
       continue;
@@ -21803,12 +21879,30 @@ function splitArgs(line) {
       started = true;
       continue;
     }
+    /* Tilde expansion: an unquoted ~ that starts a word (or follows NAME= in
+     * an assignment) and is followed by / or the end of the word. */
+    if (ch === '~' && !seg && (!started || (/^[A-Za-z_]\w*\+?=$/.test(current) && !anyQuote)) && (i + 1 >= line.length || /[\s\/:]/.test(line[i + 1]))) {
+      current += String(processObj.env.HOME || '/').replace(/\/$/, '') || '/';
+      if (line[i + 1] === '/' && current.endsWith('/') && current !== '/') current = current.slice(0, -1);
+      hadLiteral = true; started = true;
+      continue;
+    }
+    /* An unquoted ${…} is one unit even when its operator word has blanks:
+     * ${PORT:-5173}, ${V: -2}, ${X:-a b}. */
+    if (ch === '$' && line[i + 1] === '{') {
+      let depth = 0, end = -1;
+      for (let j = i + 1; j < line.length; j++) {
+        if (line[j] === '\\') { j++; continue; }
+        if (line[j] === '{') depth++;
+        else if (line[j] === '}' && --depth === 0) { end = j; break; }
+      }
+      if (end > 0) { seg += line.slice(i, end + 1); i = end; started = true; continue; }
+    }
     if (/\s/.test(ch)) {
       if (started) {
         flushSeg();
-        result.push(current);
-        quoted.push(anyQuote ? 1 : 0);
-        current = ''; seg = ''; started = false; anyQuote = false;
+        if (current !== '' || (anyQuote && !atOnly) || hadLiteral) pushField();
+        current = ''; seg = ''; started = false; anyQuote = false; hadLiteral = false; atOnly = false;
       }
       continue;
     }
@@ -21817,8 +21911,7 @@ function splitArgs(line) {
   if (quote) throw new Error('Unclosed quote in command.');
   if (started) {
     flushSeg();
-    result.push(current);
-    quoted.push(anyQuote ? 1 : 0);
+    if (current !== '' || (anyQuote && !atOnly) || hadLiteral) pushField();
   }
   result.quoted = quoted;
   return result;
@@ -22331,10 +22424,19 @@ function expandGlob(word) {
 }
 
 const isOption = (word, allowNumericFlags = false) => typeof word === 'string' && word.startsWith('-') && word !== '-' && (allowNumericFlags || !/^-\d/.test(word));
-function parseFlags(args, { withValue = [], aliases = {}, allowNumericFlags = false } = {}) {
+/* An unknown option is an error, as in coreutils: silently ignoring it hides
+ * real behaviour differences (NTF-204). `strict` lists the accepted option
+ * names besides the aliases and value options; `command` names the error. */
+function invalidOptionError(command, option, status = 1) {
+  const text = option.startsWith('--') ? command + ": unrecognized option '" + option + "'" : command + ": invalid option -- '" + option.replace(/^-/, '') + "'";
+  return Object.assign(new Error(text + "\nTry '" + command + " --help' for more information."), { shellStatus: status });
+}
+function parseFlags(args, { withValue = [], aliases = {}, allowNumericFlags = false, strict = null, command = 'command', status = 1 } = {}) {
   const flags = new Set(), values = {}, allValues = {}, positional = [];
   const canonical = name => aliases[name] || name;
   const needsValue = new Set(withValue.map(canonical));
+  const known = strict ? new Set([...strict, ...Object.keys(aliases), ...Object.values(aliases), ...withValue, ...needsValue]) : null;
+  const check = (name, shown) => { if (known && !known.has(name)) throw invalidOptionError(command, shown, status); };
   const recordValue = (name, val) => {
     values[name] = val;
     if (!allValues[name]) allValues[name] = [];
@@ -22349,11 +22451,13 @@ function parseFlags(args, { withValue = [], aliases = {}, allowNumericFlags = fa
       const rawName = eq < 0 ? word.slice(2) : word.slice(2, eq);
       const inline = eq < 0 ? undefined : word.slice(eq + 1);
       const name = canonical(rawName);
+      check(rawName, '--' + rawName);
       if (needsValue.has(name)) { recordValue(name, inline !== undefined ? inline : args[++index]); continue; }
       flags.add(name); continue;
     }
     for (let offset = 1; offset < word.length; offset++) {
       const name = canonical(word[offset]);
+      check(word[offset], word[offset]);
       if (needsValue.has(name)) { recordValue(name, word.slice(offset + 1) || args[++index]); offset = word.length; continue; }
       flags.add(name);
     }
@@ -22365,16 +22469,16 @@ function parseFlags(args, { withValue = [], aliases = {}, allowNumericFlags = fa
 const GREP_SKIP = new Set(['node_modules', '.git', '.next', '.nuxt', '.output', '.cache', '.pnpm-store', '.webnoder']);
 const USAGE = {
   runtime: 'runtime [doctor|capabilities] [--json] (browser support and diagnostics; no environment values)',
-  ls: 'ls [-laRh1] [path…]', cat: 'cat [-n] [file…]', head: 'head [-n N|-c N] [file…]', tail: 'tail [-n N|-c N] [file…]',
-  wc: 'wc [-lwcm] [file…]', grep: 'grep [-invclFqw] [-r] [-e pattern] [--all] <pattern> [file…]', sort: 'sort [-nruf] [file…]',
-  uniq: 'uniq [-cidu] [file]', cut: 'cut [-s] [-d <char>] -f <list> [file…]', tr: 'tr [-ds] <set> [set]',
-  tee: 'tee [-a] <file…>', sed: 'sed [-n] [-i] [-e script] s/pattern/replacement/[gip] [file…]', find: 'find [path] [-name pattern] [-type f|d] [-maxdepth N]',
+  ls: 'ls [-aAlRh1trSdpF] [path…]', cat: 'cat [-n] [file…]', head: 'head [-n N|-c N] [file…]', tail: 'tail [-n N|-c N] [file…]',
+  wc: 'wc [-lwcm] [file…]', grep: 'grep [-invclLoxFqwHhs] [-r] [-A N] [-B N] [-C N] [-m N] [-e pattern] [--include glob] [--all] <pattern> [file…]', sort: 'sort [-nrufhVsb] [-t char] [-k key] [-o file] [file…]',
+  uniq: 'uniq [-cidu] [file]', cut: 'cut [-s] [-d <char>] (-f|-c|-b) <list> [--complement] [file…]', let: 'let <expression…>', yes: 'yes [string] (bounded output)', readlink: 'readlink [-f] <path…>', trap: 'trap [-lp] [action] <signal…>', tac: 'tac [file…]', rev: 'rev [file…]', paste: 'paste [-s] [-d list] [file…]', tr: 'tr [-ds] <set> [set]',
+  tee: 'tee [-a] <file…>', sed: 'sed [-nEs] [-i[SUFFIX]] [-e script] [-f file] script [file…]', find: 'find [path…] [-name|-iname|-path pattern] [-type f|d|l] [-maxdepth N] [-mindepth N] [-empty] [! … | -o …] [-print|-print0|-delete]',
   stat: 'stat <path…>', du: 'du [-hsa] [path…]', df: 'df', storage: 'storage [df|gc|persist]', tree: 'tree [path]',
-  touch: 'touch <file…>', mkdir: 'mkdir [-p] <directory…>', rm: 'rm [-rf] <path…>', cp: 'cp [-r] <source…> <destination>',
-  mv: 'mv <source…> <destination>', ln: 'ln [-s] <target> <link>', chmod: 'chmod <mode> <path…>',
+  touch: 'touch <file…>', mkdir: 'mkdir [-pv] <directory…>', rm: 'rm [-rfdv] <path…>', cp: 'cp [-rafpnv] <source…> <destination>',
+  mv: 'mv [-fnv] <source…> <destination>', ln: 'ln [-sfnv] <target> <link>', chmod: 'chmod <mode> <path…>',
   echo: 'echo [-ne] <text…>', printf: 'printf <format> [arguments…]', basename: 'basename <path> [suffix]',
   dirname: 'dirname <path>', realpath: 'realpath <path…>', date: 'date [+format]', sleep: 'sleep <seconds>',
-  xargs: 'xargs [-n N] [command…]', env: 'env', export: 'export NAME=value…', unset: 'unset NAME…',
+  xargs: 'xargs [-0] [-n N] [-I REPLACE] [-d DELIM] [command…]', env: 'env [-i] [-u NAME] [NAME=value…] [command [args…]]', export: 'export NAME=value…', unset: 'unset NAME…',
   seq: 'seq [first [increment]] last', read: 'read [-r] [-s] [-p prompt] [NAME…] (one line of stdin; IFS splits fields)',
   command: 'command [-v|-V] <command> [args…] (bypasses shell functions)', type: 'type <name…>', eval: 'eval <words…>',
   local: 'local NAME[=value]… (inside a function)', shift: 'shift [n]', return: 'return [n]', break: 'break [n]', continue: 'continue [n]',
@@ -22459,6 +22563,8 @@ function lookupPath(path) {
 }
 function requireFile(path) {
   const { path: target, entry } = lookupPath(path);
+  if (target === '/dev/null') return { path: target, text: '' };
+  if (target === '/dev/stdin' || (path === '-' && !entry)) return { path: target, text: stdinText() };
   if (!entry) throw fsError('ENOENT', 'open', target);
   if (entry.d) throw fsError('EISDIR', 'read', target);
   return { path: target, text: contentText(entry.c ?? '') };
@@ -22501,7 +22607,7 @@ async function runShellSource(raw) {
   let code = 0;
   const heredocMark = heredocSeq;
   try {
-    const nodes = parseShellProgram(extractHeredocs(raw));
+    const nodes = parseShellProgram(stripShellComments(extractHeredocs(raw)));
     code = await withShellStdinStream(() => runShellNodes(nodes, false));
   } catch (error) {
     if (error && error.__shellExit !== undefined) {
@@ -22548,7 +22654,7 @@ async function runShellNodes(nodes, nested) {
          * rejects the whole line only when nothing after it would run. In a
          * list it behaves like a shell utility: report, set $? (127 for an
          * unknown command) and go on. */
-        const failed = error.__unknownCommand ? 127 : error.__shellSyntax ? 2 : 1;
+        const failed = error.__unknownCommand ? 127 : error.__shellSyntax ? 2 : Number.isInteger(error.shellStatus) ? error.shellStatus : 1;
         const rest = nodes.slice(index + 1);
         const tested = rest[0] && (rest[0].operator === '||' || rest[0].operator === '&&');
         if (!nested) {
@@ -22834,6 +22940,27 @@ function shellReadLine(args) {
 /* A script file as shell source: the shebang, comment lines and trailing
  * ` # comments` outside quotes are dropped; blank lines are kept so heredoc
  * bodies stay intact. */
+/* An unquoted `#` that starts a word comments out the rest of the line, in
+ * terminal lines and `sh -c` as well as in scripts (NTF-205). */
+function stripShellComments(text) {
+  const source = String(text);
+  if (source.indexOf('#') < 0) return source;
+  let result = '', quote = null;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '\\' && quote !== "'") { result += ch + (source[i + 1] ?? ''); i++; continue; }
+    if (quote) { if (ch === quote) quote = null; result += ch; continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; result += ch; continue; }
+    if (ch === '#' && (i === 0 || /[\s;&|()]/.test(source[i - 1]))) {
+      const end = source.indexOf('\n', i);
+      if (end < 0) break;
+      i = end - 1;
+      continue;
+    }
+    result += ch;
+  }
+  return result;
+}
 function shellScriptText(text) {
   return String(text).replace(/\r\n/g, '\n').split('\n').map((line, index) => {
     if (index === 0 && line.startsWith('#!')) return '';
@@ -22874,37 +23001,76 @@ async function runCommandSubstitution(command) {
   return buffers.stdout.join('').replace(/\n+$/, '');
 }
 function evaluateArithmetic(source) {
+  /* POSIX arithmetic: decimal, 0x hex and 0 octal constants, the conditional
+   * operator, assignment operators, plus bash's ** and ++/-- (NTF-205). */
   const text = expandVariables(String(source));
-  const tokens = text.match(/\d+|[A-Za-z_]\w*|\*\*|<=|>=|==|!=|&&|\|\||<<|>>|[-+*\/%()<>!~^&|]|\S/g) || [];
+  const tokens = text.match(/0[xX][0-9a-fA-F]+|\d+|[A-Za-z_]\w*|\*\*=?|\+\+|--|<<=|>>=|[-+*\/%&|^]=|<=|>=|==|!=|&&|\|\||<<|>>|[-+*\/%()<>!~^&|?:=,]|\S/g) || [];
   let pos = 0;
   const peek = () => tokens[pos], take = () => tokens[pos++];
   const toInt = n => Math.trunc(Number(n)) || 0;
-  const binary = (levels, index) => {
-    if (index === levels.length) return unary();
-    let left = binary(levels, index + 1);
-    while (levels[index].includes(peek())) {
-      const op = take(), right = binary(levels, index + 1);
-      if ((op === '/' || op === '%') && right === 0) throw new Error('arithmetic: division by zero');
-      left = ({ '||': () => +(left || right), '&&': () => +(left && right), '|': () => left | right, '^': () => left ^ right, '&': () => left & right,
-        '==': () => +(left === right), '!=': () => +(left !== right), '<': () => +(left < right), '>': () => +(left > right), '<=': () => +(left <= right), '>=': () => +(left >= right),
-        '<<': () => left << right, '>>': () => left >> right, '+': () => left + right, '-': () => left - right, '*': () => left * right,
-        '/': () => toInt(left / right), '%': () => left % right })[op]();
+  const constant = t => (/^0[xX]/.test(t) ? parseInt(t.slice(2), 16) : /^0\d/.test(t) ? (/[89]/.test(t) ? NaN : parseInt(t, 8)) : Number(t));
+  const variable = name => { const raw = processObj.env[name]; if (raw === undefined || raw === '') return 0; const v = String(raw).trim(); return /^(?:0[xX][0-9a-fA-F]+|\d+)$/.test(v) ? constant(v) : /^-\d+$/.test(v) ? Number(v) : toInt(v); };
+  const apply = (op, left, right) => {
+    if ((op === '/' || op === '%') && right === 0) throw new Error('arithmetic: division by zero');
+    switch (op) {
+      case '||': return +(left || right); case '&&': return +(left && right);
+      case '|': return left | right; case '^': return left ^ right; case '&': return left & right;
+      case '==': return +(left === right); case '!=': return +(left !== right);
+      case '<': return +(left < right); case '>': return +(left > right); case '<=': return +(left <= right); case '>=': return +(left >= right);
+      case '<<': return left << right; case '>>': return left >> right;
+      case '+': return left + right; case '-': return left - right; case '*': return left * right;
+      case '/': return toInt(left / right); case '%': return left % right;
+      case '**': if (right < 0) throw new Error('arithmetic: exponent less than 0'); return Math.trunc(left ** right);
+      default: throw new Error('arithmetic: syntax error near ' + JSON.stringify(op));
     }
-    return left;
   };
   const LEVELS = [['||'], ['&&'], ['|'], ['^'], ['&'], ['==', '!='], ['<', '>', '<=', '>='], ['<<', '>>'], ['+', '-'], ['*', '/', '%']];
+  const binary = index => {
+    if (index === LEVELS.length) return power();
+    let left = binary(index + 1);
+    while (LEVELS[index].includes(peek())) { const op = take(); left = apply(op, left, binary(index + 1)); }
+    return left;
+  };
+  function power() { const base = unary(); if (peek() === '**') { take(); return apply('**', base, power()); } return base; }
+  function conditional() {
+    const test = binary(0);
+    if (peek() !== '?') return test;
+    take();
+    const yes = assignment();
+    if (take() !== ':') throw new Error('arithmetic: expected `:` in conditional expression');
+    const no = conditional();
+    return test ? yes : no;
+  }
+  function assignment() {
+    const t = peek(), op = tokens[pos + 1];
+    if (t && /^[A-Za-z_]\w*$/.test(t) && op && /^(?:[-+*\/%&|^]|\*\*|<<|>>)?=$/.test(op) && op !== '==') {
+      pos += 2;
+      const right = assignment();
+      const value = op === '=' ? right : apply(op.slice(0, -1), variable(t), right);
+      processObj.env[t] = String(value);
+      return value;
+    }
+    return conditional();
+  }
+  function comma() { let value = assignment(); while (peek() === ',') { take(); value = assignment(); } return value; }
   function unary() {
     const t = take();
     if (t === '-') return -unary();
     if (t === '+') return +unary();
     if (t === '!') return +!unary();
     if (t === '~') return ~unary();
-    if (t === '(') { const v = binary(LEVELS, 0); if (take() !== ')') throw new Error('arithmetic: missing )'); return v; }
-    if (t !== undefined && /^\d+$/.test(t)) return toInt(t);
-    if (t !== undefined && /^[A-Za-z_]\w*$/.test(t)) return toInt(processObj.env[t] ?? 0);
+    if ((t === '++' || t === '--') && /^[A-Za-z_]\w*$/.test(peek() || '')) { const name = take(); const value = variable(name) + (t === '++' ? 1 : -1); processObj.env[name] = String(value); return value; }
+    if (t === '(') { const v = comma(); if (take() !== ')') throw new Error('arithmetic: missing )'); return v; }
+    if (t !== undefined && /^(?:0[xX][0-9a-fA-F]+|\d+)$/.test(t)) { const v = constant(t); if (Number.isNaN(v)) throw new Error('arithmetic: value too great for base (error token is "' + t + '")'); return v; }
+    if (t !== undefined && /^[A-Za-z_]\w*$/.test(t)) {
+      const value = variable(t);
+      if (peek() === '++' || peek() === '--') { const op = take(); processObj.env[t] = String(value + (op === '++' ? 1 : -1)); }
+      return value;
+    }
     throw new Error('arithmetic: syntax error near ' + JSON.stringify(t ?? 'end of expression'));
   }
-  const value = binary(LEVELS, 0);
+  if (!tokens.length) return '0';
+  const value = comma();
   if (pos !== tokens.length) throw new Error('arithmetic: syntax error near ' + JSON.stringify(tokens[pos]));
   return String(value);
 }
@@ -23054,17 +23220,20 @@ async function executeStage(line, stderrRedirect) {
   try {
     const tokens = splitArgs(line);
     const overrides = [];
-    while (tokens.length && /^[A-Za-z_]\w*=/.test(tokens[0])) overrides.push(tokens.shift());
+    while (tokens.length && /^[A-Za-z_]\w*\+?=/.test(tokens[0])) overrides.push(tokens.shift());
     const apply = () => {
       for (const token of overrides) {
         const equals = token.indexOf('=');
-        processObj.env[token.slice(0, equals)] = token.slice(equals + 1);
+        /* NAME+=value appends, as in bash. */
+        const append = token[equals - 1] === '+';
+        const key = token.slice(0, append ? equals - 1 : equals);
+        processObj.env[key] = (append ? String(processObj.env[key] ?? '') : '') + token.slice(equals + 1);
       }
     };
     if (!tokens.length) { apply(); return 0; }
     const saved = [];
     for (const token of overrides) {
-      const key = token.slice(0, token.indexOf('='));
+      const key = token.slice(0, token.indexOf('=')).replace(/\+$/, '');
       saved.push([key, processObj.env[key]]);
     }
     apply();
@@ -23087,10 +23256,11 @@ async function executeStage(line, stderrRedirect) {
      * A capture owned by another line (an in-realm child spawned while its
      * parent was captured) does not count: the child must still fail the
      * way spawn() reports it (ENOENT for an unknown command). */
-    if (shellCapture?.captureStderr && shellCapture.seq === entrySeq) { errOut(plain); return 1; }
+    const status = Number.isInteger(error?.shellStatus) ? error.shellStatus : 1;
+    if (shellCapture?.captureStderr && shellCapture.seq === entrySeq) { errOut(plain); return status; }
     if (stderrRedirect) {
       try { writeRedirect(stderrRedirect, plain); } catch { errOut(message); }
-      return 1;
+      return status;
     }
     throw error;
   }
@@ -23125,54 +23295,390 @@ function resolveLocalBin(rawArg, command) {
   return null;
 }
 
-function parseSedCommands(script) {
-  const unescapeDelim = (str, delim) => str.replace(new RegExp('\\\\' + delim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), delim);
-  let i = 0;
-  if (script[i] !== 's') throw new Error('This shell only supports sed s/pattern/replacement/[gip].');
-  const delim = script[++i];
-  if (!delim) throw new Error('Invalid sed substitute command: ' + script);
-  i++;
-  let rawPat = '', rawRep = '', foundMid = false, foundEnd = false;
-  for (; i < script.length; i++) {
-    if (script[i] === '\\' && i + 1 < script.length) { rawPat += script[i] + script[i + 1]; i++; continue; }
-    if (script[i] === delim) { foundMid = true; i++; break; }
-    rawPat += script[i];
-  }
-  if (!foundMid) throw new Error('Unterminated sed pattern: ' + script);
-  for (; i < script.length; i++) {
-    if (script[i] === '\\' && i + 1 < script.length) { rawRep += script[i] + script[i + 1]; i++; continue; }
-    if (script[i] === delim) { foundEnd = true; i++; break; }
-    rawRep += script[i];
-  }
-  if (!foundEnd) throw new Error('Unterminated sed replacement: ' + script);
-  const mod = script.slice(i);
-  if (!/^[gip0-9]*$/.test(mod)) throw new Error('Unsupported sed flags: ' + mod);
-  const pat = unescapeDelim(rawPat, delim);
-  let rxFlags = '';
-  if (mod.includes('g')) rxFlags += 'g';
-  if (mod.includes('i')) rxFlags += 'i';
-  let regex;
-  try { regex = new RegExp(pat, rxFlags); }
-  catch (error) { throw new Error('Invalid sed pattern: ' + error.message); }
-  let jsRep = '';
-  for (let j = 0; j < rawRep.length; j++) {
-    const ch = rawRep[j];
-    if (ch === '$') { jsRep += '$$'; continue; }
-    if (ch === '&') { jsRep += '$&'; continue; }
-    if (ch === '\\' && j + 1 < rawRep.length) {
-      const nxt = rawRep[++j];
-      if (nxt >= '1' && nxt <= '9') jsRep += '$' + nxt;
-      else if (nxt === '&') jsRep += '&';
-      else if (nxt === 'n') jsRep += '\n';
-      else if (nxt === 't') jsRep += '\t';
-      else if (nxt === 'r') jsRep += '\r';
-      else if (nxt === '\\') jsRep += '\\';
-      else jsRep += nxt;
+/* A POSIX/GNU-compatible sed (NTF-204): addresses (N, $, /re/, first~step,
+ * addr,+N), ranges, `!`, blocks, and the commands s y p P d D n N q Q h H g
+ * G x a i c = l b t T : and #. Regular expressions are BRE by default (\( \)
+ * \{ \} \+ \? \|) and ERE with -E/-r. For compatibility with earlier
+ * releases, a BRE script that uses bare ( ) groups and no \( is read as ERE. */
+function sedTranslateRegex(source, extended) {
+  if (extended || !/\\[(){}+?|]/.test(source) && /[()]/.test(source)) return source.replace(/\\</g, '\\b').replace(/\\>/g, '\\b');
+  let out = '', inClass = false;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (inClass) { out += ch === '\\' ? '\\\\' : ch; if (ch === ']' && source[i - 1] !== '[' && source[i - 1] !== '^') inClass = false; continue; }
+    if (ch === '[') { inClass = true; out += ch; if (source[i + 1] === '^') { out += '^'; i++; } if (source[i + 1] === ']') { out += '\\]'; i++; } continue; }
+    if (ch === '\\' && i + 1 < source.length) {
+      const next = source[++i];
+      if ('(){}|+?'.includes(next)) out += next;
+      else if (next === '<' || next === '>') out += '\\b';
+      else if (next === 'n') out += '\\n';
+      else if (next === 't') out += '\\t';
+      else out += '\\' + next;
       continue;
     }
-    jsRep += ch;
+    if ('(){}|+?'.includes(ch)) { out += '\\' + ch; continue; }
+    if (ch === '*' && (out === '' || out === '^')) { out += '\\*'; continue; }
+    out += ch;
   }
-  return { regex, jsRep, printMatch: mod.includes('p') };
+  return out;
+}
+function sedReplacement(raw) {
+  let rep = '';
+  for (let j = 0; j < raw.length; j++) {
+    const ch = raw[j];
+    if (ch === '$') { rep += '$$'; continue; }
+    if (ch === '&') { rep += '$&'; continue; }
+    if (ch === '\n') { rep += '\n'; continue; }
+    if (ch === '\\' && j + 1 < raw.length) {
+      const next = raw[++j];
+      if (next >= '0' && next <= '9') rep += next === '0' ? '$&' : '$' + next;
+      else if (next === 'n') rep += '\n';
+      else if (next === 't') rep += '\t';
+      else if (next === 'r') rep += '\r';
+      else if (next === '&') rep += '&';
+      else if (next === '$') rep += '$$';
+      else rep += next;
+      continue;
+    }
+    rep += ch;
+  }
+  return rep;
+}
+function parseSedProgram(script, { extended = false } = {}) {
+  let i = 0;
+  const fail = message => new Error('sed: -e expression #1, char ' + (i + 1) + ': ' + message);
+  const skipBlanks = () => { while (i < script.length && /[ \t]/.test(script[i])) i++; };
+  const readDelimited = delim => {
+    let text = '';
+    while (i < script.length && script[i] !== delim) {
+      if (script[i] === '\\' && i + 1 < script.length) {
+        if (script[i + 1] === delim) { text += delim === '/' || !'.*[]^$\\+?(){}|'.includes(delim) ? delim : '\\' + delim; i += 2; continue; }
+        if (script[i + 1] === '\n') { text += '\n'; i += 2; continue; }
+        text += script[i] + script[i + 1]; i += 2; continue;
+      }
+      text += script[i++];
+    }
+    if (script[i] !== delim) return null;
+    i++;
+    return text;
+  };
+  const compile = (source, flags) => {
+    try { return new RegExp(sedTranslateRegex(source, extended), flags); }
+    catch (error) { throw fail('invalid regular expression: ' + error.message); }
+  };
+  let lastRegex = null;
+  const regexOrLast = (source, flags) => {
+    if (source === '') { if (!lastRegex) throw fail('no previous regular expression'); return new RegExp(lastRegex.source, flags); }
+    lastRegex = compile(source, flags);
+    return lastRegex;
+  };
+  const readAddress = () => {
+    skipBlanks();
+    const ch = script[i];
+    if (ch === undefined) return null;
+    if (/\d/.test(ch)) {
+      let digits = '';
+      while (/\d/.test(script[i] || '')) digits += script[i++];
+      if (script[i] === '~') { i++; let step = ''; while (/\d/.test(script[i] || '')) step += script[i++]; return { type: 'step', first: Number(digits), step: Number(step || 0) }; }
+      return { type: 'line', line: Number(digits) };
+    }
+    if (ch === '$') { i++; return { type: 'last' }; }
+    if (ch === '/' || ch === '\\') {
+      let delim = '/';
+      if (ch === '\\') { delim = script[i + 1]; i += 2; } else i++;
+      const source = readDelimited(delim);
+      if (source === null) throw fail('unterminated address regex');
+      let flags = '';
+      while (script[i] === 'I' || script[i] === 'M') { if (script[i] === 'I') flags += 'i'; else flags += 'm'; i++; }
+      return { type: 'regex', regex: regexOrLast(source, flags) };
+    }
+    return null;
+  };
+  const readText = () => {
+    /* a text, a\ text, GNU one-liner forms; ends at newline (or ; is literal). */
+    skipBlanks();
+    if (script[i] === '\\') { i++; if (script[i] === '\n') i++; }
+    let text = '';
+    while (i < script.length && script[i] !== '\n') {
+      if (script[i] === '\\' && i + 1 < script.length) { text += script[i + 1] === 'n' ? '\n' : script[i + 1] === 't' ? '\t' : script[i + 1]; i += 2; continue; }
+      text += script[i++];
+    }
+    return text;
+  };
+  const readLabel = () => {
+    skipBlanks();
+    let label = '';
+    while (i < script.length && !/[;\n}]/.test(script[i])) label += script[i++];
+    return label.trim();
+  };
+  const program = [];
+  const stack = [];
+  while (i < script.length) {
+    skipBlanks();
+    if (script[i] === '\n' || script[i] === ';') { i++; continue; }
+    if (script[i] === '#') { while (i < script.length && script[i] !== '\n') i++; continue; }
+    if (i >= script.length) break;
+    const command = { addr1: null, addr2: null, negate: false };
+    command.addr1 = readAddress();
+    if (command.addr1) {
+      skipBlanks();
+      if (script[i] === ',') {
+        i++;
+        skipBlanks();
+        if (script[i] === '+' || script[i] === '~') {
+          const kind = script[i++];
+          let digits = '';
+          while (/\d/.test(script[i] || '')) digits += script[i++];
+          command.addr2 = { type: kind === '+' ? 'relative' : 'multiple', count: Number(digits || 0) };
+        } else {
+          command.addr2 = readAddress();
+          if (!command.addr2) throw fail('unexpected `,\'');
+        }
+      }
+    }
+    skipBlanks();
+    while (script[i] === '!') { command.negate = !command.negate; i++; skipBlanks(); }
+    const name = script[i++];
+    command.name = name;
+    switch (name) {
+      case '{': stack.push(program.length); program.push(command); continue;
+      case '}': {
+        if (command.addr1) throw fail('} doesn\'t want any addresses');
+        const open = stack.pop();
+        if (open === undefined) throw fail('unexpected `}\'');
+        program[open].end = program.length + 1;
+        command.name = '}';
+        program.push(command);
+        break;
+      }
+      case 's': {
+        const delim = script[i++];
+        if (!delim || delim === '\n' || delim === '\\') throw fail('unterminated `s\' command');
+        const pattern = readDelimited(delim);
+        if (pattern === null) throw fail('unterminated `s\' command');
+        let replacement = '';
+        while (i < script.length && script[i] !== delim) {
+          if (script[i] === '\\' && i + 1 < script.length) {
+            if (script[i + 1] === delim) { replacement += delim === '&' ? '\\&' : delim; i += 2; continue; }
+            replacement += script[i] + script[i + 1]; i += 2; continue;
+          }
+          replacement += script[i++];
+        }
+        if (script[i] !== delim) throw fail('unterminated `s\' command');
+        i++;
+        let flags = '', global = false, print = false, occurrence = 1, writeFile = null;
+        while (i < script.length && !/[;\n}#]/.test(script[i])) {
+          const f = script[i];
+          if (f === 'g') global = true;
+          else if (f === 'p') print = true;
+          else if (f === 'i' || f === 'I') flags += 'i';
+          else if (f === 'm' || f === 'M') flags += 'm';
+          else if (f === 'e') throw fail('the `e\' flag is not supported');
+          else if (/\d/.test(f)) { let digits = ''; while (/\d/.test(script[i] || '')) digits += script[i++]; occurrence = Number(digits); continue; }
+          else if (f === 'w') { i++; writeFile = readLabel(); continue; }
+          else if (/[ \t]/.test(f)) { i++; continue; }
+          else throw fail('unknown option to `s\'');
+          i++;
+        }
+        command.regex = regexOrLast(pattern, flags + 'g');
+        command.replacement = sedReplacement(replacement);
+        Object.assign(command, { global, print, occurrence, writeFile });
+        break;
+      }
+      case 'y': {
+        const delim = script[i++];
+        const from = readDelimited(delim), to = readDelimited(delim);
+        if (from === null || to === null) throw fail('unterminated `y\' command');
+        const unescape = text => text.replace(/\\n/g, '\n').replace(/\\\\/g, '\\');
+        const a = Array.from(unescape(from)), b = Array.from(unescape(to));
+        if (a.length !== b.length) throw fail('strings for `y\' command are different lengths');
+        command.map = new Map(a.map((ch, index) => [ch, b[index]]));
+        break;
+      }
+      case 'a': case 'i': case 'c': command.text = readText(); break;
+      case 'b': case 't': case 'T': command.label = readLabel(); break;
+      case ':': {
+        if (command.addr1) throw fail(': doesn\'t want any addresses');
+        command.label = readLabel();
+        if (!command.label) throw fail('":" lacks a label');
+        break;
+      }
+      case 'q': case 'Q': case 'l': case 'L': {
+        skipBlanks();
+        let digits = '';
+        while (/\d/.test(script[i] || '')) digits += script[i++];
+        command.code = digits ? Number(digits) : 0;
+        break;
+      }
+      case 'r': case 'R': case 'w': case 'W': command.file = readLabel(); break;
+      case 'p': case 'P': case 'd': case 'D': case 'n': case 'N': case 'h': case 'H': case 'g': case 'G': case 'x': case '=': case 'z': case 'F': break;
+      case undefined: throw fail('missing command');
+      default: throw fail('unknown command: `' + name + '\'');
+    }
+    if (name !== '}') program.push(command);
+    skipBlanks();
+    if (script[i] === '}' ) continue;
+    if (i < script.length && !/[;\n#]/.test(script[i]) && !['a', 'i', 'c'].includes(name)) throw fail('extra characters after command');
+  }
+  if (stack.length) throw fail('unmatched `{\'');
+  const labels = new Map();
+  program.forEach((command, index) => { if (command.name === ':') labels.set(command.label, index); });
+  for (const command of program) if ('btT'.includes(command.name) && command.label && !labels.has(command.label)) throw new Error("sed: can't find label for jump to `" + command.label + "'");
+  return { program, labels };
+}
+/* Runs a parsed program over input lines. `io` supplies readFile/writeFile
+ * for r/w. Returns { output, code }. */
+function runSedProgram(parsed, inputs, { quiet = false, separate = false, io = {} } = {}) {
+  const { program, labels } = parsed;
+  let output = '', exitCode = 0, quit = false;
+  const writes = new Map();
+  const streams = separate ? inputs.map(text => [text]) : [inputs];
+  for (const group of streams) {
+    if (quit) break;
+    const lines = [];
+    for (const text of group) {
+      if (!text) continue;
+      const parts = text.split('\n');
+      if (parts[parts.length - 1] === '') parts.pop();
+      else parts.missingNewline = true;
+      for (let k = 0; k < parts.length; k++) lines.push({ text: parts[k], newline: !(parts.missingNewline && k === parts.length - 1) });
+    }
+    let index = 0, lineNumber = 0, hold = '';
+    const rangeState = new Map();
+    const isLast = () => index >= lines.length;
+    const matches = (address, pattern) => {
+      switch (address.type) {
+        case 'line': return lineNumber === address.line;
+        case 'last': return isLast();
+        case 'step': return address.step <= 0 ? lineNumber === address.first : lineNumber >= address.first && (lineNumber - address.first) % address.step === 0;
+        case 'regex': address.regex.lastIndex = 0; return address.regex.test(pattern);
+        default: return false;
+      }
+    };
+    const selected = (command, position, pattern) => {
+      if (!command.addr1) return true;
+      if (!command.addr2) return matches(command.addr1, pattern);
+      let state = rangeState.get(position);
+      if (!state) {
+        if (!matches(command.addr1, pattern)) return false;
+        state = { start: lineNumber };
+        const a2 = command.addr2;
+        if (a2.type === 'line' && a2.line <= lineNumber) return true;
+        if (a2.type === 'relative' && a2.count === 0) return true;
+        if (a2.type === 'multiple' && (a2.count <= 0 || lineNumber % a2.count === 0)) return true;
+        rangeState.set(position, state);
+        return true;
+      }
+      const a2 = command.addr2;
+      let ends;
+      if (a2.type === 'line') ends = lineNumber >= a2.line;
+      else if (a2.type === 'relative') ends = lineNumber >= state.start + a2.count;
+      else if (a2.type === 'multiple') ends = lineNumber % a2.count === 0;
+      else ends = matches(a2, pattern);
+      if (a2.type === 'line' && lineNumber > a2.line) { rangeState.delete(position); return false; }
+      if (ends) rangeState.delete(position);
+      return true;
+    };
+    let pattern = null, newlineAtEnd = true, appendQueue = [];
+    const emit = (text, newline = true) => { output += text + (newline ? '\n' : ''); };
+    const flushAppends = () => { for (const item of appendQueue) { if (item.file !== undefined) { const content = io.readFile ? io.readFile(item.file) : null; if (content) output += content.endsWith('\n') ? content : content + '\n'; } else emit(item.text); } appendQueue = []; };
+    const readNext = () => { if (index >= lines.length) return false; const line = lines[index++]; lineNumber++; pattern = line.text; newlineAtEnd = line.newline; return true; };
+    const visible = text => Array.from(text).map(ch => ch === '\\' ? '\\\\' : ch === '\n' ? '\\n' : ch === '\t' ? '\\t' : ch < ' ' || ch === '\x7f' ? '\\' + ch.charCodeAt(0).toString(8).padStart(3, '0') : ch).join('') + '$';
+    let restartWithoutRead = false;
+    while (!quit) {
+      if (!restartWithoutRead) { if (!readNext()) break; }
+      restartWithoutRead = false;
+      let substituted = false, deleted = false, autoprint = !quiet;
+      let pc = 0;
+      while (pc < program.length) {
+        const command = program[pc];
+        if (command.name === '}' || command.name === ':') { pc++; continue; }
+        let hit = selected(command, pc, pattern);
+        if (command.negate) hit = !hit;
+        if (!hit) { pc = command.name === '{' ? command.end : pc + 1; continue; }
+        let jump = null;
+        switch (command.name) {
+          case '{': break;
+          case 's': {
+            let count = 0, did = false, lastEnd = -1;
+            command.regex.lastIndex = 0;
+            const result = pattern.replace(command.regex, (...match) => {
+              const offset = match[match.length - 2];
+              // No empty match directly after a non-empty one, as in GNU sed.
+              if (match[0] === '' && offset === lastEnd) return '';
+              lastEnd = offset + match[0].length;
+              count++;
+              if (count < command.occurrence || (!command.global && count > command.occurrence)) return match[0];
+              did = true;
+              const groups = match.slice(1, -2);
+              return command.replacement.replace(/\$(\$|&|\d)/g, (m, ref) => ref === '$' ? '$' : ref === '&' ? match[0] : (groups[Number(ref) - 1] ?? ''));
+            });
+            if (did) {
+              pattern = result; substituted = true;
+              if (command.print) emit(pattern);
+              if (command.writeFile === '/dev/stdout') emit(pattern);
+              else if (command.writeFile) writes.set(command.writeFile, (writes.get(command.writeFile) || '') + pattern + '\n');
+            }
+            break;
+          }
+          case 'y': pattern = Array.from(pattern).map(ch => command.map.get(ch) ?? ch).join(''); break;
+          case 'p': emit(pattern); break;
+          case 'P': emit(pattern.split('\n')[0]); break;
+          case 'd': deleted = true; break;
+          case 'D': {
+            const cut = pattern.indexOf('\n');
+            if (cut < 0) { deleted = true; break; }
+            pattern = pattern.slice(cut + 1);
+            flushAppends();
+            restartWithoutRead = true;
+            deleted = true;
+            break;
+          }
+          case 'n': {
+            if (autoprint) emit(pattern);
+            flushAppends();
+            if (!readNext()) { autoprint = false; quit = true; deleted = true; }
+            break;
+          }
+          case 'N': {
+            const previous = pattern;
+            if (!readNext()) { /* GNU: at EOF, N prints the pattern space and stops. */ pattern = previous; quit = true; break; }
+            pattern = previous + '\n' + pattern;
+            break;
+          }
+          case 'h': hold = pattern; break;
+          case 'H': hold += '\n' + pattern; break;
+          case 'g': pattern = hold; break;
+          case 'G': pattern += '\n' + hold; break;
+          case 'x': { const swap = pattern; pattern = hold; hold = swap; break; }
+          case 'a': appendQueue.push({ text: command.text }); break;
+          case 'i': emit(command.text); break;
+          case 'c': {
+            if (!command.addr2 || !rangeState.has(pc)) emit(command.text);
+            deleted = true;
+            break;
+          }
+          case '=': emit(String(lineNumber)); break;
+          case 'l': emit(visible(pattern)); break;
+          case 'z': pattern = ''; break;
+          case 'F': emit('-'); break;
+          case 'r': appendQueue.push({ file: command.file }); break;
+          case 'w': if (command.file === '/dev/stdout') emit(pattern); else writes.set(command.file, (writes.get(command.file) || '') + pattern + '\n'); break;
+          case 'q': exitCode = command.code; quit = true; break;
+          case 'Q': exitCode = command.code; quit = true; autoprint = false; deleted = true; break;
+          case 'b': jump = command.label ? labels.get(command.label) : program.length; break;
+          case 't': if (substituted) { substituted = false; jump = command.label ? labels.get(command.label) : program.length; } break;
+          case 'T': if (!substituted) jump = command.label ? labels.get(command.label) : program.length; else substituted = false; break;
+        }
+        if (deleted || quit) break;
+        pc = jump !== null ? jump : pc + 1;
+      }
+      if (!deleted && autoprint) emit(pattern, newlineAtEnd || !isLast() ? true : false);
+      flushAppends();
+    }
+  }
+  if (io.writeFile) for (const [file, text] of writes) io.writeFile(file, text);
+  return { output, code: exitCode };
 }
 
 async function executeCommand(input, options) {
@@ -23210,15 +23716,22 @@ async function executeCommand(input, options) {
     }
     case 'ls': case 'dir': {
       const { flags, positional: paths } = parseFlags(args, {
-        aliases: { a: 'all', l: 'long', R: 'recursive', h: 'human', 1: 'one' },
+        withValue: ['color', 'colour', 'sort', 'time-style'],
+        aliases: { a: 'all', l: 'long', R: 'recursive', h: 'human', 1: 'one', t: 'time', r: 'reverse', S: 'size', d: 'directory', p: 'slash', F: 'classify', 'human-readable': 'human', 'indicator-style': 'slash' },
+        strict: ['A', 'G', 'almost-all', 'group-directories-first'],
         allowNumericFlags: true,
+        command: 'ls', status: 2,
       });
       const targets = paths.length ? paths : ['.'];
       let output = '';
       const formatDir = (dirPath, showHeader) => {
         if (showHeader) output += (output ? '\n' : '') + dirPath + ':\n';
         let names = readdirSync(dirPath);
-        if (!flags.has('all') && !flags.has('A')) names = names.filter(name => !name.startsWith('.'));
+        if (!flags.has('all') && !flags.has('A') && !flags.has('almost-all')) names = names.filter(name => !name.startsWith('.'));
+        if (flags.has('size')) names.sort((a, b) => entryBytes(FS[childPath(dirPath, b)] || {}) - entryBytes(FS[childPath(dirPath, a)] || {}) || (a < b ? -1 : 1));
+        else if (flags.has('time')) names.sort((a, b) => (FS[childPath(dirPath, b)]?.m || 0) - (FS[childPath(dirPath, a)]?.m || 0) || (a < b ? -1 : 1));
+        if (flags.has('group-directories-first')) names.sort((a, b) => Number(Boolean(FS[childPath(dirPath, b)]?.d)) - Number(Boolean(FS[childPath(dirPath, a)]?.d)));
+        if (flags.has('reverse')) names.reverse();
         if (flags.has('long')) {
           for (const name of names) {
             const item = FS[childPath(dirPath, name)] || {};
@@ -23226,8 +23739,11 @@ async function executeCommand(input, options) {
             const linkNote = typeof item.link === 'string' ? ' -> ' + item.link : '';
             output += modeString(item) + ' ' + sizeText.padStart(9) + ' ' + new Date(item.m || Date.now()).toISOString().slice(0, 16).replace('T', ' ') + '  ' + name + (item.d ? '/' : '') + linkNote + '\n';
           }
-        } else if (flags.has('one')) {
-          for (const name of names) output += name + (FS[childPath(dirPath, name)]?.d ? '/' : '') + '\n';
+        } else if (flags.has('one') || SHELL.stdoutTerminal === false || (shellCapture && shellCapture.captureStdout)) {
+          /* Piped or redirected: one plain name per line, as POSIX ls does,
+           * so `ls | sort` and `ls | wc -l` see real names (NTF-204). */
+          const plain = (SHELL.stdoutTerminal === false || (shellCapture && shellCapture.captureStdout)) && !flags.has('slash') && !flags.has('classify');
+          for (const name of names) output += name + (!plain && FS[childPath(dirPath, name)]?.d ? '/' : '') + '\n';
         } else {
           output += names.map(name => (FS[childPath(dirPath, name)]?.d ? PRESENT.paint(name + '/', 'blue') : name)).join('  ') + '\n';
         }
@@ -23241,8 +23757,8 @@ async function executeCommand(input, options) {
       };
       for (const target of targets) {
         const { path, entry } = lookupPath(target);
-        if (!entry) throw fsError('ENOENT', 'scandir', path);
-        if (!entry.d) {
+        if (!entry) throw Object.assign(fsError('ENOENT', 'scandir', path), { shellStatus: 2 });
+        if (!entry.d || flags.has('directory')) {
           const sizeText = flags.has('human') ? humanSize(entryBytes(entry)) : String(entryBytes(entry));
           output += (flags.has('long') ? modeString(entry) + ' ' + sizeText.padStart(9) + ' ' + new Date(entry.m || Date.now()).toISOString().slice(0, 16).replace('T', ' ') + '  ' : '') + path + '\n';
           continue;
@@ -23253,7 +23769,7 @@ async function executeCommand(input, options) {
       return 0;
     }
     case 'cat': {
-      const { flags, positional: files } = parseFlags(args, { aliases: { n: 'number' } });
+      const { flags, positional: files } = parseFlags(args, { aliases: { n: 'number' }, strict: ['u'], command: 'cat' });
       const text = files.length
         ? files.map(file => (file === '-' ? stdinText() : requireFile(file).text)).join('')
         : stdinText();
@@ -23272,9 +23788,12 @@ async function executeCommand(input, options) {
       const { values, positional: rest } = parseFlags(args, { withValue: ['n', 'c'] });
       const numeric = rest.find(word => /^-\d+$/.test(word));
       const byteMode = values.c !== undefined;
-      const requested = byteMode ? values.c : values.n !== undefined ? values.n : numeric ? numeric.slice(1) : 10;
-      const parsed = Number.parseInt(String(requested), 10);
-      if (!Number.isFinite(parsed) || parsed < 0) throw new Error('head/tail expects a line count of 0 or more.');
+      const requested = String(byteMode ? values.c : values.n !== undefined ? values.n : numeric ? numeric.slice(1) : 10);
+      /* `tail -n +N` starts at line N; `head -n -N` drops the last N (NTF-204). */
+      const fromStart = command === 'tail' && requested.startsWith('+');
+      const allBut = command === 'head' && requested.startsWith('-');
+      const parsed = /^[-+]?\d+$/.test(requested) ? Math.abs(Number.parseInt(requested, 10)) : NaN;
+      if (!Number.isFinite(parsed)) throw new Error(command + ": invalid number of " + (byteMode ? 'bytes' : 'lines') + ": '" + requested + "'");
       const count = parsed;
       const files = rest.filter(word => !/^-\d+$/.test(word));
       const sources = files.length ? files : ['-'];
@@ -23283,18 +23802,20 @@ async function executeCommand(input, options) {
         const text = file === '-' ? stdinText() : requireFile(file).text;
         if (sources.length > 1) out((idx > 0 ? '\n' : '') + '==> ' + (file === '-' ? 'standard input' : file) + ' <==\n');
         if (byteMode) {
-          out(command === 'head' ? text.slice(0, count) : text.slice(Math.max(0, text.length - count)));
+          const bytes = te.encode(text);
+          const picked = command === 'head' ? (allBut ? bytes.subarray(0, Math.max(0, bytes.length - count)) : bytes.subarray(0, count)) : fromStart ? bytes.subarray(Math.max(0, count - 1)) : bytes.subarray(Math.max(0, bytes.length - count));
+          out(td.decode(picked));
           continue;
         }
         const lines = text.split('\n');
         if (lines.length && lines[lines.length - 1] === '') lines.pop();
-        const slice = command === 'head' ? lines.slice(0, count) : lines.slice(Math.max(0, lines.length - count));
+        const slice = command === 'head' ? (allBut ? lines.slice(0, Math.max(0, lines.length - count)) : lines.slice(0, count)) : fromStart ? lines.slice(Math.max(0, count - 1)) : lines.slice(Math.max(0, lines.length - count));
         if (slice.length) out(slice.join('\n') + '\n');
       }
       return 0;
     }
     case 'wc': {
-      const { flags, positional: files } = parseFlags(args, { aliases: { l: 'lines', w: 'words', c: 'bytes', m: 'chars' } });
+      const { flags, positional: files } = parseFlags(args, { aliases: { l: 'lines', w: 'words', c: 'bytes', m: 'chars' }, strict: [], command: 'wc' });
       const sources = files.length ? files.map(file => [file === '-' ? '' : file, file === '-' ? stdinText() : requireFile(file).text]) : [['', stdinText()]];
       const only = flags.has('lines') || flags.has('words') || flags.has('bytes') || flags.has('chars');
       // GNU wc: a single requested count is printed unpadded ("3", "3 file");
@@ -23303,7 +23824,8 @@ async function executeCommand(input, options) {
       const pad = value => columns === 1 && sources.length === 1 ? String(value) : String(value).padStart(6);
       let output = '', totalLines = 0, totalWords = 0, totalBytes = 0, totalChars = 0;
       for (const [name, text] of sources) {
-        const lines = text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
+        /* wc -l counts newline characters, like POSIX wc (NTF-204). */
+        const lines = (text.match(/\n/g) || []).length;
         const words = text.split(/\s+/).filter(Boolean).length;
         const bytes = te.encode(text).length;
         const chars = text.length;
@@ -23327,10 +23849,26 @@ async function executeCommand(input, options) {
       return 0;
     }
     case 'grep': case 'egrep': {
-      const { flags, allValues, positional: rest } = parseFlags(args, {
-        withValue: ['e', 'regexp'],
-        aliases: { i: 'ignorecase', n: 'line', c: 'count', v: 'invert', l: 'files', r: 'recursive', F: 'fixed', q: 'quiet', w: 'word', h: 'noFilename', e: 'regexp' },
+      const { flags, values, allValues, positional: rest } = parseFlags(args, {
+        withValue: ['e', 'regexp', 'A', 'B', 'C', 'm', 'after-context', 'before-context', 'context', 'max-count', 'include', 'exclude', 'exclude-dir', 'color', 'colour'],
+        aliases: { i: 'ignorecase', n: 'line', c: 'count', v: 'invert', l: 'files', L: 'filesWithout', r: 'recursive', R: 'recursive', F: 'fixed', q: 'quiet', w: 'word', h: 'noFilename', H: 'withFilename', e: 'regexp', o: 'only', x: 'lineRegexp', s: 'noMessages', E: 'extended', G: 'basic', P: 'perl', I: 'skipBinary', a: 'text', 'ignore-case': 'ignorecase', 'line-number': 'line', 'invert-match': 'invert', 'files-with-matches': 'files', 'files-without-match': 'filesWithout', 'fixed-strings': 'fixed', silent: 'quiet', 'word-regexp': 'word', 'no-filename': 'noFilename', 'with-filename': 'withFilename', 'only-matching': 'only', 'line-regexp': 'lineRegexp', 'no-messages': 'noMessages', 'extended-regexp': 'extended', 'basic-regexp': 'basic', 'perl-regexp': 'perl', A: 'after-context', B: 'before-context', C: 'context', m: 'max-count' },
+        strict: ['all', 'count', 'quiet', 'recursive'],
+        command: 'grep', status: 2,
       });
+      const contextValue = name => {
+        const raw = values[name];
+        if (raw === undefined) return null;
+        if (!/^\d+$/.test(String(raw))) throw Object.assign(new Error('grep: ' + raw + ': invalid context length argument'), { shellStatus: 2 });
+        return Number(raw);
+      };
+      const bothContext = contextValue('context');
+      const after = contextValue('after-context') ?? bothContext ?? 0;
+      const before = contextValue('before-context') ?? bothContext ?? 0;
+      const maxCount = values['max-count'] === undefined ? Infinity : Number(values['max-count']);
+      if (!Number.isInteger(maxCount) && maxCount !== Infinity) throw Object.assign(new Error('grep: invalid max count'), { shellStatus: 2 });
+      const includeGlobs = (allValues.include || []).map(glob => shellGlobRegex(glob));
+      const excludeGlobs = (allValues.exclude || []).map(glob => shellGlobRegex(glob));
+      const excludeDirs = (allValues['exclude-dir'] || []).map(glob => shellGlobRegex(glob));
       const patterns = allValues.regexp?.length ? allValues.regexp : (() => {
         const pattern = rest.shift();
         if (pattern === undefined) throw new Error('Usage: ' + USAGE.grep);
@@ -23339,15 +23877,22 @@ async function executeCommand(input, options) {
       const compile = pat => {
         const literal = String(pat).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         let expr = flags.has('fixed') ? literal : String(pat);
-        if (flags.has('word')) expr = '\\b(?:' + expr + ')\\b';
-        try { return new RegExp(expr, flags.has('ignorecase') ? 'i' : ''); }
+        const wrap = body => flags.has('lineRegexp') ? '^(?:' + body + ')$' : flags.has('word') ? '\\b(?:' + body + ')\\b' : body;
+        try { return new RegExp(wrap(expr), flags.has('ignorecase') ? 'i' : ''); }
         catch {
-          const fallback = flags.has('word') ? '\\b(?:' + literal + ')\\b' : literal;
-          return new RegExp(fallback, flags.has('ignorecase') ? 'i' : '');
+          return new RegExp(wrap(literal), flags.has('ignorecase') ? 'i' : '');
         }
       };
       const matchers = patterns.map(compile);
       const matchesLine = line => matchers.some(m => m.test(line));
+      const onlyMatches = line => {
+        const found = [];
+        for (const matcher of matchers) {
+          const global = new RegExp(matcher.source, matcher.flags + 'g');
+          for (const match of line.matchAll(global)) if (match[0]) found.push([match.index, match[0]]);
+        }
+        return found.sort((a, b) => a[0] - b[0]).map(item => item[1]);
+      };
       const sources = [];
       if (flags.has('recursive')) {
         for (const root of rest.length ? rest : ['.']) {
@@ -23355,36 +23900,123 @@ async function executeCommand(input, options) {
           if (!entry) throw fsError('ENOENT', 'open', path);
           if (!entry.d) { sources.push([root, contentText(entry.c ?? '')]); continue; }
           const prefix = path === '/' ? '/' : path + '/';
-          for (const key of Object.keys(FS)) {
+          /* Report paths the way they were named: `grep -r x .` prints
+           * ./sub/file, `grep -r x /abs` prints /abs/sub/file. */
+          const shownRoot = root.replace(/\/+$/, '') || '/';
+          for (const key of Object.keys(FS).sort()) {
             if (key === path || !key.startsWith(prefix) || FS[key].d) continue;
-            if (!flags.has('all') && key.slice(prefix.length).split('/').some(part => GREP_SKIP.has(part))) continue;
-            sources.push([key, contentText(FS[key].c ?? '')]);
+            const relative = key.slice(prefix.length);
+            const parts = relative.split('/');
+            if (!flags.has('all') && parts.some(part => GREP_SKIP.has(part))) continue;
+            if (excludeDirs.length && parts.slice(0, -1).some(part => excludeDirs.some(glob => glob.test(part)))) continue;
+            const base = parts[parts.length - 1];
+            if (includeGlobs.length && !includeGlobs.some(glob => glob.test(base))) continue;
+            if (excludeGlobs.some(glob => glob.test(base))) continue;
+            sources.push([(shownRoot === '/' ? '' : shownRoot) + '/' + relative, contentText(FS[key].c ?? '')]);
           }
         }
       } else if (rest.length) {
         for (const file of rest) sources.push([file === '-' ? '(standard input)' : file, file === '-' ? stdinText() : requireFile(file).text]);
       } else sources.push(['(standard input)', stdinText()]);
-      const showFile = sources.length > 1 && !flags.has('noFilename');
-      let output = '', matched = 0;
+      const showFile = (sources.length > 1 || flags.has('withFilename') || (flags.has('recursive') && !(rest.length === 1 && !lookupPath(rest[0]).entry?.d))) && !flags.has('noFilename');
+      const contextMode = (after || before) && !flags.has('only') && !flags.has('count') && !flags.has('files') && !flags.has('filesWithout');
+      let output = '', matched = 0, printedAny = false;
       for (const [name, text] of sources) {
         const lines = text.split('\n');
         if (lines.length && lines[lines.length - 1] === '') lines.pop();
-        let hits = 0;
+        let hits = 0, lastPrinted = -1, afterLeft = 0;
+        const emit = (index, separator) => {
+          if (contextMode && lastPrinted >= 0 && index > lastPrinted + 1) output += '--\n';
+          else if (contextMode && lastPrinted < 0 && printedAny) output += '--\n';
+          output += (showFile ? name + separator : '') + (flags.has('line') ? (index + 1) + separator : '') + lines[index] + '\n';
+          lastPrinted = index; printedAny = true;
+        };
         for (let index = 0; index < lines.length; index++) {
-          if (matchesLine(lines[index]) === flags.has('invert')) continue;
+          const isHit = matchesLine(lines[index]) !== flags.has('invert');
+          if (!isHit || hits >= maxCount) {
+            if (contextMode && afterLeft > 0 && index > lastPrinted) { emit(index, '-'); afterLeft--; }
+            if (hits >= maxCount && afterLeft <= 0) break;
+            continue;
+          }
           hits++;
           if (flags.has('quiet')) return 0;
-          if (flags.has('files')) { output += name + '\n'; break; }
-          if (!flags.has('count')) output += (showFile ? name + ':' : '') + (flags.has('line') ? (index + 1) + ':' : '') + lines[index] + '\n';
+          if (flags.has('files') || flags.has('filesWithout')) break;
+          if (flags.has('count')) continue;
+          if (flags.has('only')) {
+            if (flags.has('invert')) continue;
+            for (const piece of onlyMatches(lines[index])) output += (showFile ? name + ':' : '') + (flags.has('line') ? (index + 1) + ':' : '') + piece + '\n';
+            continue;
+          }
+          if (contextMode) for (let back = Math.max(lastPrinted + 1, index - before); back < index; back++) emit(back, '-');
+          emit(index, ':');
+          afterLeft = after;
         }
+        if (flags.has('files') && hits) output += name + '\n';
+        if (flags.has('filesWithout') && !hits) output += name + '\n';
         if (flags.has('count')) output += (showFile ? name + ':' : '') + hits + '\n';
         matched += hits;
       }
       if (!flags.has('quiet')) out(output);
+      if (flags.has('filesWithout')) return output ? 0 : 1;
       return matched ? 0 : 1;
     }
     case 'sort': {
-      const { flags, positional: files } = parseFlags(args, { aliases: { n: 'numeric', r: 'reverse', u: 'unique', f: 'ignoreCase' } });
+      const { flags, values, allValues, positional: files } = parseFlags(args, {
+        withValue: ['t', 'k', 'o', 'field-separator', 'key', 'output'],
+        aliases: { n: 'numeric', r: 'reverse', u: 'unique', f: 'ignoreCase', t: 'field-separator', k: 'key', o: 'output', s: 'stable', b: 'ignoreBlanks', h: 'human', V: 'version', 'numeric-sort': 'numeric', 'ignore-case': 'ignoreCase', 'human-numeric-sort': 'human', 'version-sort': 'version', 'ignore-leading-blanks': 'ignoreBlanks' },
+        strict: ['reverse', 'unique', 'stable'],
+        command: 'sort', status: 2,
+      });
+      const separator = values['field-separator'];
+      if (separator !== undefined && [...separator].length !== 1) throw Object.assign(new Error('sort: multi-character tab ' + JSON.stringify(separator)), { shellStatus: 2 });
+      /* -k F1[.C1][opts][,F2[.C2][opts]]: compare only that key, with its own
+       * ordering options; ties fall through to the next key, then the line. */
+      const keys = (allValues.key || []).map(spec => {
+        const match = /^(\d+)(?:\.(\d+))?([bdfhnrV]*)(?:,(\d+)(?:\.(\d+))?([bdfhnrV]*))?$/.exec(spec);
+        if (!match || Number(match[1]) < 1) throw Object.assign(new Error('sort: invalid key ' + JSON.stringify(spec)), { shellStatus: 2 });
+        const options = (match[3] || '') + (match[6] || '');
+        return { start: Number(match[1]), startChar: match[2] ? Number(match[2]) : 1, end: match[4] ? Number(match[4]) : null, endChar: match[5] ? Number(match[5]) : 0, numeric: options.includes('n'), human: options.includes('h'), version: options.includes('V'), reverse: options.includes('r'), fold: options.includes('f'), blanks: options.includes('b'), hasOptions: options.length > 0 };
+      });
+      const fieldsOf = line => {
+        if (separator !== undefined) return line.split(separator).map((text, index, all) => ({ text, lead: '' }));
+        /* Default fields keep their leading blanks, as POSIX sort does. */
+        const parts = [];
+        const re = /(\s*)(\S+)/g;
+        let match;
+        while ((match = re.exec(line))) parts.push({ text: match[1] + match[2], lead: match[1] });
+        return parts;
+      };
+      const keyText = (line, key) => {
+        const fields = fieldsOf(line);
+        const joiner = separator !== undefined ? separator : '';
+        const startField = fields[key.start - 1];
+        if (!startField) return '';
+        const endIndex = key.end === null ? fields.length - 1 : Math.min(key.end - 1, fields.length - 1);
+        let text = fields.slice(key.start - 1, endIndex + 1).map(field => field.text).join(joiner);
+        if (key.end !== null && key.endChar) {
+          const lastField = fields[endIndex];
+          const cut = text.length - lastField.text.length + Math.min(lastField.text.length, key.endChar + (key.blanks || flags.has('ignoreBlanks') ? lastField.lead.length : 0));
+          text = text.slice(0, cut);
+        }
+        let skip = key.startChar - 1;
+        if (key.blanks || flags.has('ignoreBlanks')) text = text.replace(/^\s+/, '');
+        return text.slice(skip);
+      };
+      const humanValue = text => {
+        const match = /^\s*(-?\d+(?:\.\d+)?)([KMGTPE]?)/i.exec(text);
+        if (!match) return 0;
+        return Number(match[1]) * 1024 ** ' KMGTPE'.indexOf((match[2] || ' ').toUpperCase());
+      };
+      const versionCompare = (a, b) => {
+        const pa = a.split(/(\d+)/), pb = b.split(/(\d+)/);
+        for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+          const x = pa[i] ?? '', y = pb[i] ?? '';
+          if (x === y) continue;
+          if (i % 2) return (Number(x || 0) - Number(y || 0)) || (x.length - y.length);
+          return x < y ? -1 : 1;
+        }
+        return 0;
+      };
       const text = files.length
         ? files.map(file => {
           const chunk = file === '-' ? stdinText() : requireFile(file).text;
@@ -23393,22 +24025,43 @@ async function executeCommand(input, options) {
         : stdinText();
       let lines = text.split('\n');
       if (lines.length && lines[lines.length - 1] === '') lines.pop();
-      const cmpText = flags.has('ignoreCase')
-        ? (a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b)
-        : (a, b) => a.localeCompare(b);
-      lines.sort(flags.has('numeric')
-        ? (a, b) => {
-          const na = parseFloat(a), nb = parseFloat(b);
-          return ((Number.isFinite(na) ? na : 0) - (Number.isFinite(nb) ? nb : 0)) || cmpText(a, b);
+      const global = { numeric: flags.has('numeric'), human: flags.has('human'), version: flags.has('version'), fold: flags.has('ignoreCase'), reverse: flags.has('reverse') };
+      const compareWith = (a, b, how) => {
+        let result;
+        if (how.numeric) { const na = parseFloat(a), nb = parseFloat(b); result = (Number.isFinite(na) ? na : 0) - (Number.isFinite(nb) ? nb : 0); }
+        else if (how.human) result = humanValue(a) - humanValue(b);
+        else if (how.version) result = versionCompare(a, b);
+        else if (how.fold) result = a.toLowerCase().localeCompare(b.toLowerCase());
+        else result = a.localeCompare(b);
+        return how.reverse ? -result : result;
+      };
+      const compareKeys = (a, b) => {
+        for (const key of keys) {
+          const how = key.hasOptions ? key : global;
+          const result = compareWith(keyText(a, key), keyText(b, key), how);
+          if (result) return result;
         }
-        : cmpText);
-      if (flags.has('reverse')) lines.reverse();
-      if (flags.has('unique')) lines = lines.filter((line, index) => index === 0 || (flags.has('ignoreCase') ? line.toLowerCase() !== lines[index - 1].toLowerCase() : line !== lines[index - 1]));
-      if (lines.length) out(lines.join('\n') + '\n');
+        return 0;
+      };
+      const lastResort = (a, b) => (global.reverse ? -1 : 1) * (a < b ? -1 : a > b ? 1 : 0);
+      const fullCompare = (a, b) => {
+        if (keys.length) { const keyed = compareKeys(a, b); if (keyed) return keyed; }
+        else { const result = compareWith(a, b, global); if (result) return result; }
+        return flags.has('stable') || flags.has('unique') ? 0 : (global.fold && !keys.length ? lastResort(a, b) : lastResort(a, b));
+      };
+      lines.sort(fullCompare);
+      if (flags.has('unique')) {
+        /* -u keeps the first of each run of lines that compare equal. */
+        const uniqueCompare = keys.length ? compareKeys : (a, b) => compareWith(a, b, { ...global, reverse: false });
+        lines = lines.filter((line, index) => index === 0 || uniqueCompare(line, lines[index - 1]) !== 0);
+      }
+      const result = lines.length ? lines.join('\n') + '\n' : '';
+      if (values.output !== undefined) writeRedirect({ path: values.output, append: false }, result);
+      else out(result);
       return 0;
     }
     case 'uniq': {
-      const { flags, positional: files } = parseFlags(args, { aliases: { c: 'count', i: 'ignoreCase', d: 'repeated', u: 'unique' } });
+      const { flags, positional: files } = parseFlags(args, { aliases: { c: 'count', i: 'ignoreCase', d: 'repeated', u: 'unique', 'ignore-case': 'ignoreCase' }, strict: [], command: 'uniq' });
       const file = files[0];
       const text = file && file !== '-' ? requireFile(file).text : stdinText();
       const lines = text.split('\n');
@@ -23427,11 +24080,14 @@ async function executeCommand(input, options) {
       return 0;
     }
     case 'cut': {
-      const { flags, values, positional: files } = parseFlags(args, { withValue: ['d', 'f'], aliases: { d: 'delimiter', f: 'fields', s: 'onlyDelimited' } });
-      if (values.fields === undefined) throw new Error('Usage: ' + USAGE.cut);
+      const { flags, values, positional: files } = parseFlags(args, { withValue: ['d', 'f', 'c', 'b', 'output-delimiter'], aliases: { d: 'delimiter', f: 'fields', s: 'onlyDelimited', c: 'characters', b: 'bytes', 'only-delimited': 'onlyDelimited' }, strict: ['complement'], command: 'cut' });
+      const listText = values.fields ?? values.characters ?? values.bytes;
+      if (listText === undefined) throw new Error('cut: you must specify a list of bytes, characters, or fields\nUsage: ' + USAGE.cut);
+      if ([values.fields, values.characters, values.bytes].filter(v => v !== undefined).length > 1) throw new Error('cut: only one list may be specified');
       const delimiter = values.delimiter ?? '\t';
+      if ([...delimiter].length !== 1) throw new Error('cut: the delimiter must be a single character');
       const ranges = [];
-      for (const part of String(values.fields).split(',')) {
+      for (const part of String(listText).split(',')) {
         const range = /^(\d*)-(\d*)$/.exec(part.trim());
         if (range && (range[1] || range[2])) {
           ranges.push({ start: range[1] ? Math.max(1, Number.parseInt(range[1], 10)) : 1, end: range[2] ? Number.parseInt(range[2], 10) : null });
@@ -23446,22 +24102,142 @@ async function executeCommand(input, options) {
       const lines = text.split('\n');
       if (hasTrailing) lines.pop();
       const output = [];
-      for (const line of lines) {
-        if (!line.includes(delimiter)) { if (!flags.has('onlyDelimited')) output.push(line); continue; }
-        const cols = line.split(delimiter);
+      const pick = count => {
         const selected = new Set();
         for (const r of ranges) {
-          const stop = r.end === null ? cols.length : Math.min(cols.length, r.end);
+          const stop = r.end === null ? count : Math.min(count, r.end);
           for (let col = r.start; col <= stop; col++) selected.add(col);
         }
-        const sortedCols = [...selected].sort((a, b) => a - b);
-        output.push(sortedCols.map(col => cols[col - 1] ?? '').join(delimiter));
+        if (flags.has('complement')) { const all = []; for (let col = 1; col <= count; col++) if (!selected.has(col)) all.push(col); return all; }
+        return [...selected].sort((a, b) => a - b);
+      };
+      if (values.fields === undefined) {
+        /* -c counts characters, -b counts bytes (UTF-8), as GNU cut does. */
+        for (const line of lines) {
+          if (values.characters !== undefined) { const chars = Array.from(line); output.push(pick(chars.length).map(i => chars[i - 1]).join('')); }
+          else { const bytes = te.encode(line); output.push(td.decode(Uint8Array.from(pick(bytes.length).map(i => bytes[i - 1])))); }
+        }
+      } else for (const line of lines) {
+        if (!line.includes(delimiter)) { if (!flags.has('onlyDelimited')) output.push(line); continue; }
+        const cols = line.split(delimiter);
+        output.push(pick(cols.length).map(col => cols[col - 1] ?? '').join(values['output-delimiter'] ?? delimiter));
       }
       if (output.length) out(output.join('\n') + (hasTrailing ? '\n' : ''));
       return 0;
     }
+    case 'trap': {
+      /* trap [-lp] [ACTION] SIGNAL…: EXIT traps run when a `sh`/`bash` child
+       * shell ends. The runtime delivers no other signals to shell scripts,
+       * so other traps are recorded (and listed by trap -p) but never fire. */
+      if (!SHELL.traps) SHELL.traps = new Map();
+      const names = ['EXIT', 'HUP', 'INT', 'QUIT', 'ILL', 'TRAP', 'ABRT', 'BUS', 'FPE', 'KILL', 'USR1', 'SEGV', 'USR2', 'PIPE', 'ALRM', 'TERM', 'CHLD', 'ERR', 'DEBUG', 'RETURN'];
+      const numbers = { 0: 'EXIT', 1: 'HUP', 2: 'INT', 3: 'QUIT', 6: 'ABRT', 9: 'KILL', 13: 'PIPE', 14: 'ALRM', 15: 'TERM' };
+      const signalName = raw => {
+        const upper = String(raw).toUpperCase().replace(/^SIG/, '');
+        const name = numbers[upper] || upper;
+        if (!names.includes(name)) throw Object.assign(new Error('trap: ' + raw + ': invalid signal specification'), { shellStatus: 1 });
+        return name;
+      };
+      if (args[0] === '-l') { out(names.slice(1, 16).map((name, index) => (index + 1) + ') SIG' + name).join(' ') + '\n'); return 0; }
+      if (!args.length || args[0] === '-p') {
+        const wanted = args.slice(1).map(signalName);
+        for (const [name, action] of SHELL.traps) if (!wanted.length || wanted.includes(name)) out('trap -- ' + shellQuote(action) + ' ' + name + '\n');
+        return 0;
+      }
+      let action = args[0], signals = args.slice(1);
+      if (/^\d+$/.test(action) && !signals.length) { signals = [action]; action = '-'; }
+      if (!signals.length) throw new Error('Usage: ' + USAGE.trap);
+      for (const raw of signals) {
+        const name = signalName(raw);
+        if (action === '-') SHELL.traps.delete(name);
+        else SHELL.traps.set(name, action);
+      }
+      return 0;
+    }
+    case 'yes': {
+      /* Pipelines here are buffered, so `yes` cannot run forever: it writes a
+       * bounded 8192 lines, plenty for `yes | cmd` confirmations. */
+      const line = (args.length ? args.join(' ') : 'y') + '\n';
+      out(line.repeat(8192));
+      return 0;
+    }
+    case 'readlink': case 'realpath': {
+      let canonical = command === 'realpath', noNewline = false, missingOk = command === 'realpath';
+      const targets = [];
+      for (const word of args) {
+        if (/^-[femnqsvz]+$/.test(word)) { if (/[fem]/.test(word)) canonical = true; if (word.includes('m')) missingOk = true; if (word.includes('n')) noNewline = true; }
+        else if (word === '--canonicalize' || word === '--canonicalize-existing') canonical = true;
+        else if (word.startsWith('-') && word !== '-') throw invalidOptionError(command, word);
+        else targets.push(word);
+      }
+      if (!targets.length) throw new Error(command + ': missing operand');
+      let status = 0, output = '';
+      for (const target of targets) {
+        const { path, entry } = lookupPath(target);
+        if (canonical) {
+          let resolved = null;
+          try { resolved = FSMOD.realpathSync(path); } catch { resolved = missingOk && FS[dirname(path)] ? path : null; }
+          if (resolved === null) { status = 1; if (command === 'realpath') errOut('realpath: ' + target + ': No such file or directory\n'); continue; }
+          output += resolved + '\n';
+        } else if (entry && typeof entry.link === 'string') output += entry.link + '\n';
+        else status = 1;
+      }
+      out(noNewline ? output.replace(/\n$/, '') : output);
+      return status;
+    }
+    case 'let': {
+      /* let EXPR…: arithmetic with assignments; status 1 when the last
+       * expression is 0. */
+      if (!args.length) throw new Error('let: expression expected');
+      let value = 0;
+      for (const expression of args) value = Number(evaluateArithmetic(expression));
+      return value === 0 ? 1 : 0;
+    }
+    case 'tac': case 'rev': {
+      const files = args.filter(word => word !== '-');
+      const text = files.length ? files.map(file => requireFile(file).text).join('') : stdinText();
+      if (!text) return 0;
+      const lines = text.split('\n');
+      const trailing = lines[lines.length - 1] === '';
+      if (trailing) lines.pop();
+      const result = command === 'tac' ? lines.reverse() : lines.map(line => Array.from(line).reverse().join(''));
+      out(result.join('\n') + '\n');
+      return 0;
+    }
+    case 'paste': {
+      let serial = false, delimiters = '\t';
+      const files = [];
+      for (let i = 0; i < args.length; i++) {
+        const word = args[i];
+        if (word === '-s' || word === '--serial') serial = true;
+        else if (word === '-d') delimiters = args[++i] ?? '';
+        else if (/^-s?d./.test(word)) { serial = serial || word.includes('s'); delimiters = word.slice(word.indexOf('d') + 1); }
+        else if (/^-ds$/.test(word)) { serial = true; delimiters = args[++i] ?? ''; }
+        else if (word.startsWith('-') && word !== '-') throw new Error("paste: invalid option -- '" + word.slice(1) + "'");
+        else files.push(word);
+      }
+      if (!files.length) files.push('-');
+      delimiters = delimiters.replace(/\\t/g, '\t').replace(/\\n/g, '\n').replace(/\\0/g, '');
+      let stdinUsed = null;
+      const linesOf = file => {
+        const text = file === '-' ? (stdinUsed ??= stdinText()) : requireFile(file).text;
+        const lines = text.split('\n');
+        if (lines[lines.length - 1] === '') lines.pop();
+        return lines;
+      };
+      const join = parts => parts.reduce((acc, part, i) => (i === 0 ? part : acc + (delimiters ? delimiters[(i - 1) % delimiters.length] : '') + part), '');
+      const sources = files.map(linesOf);
+      let output = '';
+      if (serial) for (const lines of sources) output += join(lines) + '\n';
+      else {
+        const rows = Math.max(0, ...sources.map(lines => lines.length));
+        for (let row = 0; row < rows; row++) output += join(sources.map(lines => lines[row] ?? '')) + '\n';
+      }
+      out(output);
+      return 0;
+    }
     case 'tr': {
-      const { flags, positional: sets } = parseFlags(args, { aliases: { d: 'delete', s: 'squeeze' } });
+      const { flags, positional: sets } = parseFlags(args, { aliases: { d: 'delete', s: 'squeeze' }, strict: [], command: 'tr' });
       const text = stdinText();
       const unescapeTr = spec => {
         let res = '';
@@ -23510,80 +24286,221 @@ async function executeCommand(input, options) {
       return 0;
     }
     case 'tee': {
-      const { flags, positional: files } = parseFlags(args, { aliases: { a: 'append' } });
-      if (!files.length) throw new Error('Usage: ' + USAGE.tee);
+      const { flags, positional: files } = parseFlags(args, { aliases: { a: 'append', i: 'ignoreInterrupts' }, strict: [], command: 'tee' });
+      if (!files.length) { out(stdinText()); return 0; }
       const text = stdinText();
       for (const file of files) writeRedirect({ path: file, append: flags.has('append') }, text);
       out(text);
       return 0;
     }
     case 'sed': {
-      const { flags, allValues, positional: rest } = parseFlags(args, { withValue: ['e'], aliases: { n: 'quiet', i: 'inplace', e: 'expression' } });
-      const scripts = allValues.expression?.length ? allValues.expression : (() => {
-        const first = rest.shift();
-        if (!first) throw new Error('Usage: ' + USAGE.sed);
-        return [first];
-      })();
-      const commands = scripts.map(parseSedCommands);
-      const transformText = inputText => {
-        if (!inputText) return '';
-        const hasTrailing = inputText.endsWith('\n');
-        const lines = inputText.split('\n');
-        if (hasTrailing) lines.pop();
-        const outLines = [];
-        for (const line of lines) {
-          let current = line, matchedAny = false;
-          for (const cmd of commands) {
-            if (cmd.regex.global) cmd.regex.lastIndex = 0;
-            if (cmd.regex.test(current)) matchedAny = true;
-            if (cmd.regex.global) cmd.regex.lastIndex = 0;
-            current = current.replace(cmd.regex, cmd.jsRep);
-          }
-          if (!flags.has('quiet')) outLines.push(current);
-          else if (matchedAny && commands.some(c => c.printMatch)) outLines.push(current);
-        }
-        return outLines.length ? outLines.join('\n') + (hasTrailing || flags.has('quiet') ? '\n' : '') : '';
+      let quiet = false, inPlace = null, extended = false, separate = false;
+      const scripts = [], files = [];
+      for (let i = 0; i < args.length; i++) {
+        const word = args[i];
+        if (word === '--') { files.push(...args.slice(i + 1)); break; }
+        if (word === '-e' || word === '--expression') { if (args[i + 1] === undefined) throw new Error('sed: option requires an argument -- \'e\''); scripts.push(args[++i]); continue; }
+        if (word.startsWith('--expression=')) { scripts.push(word.slice(13)); continue; }
+        if (word === '-f' || word === '--file') { scripts.push(requireFile(args[++i]).text.replace(/\n$/, '')); continue; }
+        if (word === '-n' || word === '--quiet' || word === '--silent') { quiet = true; continue; }
+        if (word === '-E' || word === '-r' || word === '--regexp-extended') { extended = true; continue; }
+        if (word === '-s' || word === '--separate') { separate = true; continue; }
+        if (word === '-u' || word === '--unbuffered' || word === '--posix') continue;
+        if (word === '-i' || word === '--in-place') { inPlace = ''; continue; }
+        if (word.startsWith('--in-place=')) { inPlace = word.slice(11); continue; }
+        if (/^-i./.test(word) && !word.startsWith('-in') ) { inPlace = word.slice(2); continue; }
+        if (/^-[nErsu]+$/.test(word)) { if (word.includes('n')) quiet = true; if (/[Er]/.test(word)) extended = true; if (word.includes('s')) separate = true; continue; }
+        if (/^-[nErsu]*i/.test(word)) { if (word.includes('n')) quiet = true; if (/[Er]/.test(word)) extended = true; inPlace = word.slice(word.indexOf('i') + 1); continue; }
+        if (/^-[nErsu]*e$/.test(word)) { if (word.includes('n')) quiet = true; if (/[Er]/.test(word)) extended = true; scripts.push(args[++i]); continue; }
+        if (word.startsWith('-') && word !== '-') throw invalidOptionError('sed', word);
+        files.push(word);
+      }
+      if (!scripts.length) {
+        if (!files.length) throw new Error('Usage: ' + USAGE.sed);
+        scripts.push(files.shift());
+      }
+      const parsed = parseSedProgram(scripts.join('\n'), { extended });
+      const io = {
+        readFile: file => { try { return requireFile(file).text; } catch { return null; } },
+        writeFile: (file, text) => writeRedirect({ path: file, append: false }, text),
       };
-      if (flags.has('inplace')) {
-        if (!rest.length) throw new Error('sed -i requires at least one file.');
-        for (const file of rest) {
+      if (inPlace !== null) {
+        if (!files.length) throw new Error('sed: no input files');
+        let code = 0;
+        for (const file of files) {
           const { path, text } = requireFile(file);
-          writeFileSync(path, transformText(text));
+          if (inPlace) writeFileSync(path.replace(/[^/]*$/, name => inPlace.includes('*') ? inPlace.replace(/\*/g, name) : name + inPlace), text);
+          const result = runSedProgram(parsed, [text], { quiet, io });
+          writeFileSync(path, result.output);
+          code = result.code || code;
         }
-        return 0;
+        return code;
       }
-      const sources = rest.length ? rest.map(f => (f === '-' ? stdinText() : requireFile(f).text)) : [stdinText()];
-      for (const src of sources) {
-        const formatted = transformText(src);
-        if (formatted) out(formatted);
-      }
-      return 0;
+      const inputs = files.length ? files.map(file => (file === '-' ? stdinText() : requireFile(file).text)) : [stdinText()];
+      const result = runSedProgram(parsed, inputs, { quiet, separate, io });
+      if (result.output) out(result.output);
+      return result.code;
     }
     case 'find': {
-      const { values, positional: rest } = parseFlags(args, { withValue: ['name', 'type', 'maxdepth'] });
-      const root = rest.find(word => !word.startsWith('-')) || '.';
-      const start = requireDir(root);
-      const namePattern = values.name ? new RegExp('^' + String(values.name).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$') : null;
-      const maxDepth = values.maxdepth === undefined ? Infinity : Number(values.maxdepth);
-      const prefix = start === '/' ? '/' : start + '/';
-      const results = [];
-      for (const key of Object.keys(FS)) {
-        if (key === start || !key.startsWith(prefix)) continue;
-        const relative = key.slice(prefix.length);
-        if (relative.split('/').length > maxDepth) continue;
-        if (relative.split('/').some(part => part === 'node_modules' || part === '.git')) continue;
-        if (namePattern && !namePattern.test(relative.split('/').pop())) continue;
-        if (values.type === 'f' && FS[key].d) continue;
-        if (values.type === 'd' && !FS[key].d) continue;
-        results.push(key);
+      /* POSIX find: starting points, then an expression of primaries joined by
+       * implicit -a, -o, ! and parentheses. Earlier revisions parsed `-name`
+       * as the short flags -n -a -m -e and printed every file (NTF-202). */
+      const roots = [];
+      let index = 0;
+      while (index < args.length && !(args[index].startsWith('-') && args[index] !== '-') && args[index] !== '!' && args[index] !== '(') roots.push(args[index++]);
+      if (!roots.length) roots.push('.');
+      const tokens = args.slice(index);
+      let maxDepth = Infinity, minDepth = 0, deleting = false, printed = false, nul = false;
+      let pos = 0;
+      const fail = message => { throw new Error('find: ' + message); };
+      const needValue = name => { if (pos >= tokens.length) fail('missing argument to `' + name + "'"); return tokens[pos++]; };
+      const parsePrimary = () => {
+        const token = tokens[pos++];
+        if (token === '(') { const inner = parseOr(); if (tokens[pos++] !== ')') fail('missing closing `)\''); return inner; }
+        if (token === '!' || token === '-not') { const inner = parseNot(); return node => !inner(node); }
+        switch (token) {
+          case '-name': case '-iname': {
+            const pattern = needValue(token);
+            const regex = shellGlobRegex(token === '-iname' ? pattern.toLowerCase() : pattern);
+            return node => regex.test(token === '-iname' ? node.name.toLowerCase() : node.name);
+          }
+          case '-path': case '-wholename': case '-ipath': {
+            const pattern = needValue(token);
+            const regex = shellGlobRegex(token === '-ipath' ? pattern.toLowerCase() : pattern);
+            return node => regex.test(token === '-ipath' ? node.shown.toLowerCase() : node.shown);
+          }
+          case '-type': {
+            const kinds = needValue(token).split(',');
+            for (const kind of kinds) if (!['f', 'd', 'l'].includes(kind)) fail('Unknown argument to -type: ' + kind);
+            return node => kinds.includes(node.kind);
+          }
+          case '-maxdepth': case '-mindepth': {
+            const raw = needValue(token);
+            if (!/^\d+$/.test(raw)) fail('invalid argument `' + raw + "' to `" + token + "'");
+            if (token === '-maxdepth') maxDepth = Number(raw); else minDepth = Number(raw);
+            return () => true;
+          }
+          case '-empty': return node => (node.kind === 'd' ? !children(node.key).length : node.kind === 'f' && fileSize(node.key) === 0);
+          case '-true': return () => true;
+          case '-false': return () => false;
+          case '-print': printed = true; return node => { emit(node); return true; };
+          case '-print0': printed = true; return node => { nul = true; emit(node); nul = false; return true; };
+          case '-delete': deleting = true; printed = true; return node => { pendingDeletes.push(node); return true; };
+          case '-exec': {
+            /* -exec cmd {} ; runs once per match, -exec cmd {} + once for all.
+             * Commands run after the walk, in match order; the primary counts
+             * as true (its exit status is reported, not used as a test). */
+            const command = [];
+            while (pos < tokens.length && tokens[pos] !== ';' && !(tokens[pos] === '+' && command[command.length - 1] === '{}')) command.push(tokens[pos++]);
+            if (pos >= tokens.length || !command.length) fail("missing argument to `-exec'");
+            const batch = tokens[pos++] === '+';
+            const action = { command, batch, nodes: [] };
+            execActions.push(action);
+            printed = true;
+            return node => { action.nodes.push(node); return true; };
+          }
+          case '-execdir': case '-ok': case '-okdir':
+            fail(token + ' is not supported in this shell; use -exec, or pipe the results, e.g. find . -name "*.tmp" -print0 | xargs -0 rm');
+          // eslint-disable-next-line no-fallthrough
+          default: fail(token === undefined ? 'expected an expression' : (token.startsWith('-') ? 'unknown predicate `' + token + "'" : 'paths must precede expression: `' + token + "'"));
+        }
+      };
+      function parseNot() { return parsePrimary(); }
+      function parseAnd() {
+        let left = parseNot();
+        while (pos < tokens.length && tokens[pos] !== '-o' && tokens[pos] !== '-or' && tokens[pos] !== ')') {
+          if (tokens[pos] === '-a' || tokens[pos] === '-and') pos++;
+          const right = parseNot(), l = left;
+          left = node => l(node) && right(node);
+        }
+        return left;
       }
-      results.sort();
-      for (const item of results) out(item + '\n');
-      return 0;
+      function parseOr() {
+        let left = parseAnd();
+        while (tokens[pos] === '-o' || tokens[pos] === '-or') {
+          pos++;
+          const right = parseAnd(), l = left;
+          left = node => l(node) || right(node);
+        }
+        return left;
+      }
+      const pendingDeletes = [];
+      const execActions = [];
+      const lines = [];
+      const emit = node => lines.push(node.shown + (nul ? '\0' : '\n'));
+      const fileSize = key => { const entry = FS[key]; return entry && entry.c != null ? (typeof entry.c === 'string' ? te.encode(entry.c).length : entry.c.length || 0) : 0; };
+      const childIndex = new Map();
+      for (const key of Object.keys(FS)) {
+        if (key === '/') continue;
+        const parent = dirname(key);
+        if (!childIndex.has(parent)) childIndex.set(parent, []);
+        childIndex.get(parent).push(key);
+      }
+      function children(key) { return (childIndex.get(key) || []).slice().sort(); }
+      const expression = tokens.length ? parseOr() : () => true;
+      if (pos < tokens.length) fail('unexpected `' + tokens[pos] + "'");
+      let status = 0;
+      for (const rootArg of roots) {
+        let start;
+        try { start = lookupPath(rootArg).path; } catch { start = resolve(rootArg); }
+        if (!FS[start]) { errOut("find: '" + rootArg + "': No such file or directory\n"); status = 1; continue; }
+        const shownRoot = rootArg.length > 1 ? rootArg.replace(/\/+$/, '') || '/' : rootArg;
+        const walk = (key, shown, depth) => {
+          const entry = FS[key];
+          const kind = typeof entry.link === 'string' ? 'l' : entry.d ? 'd' : 'f';
+          const node = { key, shown, depth, kind, name: depth === 0 ? (shownRoot === '/' ? '/' : shownRoot.split('/').pop()) : key.split('/').pop() };
+          if (depth >= minDepth && expression(node) && !printed) emit(node);
+          if (kind === 'd' && depth < maxDepth) for (const child of children(key)) walk(child, (shown === '/' ? '' : shown) + '/' + child.split('/').pop(), depth + 1);
+        };
+        walk(start, shownRoot, 0);
+      }
+      if (deleting) {
+        /* Children before parents; a directory is only removed when empty. */
+        for (const node of pendingDeletes.sort((a, b) => b.key.length - a.key.length)) {
+          if (node.depth === 0 && (node.shown === '.' || node.shown === '..')) continue;
+          if (node.kind === 'd' && Object.keys(FS).some(k => k.startsWith(node.key + '/'))) { errOut("find: cannot delete '" + node.shown + "': Directory not empty\n"); status = 1; continue; }
+          if (node.kind === 'd') rmdirSync(node.key); else rmSync(node.key);
+        }
+      }
+      if (lines.length) out(lines.join(''));
+      for (const action of execActions) {
+        const runs = action.batch
+          ? (action.nodes.length ? [action.command.flatMap(word => (word === '{}' ? action.nodes.map(node => node.shown) : [word]))] : [])
+          : action.nodes.map(node => action.command.map(word => word.split('{}').join(node.shown)));
+        for (const argv of runs) if (await executeCommand(argv)) status = 1;
+      }
+      return status;
     }
     case 'stat': {
       if (!args.length) throw new Error('Usage: ' + USAGE.stat);
-      for (const target of args) {
+      let statFormat = null;
+      const statTargets = [];
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === '-c' || args[i] === '--format' || args[i] === '--printf') statFormat = (args[i] === '--printf' ? '' : '\u0000') + String(args[++i] ?? '');
+        else if (args[i].startsWith('--format=')) statFormat = '\u0000' + args[i].slice(9);
+        else if (args[i] === '-L' || args[i] === '--dereference') continue;
+        else if (args[i].startsWith('-') && args[i] !== '-') throw invalidOptionError('stat', args[i]);
+        else statTargets.push(args[i]);
+      }
+      if (statFormat !== null) {
+        const newline = statFormat.startsWith('\u0000');
+        const template = newline ? statFormat.slice(1) : statFormat.replace(/\\n/g, '\n').replace(/\\t/g, '\t');
+        let failed = 0;
+        for (const target of statTargets) {
+          const { path, entry } = lookupPath(target);
+          if (!entry) { errOut("stat: cannot statx '" + target + "': No such file or directory\n"); failed = 1; continue; }
+          const mode = typeof entry.mode === 'number' ? entry.mode & 0o7777 : (entry.d ? 0o755 : 0o644);
+          const seconds = Math.floor(Number(entry.m || Date.now()) / 1000);
+          out(template.replace(/%([%nNsFaAYXyUGugdbBi])/g, (whole, code) => ({
+            '%': '%', n: target, N: "'" + target + "'" + (typeof entry.link === 'string' ? " -> '" + entry.link + "'" : ''),
+            s: String(entryBytes(entry)), F: entry.d ? 'directory' : typeof entry.link === 'string' ? 'symbolic link' : (entryBytes(entry) ? 'regular file' : 'regular empty file'),
+            a: mode.toString(8), A: modeString(entry), Y: String(seconds), X: String(seconds), y: new Date(seconds * 1000).toISOString().replace('T', ' ').replace('Z', ' +0000'),
+            U: 'user', G: 'user', u: '1000', g: '1000', d: '0', b: String(Math.ceil(entryBytes(entry) / 512)), B: '512', i: '0',
+          })[code] ?? whole) + (newline ? '\n' : ''));
+        }
+        return failed;
+      }
+      for (const target of statTargets) {
         const { path, entry } = lookupPath(target);
         if (!entry) throw fsError('ENOENT', 'stat', path);
         out('  File: ' + path + '\n  Size: ' + entryBytes(entry) + ' bytes\n  Type: ' + (entry.d ? 'directory' : typeof entry.link === 'string' ? 'symbolic link' : 'regular file') + '\n  Mode: ' + modeString(entry) + '\nModify: ' + new Date(entry.m || Date.now()).toISOString() + '\n');
@@ -23591,7 +24508,7 @@ async function executeCommand(input, options) {
       return 0;
     }
     case 'du': {
-      const { flags, positional: rest } = parseFlags(args, { aliases: { s: 'summarize', h: 'human', a: 'all' } });
+      const { flags, positional: rest } = parseFlags(args, { aliases: { s: 'summarize', h: 'human', a: 'all' }, strict: [], command: 'du' });
       const roots = rest.length ? rest : ['.'];
       const show = bytes => String(flags.has('human') ? humanSize(bytes) : bytes);
       let total = 0;
@@ -23634,16 +24551,20 @@ async function executeCommand(input, options) {
       return 0;
     }
     case 'mkdir': {
-      const { flags, positional: dirs } = parseFlags(args, { aliases: { p: 'parents' } });
+      const { flags, positional: dirs } = parseFlags(args, { aliases: { p: 'parents', v: 'verbose' }, strict: [], command: 'mkdir' });
       if (!dirs.length) throw new Error('Usage: ' + USAGE.mkdir);
       for (const dir of dirs) {
         const target = resolve(expandPath(dir));
+        const existed = Boolean(FS[target]);
         if (flags.has('parents')) mkdirp(target); else mkdirSync(target);
+        if (flags.has('verbose') && !existed) out("mkdir: created directory '" + dir + "'\n");
       }
       return 0;
     }
     case 'rm': case 'rmdir': {
-      const { flags, positional: paths } = parseFlags(args, { aliases: { r: 'recursive', R: 'recursive', f: 'force' } });
+      const { flags, positional: paths } = parseFlags(args, command === 'rmdir'
+        ? { aliases: { p: 'parents', v: 'verbose' }, strict: ['ignore-fail-on-non-empty'], command }
+        : { aliases: { r: 'recursive', R: 'recursive', f: 'force', v: 'verbose', d: 'dir' }, strict: ['no-preserve-root', 'preserve-root'], command });
       const recursive = flags.has('recursive') || command === 'rmdir';
       const force = flags.has('force');
       if (!paths.length) { if (force) return 0; throw new Error('Usage: ' + USAGE.rm); }
@@ -23651,14 +24572,20 @@ async function executeCommand(input, options) {
         const { path, entry } = lookupPath(target);
         if (!entry) { if (force) continue; throw fsError('ENOENT', 'remove', path); }
         if (path === '/project' || path === '/' || path === '/tmp') throw new Error('Refusing to remove ' + path + '.');
+        if (entry.d && !recursive && flags.has('dir')) { rmdirSync(path); if (flags.has('verbose')) out("removed directory '" + target + "'\n"); continue; }
         if (entry.d && !recursive) throw new Error('Cannot remove directory ' + path + ' without -r.');
-        if (entry.d) { if (command === 'rmdir') rmdirSync(path); else rmSync(path, { recursive: true, force }); continue; }
+        if (entry.d) {
+          if (command === 'rmdir') rmdirSync(path); else rmSync(path, { recursive: true, force });
+          if (flags.has('verbose')) out((command === 'rmdir' ? "rmdir: removing directory, '" : "removed directory '") + target + "'\n");
+          continue;
+        }
         rmSync(path, { force });
+        if (flags.has('verbose')) out("removed '" + target + "'\n");
       }
       return 0;
     }
     case 'cp': {
-      const { flags, positional: rest } = parseFlags(args, { aliases: { r: 'recursive', R: 'recursive', a: 'archive' } });
+      const { flags, positional: rest } = parseFlags(args, { aliases: { r: 'recursive', R: 'recursive', a: 'archive', f: 'force', p: 'preserve', v: 'verbose', n: 'noClobber', 'no-clobber': 'noClobber' }, strict: [], command: 'cp' });
       if (rest.length < 2) throw new Error('Usage: ' + USAGE.cp);
       const destination = rest.pop();
       const target = resolve(expandPath(destination));
@@ -23671,7 +24598,13 @@ async function executeCommand(input, options) {
         const finalPath = FS[target]?.d ? childPath(target, basename(path)) : target;
         if (path === finalPath) continue;
         if (entry.d && finalPath.startsWith(path + '/')) throw new Error('Cannot copy directory ' + path + ' into itself.');
-        if (!entry.d) { if (!FS[dirname(finalPath)]?.d) throw fsError('ENOENT', 'copy', finalPath); writeFileSync(finalPath, readFileSync(path)); continue; }
+        if (!entry.d) {
+          if (!FS[dirname(finalPath)]?.d) throw fsError('ENOENT', 'copy', finalPath);
+          if (flags.has('noClobber') && FS[finalPath]) continue;
+          writeFileSync(finalPath, readFileSync(path));
+          if (flags.has('verbose')) out("'" + source + "' -> '" + (FS[target]?.d && finalPath !== target ? destination.replace(/\/+$/, '') + '/' + basename(path) : destination) + "'\n");
+          continue;
+        }
         for (const key of nestedKeys(path)) {
           const copy = finalPath + key.slice(path.length);
           if (FS[key].d) { if (!FS[copy]) mkdirp(copy); }
@@ -23681,7 +24614,7 @@ async function executeCommand(input, options) {
       return 0;
     }
     case 'mv': {
-      const { positional: rest } = parseFlags(args);
+      const { flags, positional: rest } = parseFlags(args, { aliases: { f: 'force', v: 'verbose', n: 'noClobber', 'no-clobber': 'noClobber' }, strict: [], command: 'mv' });
       if (rest.length < 2) throw new Error('Usage: ' + USAGE.mv);
       const destination = rest.pop();
       const target = resolve(expandPath(destination));
@@ -23694,17 +24627,22 @@ async function executeCommand(input, options) {
         if (entry.d && finalPath.startsWith(path + '/')) throw new Error('Cannot move directory ' + path + ' into itself.');
         if (FS[finalPath]?.d && !entry.d) throw fsError('EISDIR', 'rename', finalPath);
         if (entry.d && FS[finalPath] && !FS[finalPath].d) throw fsError('ENOTDIR', 'rename', finalPath);
+        if (FS[finalPath] && flags.has('noClobber')) continue;
         if (FS[finalPath]) rmSync(finalPath, { recursive: true, force: true });
         FSMOD.renameSync(path, finalPath);
+        if (flags.has('verbose')) out("renamed '" + source + "' -> '" + (FS[target]?.d && finalPath !== target ? destination.replace(/\/+$/, '') + '/' + basename(path) : destination) + "'\n");
       }
       return 0;
     }
     case 'ln': {
-      const { flags, positional: rest } = parseFlags(args, { aliases: { s: 'symbolic' } });
+      const { flags, positional: rest } = parseFlags(args, { aliases: { s: 'symbolic', f: 'force', n: 'noDereference', v: 'verbose' }, strict: [], command: 'ln' });
       if (rest.length !== 2) throw new Error('Usage: ' + USAGE.ln);
       const rawSrc = expandPath(rest[0]);
       const dest = resolve(expandPath(rest[1]));
-      const finalDest = FS[dest]?.d ? childPath(dest, basename(rawSrc)) : dest;
+      const destIsDir = FS[dest]?.d && !(flags.has('noDereference') && typeof FS[dest]?.link === 'string');
+      const finalDest = destIsDir ? childPath(dest, basename(rawSrc)) : dest;
+      if (flags.has('force') && FS[finalDest] && !FS[finalDest].d) rmSync(finalDest, { force: true });
+      else if (flags.has('force') && FS[finalDest] && typeof FS[finalDest].link === 'string') rmSync(finalDest, { force: true });
       if (flags.has('symbolic')) { FSMOD.symlinkSync(rawSrc, finalDest); return 0; }
       FSMOD.linkSync(resolve(rawSrc), finalDest);
       return 0;
@@ -23751,12 +24689,23 @@ async function executeCommand(input, options) {
       let output = '';
       do {
         const consumed = index;
-        output += format.replace(/\\([\\ntr0])|%(-)?(0)?(\d+)?(?:\.(\d+))?([%sdifxXoc])/g, (whole, esc, left, zero, width, prec, spec) => {
-          if (esc) return ({ n: '\n', t: '\t', r: '\r', '\\': '\\', 0: '\0' })[esc] ?? esc;
+        output += format.replace(/\\([\\ntr0abfve"])|%(-)?(0)?(\d+)?(?:\.(\d+))?([%sdifxXocbqeEgG])/g, (whole, esc, left, zero, width, prec, spec) => {
+          if (esc) return ({ n: '\n', t: '\t', r: '\r', '\\': '\\', 0: '\0', a: '\x07', b: '\b', f: '\f', v: '\v', e: '\x1b', '"': '"' })[esc] ?? esc;
           if (spec === '%') return '%';
           const value = args[index++];
           let formatted;
-          if (spec === 's') {
+          if (spec === 'b') {
+            /* %b: the argument's own backslash escapes are interpreted. */
+            formatted = String(value ?? '').replace(/\\(0[0-7]{0,3}|x[0-9a-fA-F]{1,2}|[\\ntrabfve])/g, (m, e) => e[0] === '0' ? String.fromCharCode(parseInt(e.slice(1) || '0', 8)) : e[0] === 'x' ? String.fromCharCode(parseInt(e.slice(1), 16)) : ({ n: '\n', t: '\t', r: '\r', '\\': '\\', a: '\x07', b: '\b', f: '\f', v: '\v', e: '\x1b' })[e]);
+            if (prec !== undefined) formatted = formatted.slice(0, Number(prec));
+          } else if (spec === 'q') {
+            const text = String(value ?? '');
+            formatted = text === '' ? "''" : /^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : text.replace(/([^A-Za-z0-9_@%+=:,./-])/g, '\\$1');
+          } else if (spec === 'e' || spec === 'E' || spec === 'g' || spec === 'G') {
+            const num = Number(value) || 0;
+            formatted = spec.toLowerCase() === 'e' ? num.toExponential(prec !== undefined ? Number(prec) : 6).replace(/e([+-])(\d)$/, 'e$10$2') : String(Number(num.toPrecision(prec !== undefined ? Math.max(1, Number(prec)) : 6)));
+            if (spec === 'E' || spec === 'G') formatted = formatted.toUpperCase();
+          } else if (spec === 's') {
             formatted = String(value ?? '');
             if (prec !== undefined) formatted = formatted.slice(0, Number(prec));
           } else if (spec === 'c') {
@@ -23800,19 +24749,53 @@ async function executeCommand(input, options) {
       for (const target of args) out(dirname(resolve(expandPath(target))) + '\n');
       return 0;
     }
-    case 'realpath': {
-      if (!args.length) throw new Error('Usage: ' + USAGE.realpath);
-      for (const target of args) { const { path, entry } = lookupPath(target); if (!entry) throw fsError('ENOENT', 'realpath', path); out(path + '\n'); }
-      return 0;
-    }
     case 'date': {
-      const now = new Date(), format = args[0];
-      if (!format) { out(now.toISOString() + '\n'); return 0; }
-      const pad = value => String(value).padStart(2, '0');
-      const text = format.replace(/^\+/, '')
-        .replace(/%Y/g, now.getFullYear()).replace(/%m/g, pad(now.getMonth() + 1)).replace(/%d/g, pad(now.getDate()))
-        .replace(/%H/g, pad(now.getHours())).replace(/%M/g, pad(now.getMinutes())).replace(/%S/g, pad(now.getSeconds()))
-        .replace(/%s/g, String(Math.floor(now.getTime() / 1000))).replace(/%%/g, '%');
+      /* date [-u] [-d DATE|@SECONDS] [-I[date|seconds]] [+FORMAT] */
+      let utc = false, when = new Date(), format = null, iso = null;
+      for (let i = 0; i < args.length; i++) {
+        const word = args[i];
+        if (word === '-u' || word === '--utc' || word === '--universal') utc = true;
+        else if (word === '-d' || word === '--date') {
+          const raw = String(args[++i] ?? '');
+          when = raw.startsWith('@') ? new Date(Number(raw.slice(1)) * 1000) : raw === 'now' ? new Date() : new Date(raw);
+          if (Number.isNaN(when.getTime())) throw new Error("date: invalid date '" + raw + "'");
+        } else if (word.startsWith('--date=')) { const raw = word.slice(7); when = raw.startsWith('@') ? new Date(Number(raw.slice(1)) * 1000) : new Date(raw); if (Number.isNaN(when.getTime())) throw new Error("date: invalid date '" + raw + "'"); }
+        else if (/^-I/.test(word) || word.startsWith('--iso-8601')) iso = (word.split(/=|^-I/).pop() || 'date');
+        else if (word.startsWith('+')) format = word.slice(1);
+        else throw new Error("date: invalid option or operand '" + word + "'");
+      }
+      const pad = (value, width = 2) => String(value).padStart(width, '0');
+      const get = {
+        Y: () => utc ? when.getUTCFullYear() : when.getFullYear(), m: () => (utc ? when.getUTCMonth() : when.getMonth()) + 1,
+        d: () => utc ? when.getUTCDate() : when.getDate(), H: () => utc ? when.getUTCHours() : when.getHours(),
+        M: () => utc ? when.getUTCMinutes() : when.getMinutes(), S: () => utc ? when.getUTCSeconds() : when.getSeconds(),
+        w: () => utc ? when.getUTCDay() : when.getDay(),
+      };
+      const offsetMinutes = utc ? 0 : -when.getTimezoneOffset();
+      const zone = (offsetMinutes >= 0 ? '+' : '-') + pad(Math.floor(Math.abs(offsetMinutes) / 60)) + pad(Math.abs(offsetMinutes) % 60);
+      const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const fullDays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], fullMonths = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+      const dayOfYear = () => { const start = utc ? Date.UTC(get.Y(), 0, 1) : new Date(get.Y(), 0, 1).getTime(); return Math.floor((when.getTime() - start) / 86400000) + 1; };
+      const render = text => text.replace(/%([%a-zA-Z]|:z|N)/g, (whole, code) => {
+        switch (code) {
+          case '%': return '%'; case 'Y': return String(get.Y()); case 'y': return pad(get.Y() % 100); case 'C': return pad(Math.floor(get.Y() / 100));
+          case 'm': return pad(get.m()); case 'd': return pad(get.d()); case 'e': return String(get.d()).padStart(2, ' ');
+          case 'H': return pad(get.H()); case 'I': return pad(((get.H() + 11) % 12) + 1); case 'M': return pad(get.M()); case 'S': return pad(get.S());
+          case 'p': return get.H() < 12 ? 'AM' : 'PM'; case 'P': return get.H() < 12 ? 'am' : 'pm';
+          case 's': return String(Math.floor(when.getTime() / 1000)); case 'N': return pad(when.getMilliseconds(), 3) + '000000';
+          case 'a': return days[get.w()]; case 'A': return fullDays[get.w()]; case 'b': case 'h': return months[get.m() - 1]; case 'B': return fullMonths[get.m() - 1];
+          case 'u': return String(get.w() || 7); case 'w': return String(get.w()); case 'j': return pad(dayOfYear(), 3);
+          case 'F': return get.Y() + '-' + pad(get.m()) + '-' + pad(get.d()); case 'D': return pad(get.m()) + '/' + pad(get.d()) + '/' + pad(get.Y() % 100);
+          case 'T': return pad(get.H()) + ':' + pad(get.M()) + ':' + pad(get.S()); case 'R': return pad(get.H()) + ':' + pad(get.M());
+          case 'z': return zone; case ':z': return zone.slice(0, 3) + ':' + zone.slice(3); case 'Z': return utc ? 'UTC' : (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+          case 'n': return '\n'; case 't': return '\t';
+          default: return whole;
+        }
+      });
+      let text;
+      if (iso !== null) text = render(iso === 'seconds' ? '%Y-%m-%dT%H:%M:%S%:z' : iso === 'minutes' ? '%Y-%m-%dT%H:%M%:z' : iso === 'hours' ? '%Y-%m-%dT%H%:z' : iso === 'ns' ? '%Y-%m-%dT%H:%M:%S,%N%:z' : '%Y-%m-%d');
+      else if (format !== null) text = render(format);
+      else text = render('%a %b %e %H:%M:%S %Z %Y');
       out(text + '\n');
       return 0;
     }
@@ -23824,16 +24807,53 @@ async function executeCommand(input, options) {
       return 0;
     }
     case 'xargs': {
-      const { values, positional: rest } = parseFlags(args, { withValue: ['n'] });
-      const items = stdinText().split(/\s+/).filter(Boolean);
-      if (!items.length) return 0;
-      const base = rest.length ? rest : ['echo'];
-      const size = Math.max(1, Number(values.n) || items.length);
-      for (let index = 0; index < items.length; index += size) {
-        const code = await executeCommand(base.concat(items.slice(index, index + size)));
-        if (code) return code;
+      /* Options end at the command name, so `xargs grep -n x` keeps -n for grep. */
+      let index = 0, size = 0, replace = null, nul = false, delimiter = null;
+      while (index < args.length && args[index].startsWith('-') && args[index] !== '-') {
+        const word = args[index++];
+        if (word === '--') break;
+        if (word === '-0' || word === '--null') nul = true;
+        else if (word === '-r' || word === '--no-run-if-empty' || word === '-t' || word === '--verbose') { /* default here / accepted */ }
+        else if (word === '-n' || word === '-L') size = Number(args[index++]);
+        else if (/^-[nL]\d+$/.test(word)) size = Number(word.slice(2));
+        else if (word === '-I' || word === '-i') replace = word === '-i' ? '{}' : args[index++];
+        else if (word.startsWith('-I')) replace = word.slice(2);
+        else if (word === '-d') delimiter = args[index++];
+        else throw new Error('xargs: invalid option -- \'' + word.replace(/^-+/, '') + "'\nUsage: " + USAGE.xargs);
       }
-      return 0;
+      if (size !== 0 && !(Number.isInteger(size) && size > 0)) throw new Error('xargs: value for -n must be a positive integer');
+      const input = stdinText();
+      let items;
+      if (nul) items = input.split('\0').filter(item => item.length);
+      else if (delimiter !== null) items = input.split(delimiter === '\\n' ? '\n' : delimiter).filter(item => item.length);
+      else if (replace !== null) items = input.split('\n').map(line => line.trim()).filter(Boolean);
+      else {
+        /* POSIX xargs: blanks separate items; quotes and backslashes group. */
+        items = [];
+        let current = '', quote = null, has = false;
+        for (let i = 0; i < input.length; i++) {
+          const ch = input[i];
+          if (quote) { if (ch === quote) quote = null; else current += ch; continue; }
+          if (ch === '"' || ch === "'") { quote = ch; has = true; continue; }
+          if (ch === '\\' && i + 1 < input.length) { current += input[++i]; has = true; continue; }
+          if (/\s/.test(ch)) { if (has || current) items.push(current); current = ''; has = false; continue; }
+          current += ch; has = true;
+        }
+        if (quote) throw new Error('xargs: unmatched ' + (quote === '"' ? 'double' : 'single') + ' quote');
+        if (has || current) items.push(current);
+      }
+      if (!items.length) return 0;
+      const base = index < args.length ? args.slice(index) : ['echo'];
+      let status = 0;
+      if (replace !== null) {
+        for (const item of items) if (await executeCommand(base.map(word => word.split(replace).join(item)))) status = 123;
+        return status;
+      }
+      const step = size || items.length;
+      for (let start = 0; start < items.length; start += step) {
+        if (await executeCommand(base.concat(items.slice(start, start + step)))) status = 123;
+      }
+      return status;
     }
     case 'clear': post({ type: 'clear' }); return 0;
     case 'offline': {
@@ -23860,12 +24880,42 @@ async function executeCommand(input, options) {
       out(SHELL.history.map((line, index) => String(index + 1).padStart(4) + '  ' + line).join('\n') + '\n');
       return 0;
     }
-    case 'env': out(Object.entries(processObj.env).map(([key, value]) => key + '=' + value).join('\n') + '\n'); return 0;
+    case 'env': {
+      /* env [-i] [-u NAME] [NAME=value…] [command [args…]]: runs the command
+       * with the changed environment (NTF-204); without one, prints it. */
+      let index = 0, clear = false;
+      const unset = [], assignments = [];
+      for (; index < args.length; index++) {
+        const word = args[index];
+        if (word === '-i' || word === '-' || word === '--ignore-environment') clear = true;
+        else if (word === '-u' || word === '--unset') unset.push(args[++index]);
+        else if (word.startsWith('--unset=')) unset.push(word.slice(8));
+        else if (word === '--') { index++; break; }
+        else if (word.startsWith('-') && !/^[A-Za-z_]\w*=/.test(word)) throw new Error("env: invalid option -- '" + word.replace(/^-+/, '') + "'");
+        else break;
+      }
+      for (; index < args.length && /^[A-Za-z_]\w*=/.test(args[index]); index++) assignments.push(args[index]);
+      const saved = { ...processObj.env };
+      if (clear) for (const key of Object.keys(processObj.env)) delete processObj.env[key];
+      for (const key of unset) delete processObj.env[key];
+      for (const assignment of assignments) { const eq = assignment.indexOf('='); processObj.env[assignment.slice(0, eq)] = assignment.slice(eq + 1); }
+      try {
+        if (index >= args.length) { const entries = Object.entries(processObj.env); if (entries.length) out(entries.map(([key, value]) => key + '=' + value).join('\n') + '\n'); return 0; }
+        return await executeCommand(args.slice(index));
+      } finally {
+        for (const key of Object.keys(processObj.env)) delete processObj.env[key];
+        Object.assign(processObj.env, saved);
+      }
+    }
     case 'export': {
       if (!args.length) { out(Object.entries(processObj.env).map(([key, value]) => 'declare -x ' + key + '="' + String(value) + '"').join('\n') + '\n'); return 0; }
       for (const assignment of args) {
+        if (assignment === '-p' || assignment === '-n' || assignment === '--') continue;
         const equals = assignment.indexOf('=');
-        if (equals <= 0) throw new Error('Usage: export NAME=value (specify both variable name and value).');
+        /* `export NAME` marks an existing variable; every shell variable is
+         * already in the environment here, so only the name is checked. */
+        if (equals < 0) { if (!/^[A-Za-z_]\w*$/.test(assignment)) throw new Error('export: `' + assignment + "': not a valid identifier"); continue; }
+        if (equals === 0) throw new Error('export: `' + assignment + "': not a valid identifier");
         const key = assignment.slice(0, equals), value = assignment.slice(equals + 1);
         if (!/^[A-Za-z_]\w*$/.test(key)) throw new Error('Invalid environment variable name: ' + key);
         processObj.env[key] = value;
@@ -23922,12 +24972,23 @@ async function executeCommand(input, options) {
       const savedCwd = CWD, savedEnv = { ...processObj.env }, savedPositional = SHELL.positional;
       const savedFlags = { errexit: SHELL.errexit, xtrace: SHELL.xtrace, nounset: SHELL.nounset, pipefail: SHELL.pipefail };
       const savedBlocks = { functions: SHELL.functions, loopDepth: SHELL.loopDepth, funcDepth: SHELL.funcDepth, sourceDepth: SHELL.sourceDepth, conditionDepth: SHELL.conditionDepth, localFrames: SHELL.localFrames, stdinStream: SHELL.stdinStream };
-      Object.assign(SHELL, { functions: new Map(), loopDepth: 0, funcDepth: 0, sourceDepth: 0, conditionDepth: 0, localFrames: [], stdinStream: null });
+      const savedTraps = SHELL.traps;
+      Object.assign(SHELL, { functions: new Map(), loopDepth: 0, funcDepth: 0, sourceDepth: 0, conditionDepth: 0, localFrames: [], stdinStream: null, traps: new Map() });
       SHELL.positional = positional;
       SHELL.errexit = options.some(option => option.includes('e')); SHELL.xtrace = options.some(option => option.includes('x')); SHELL.nounset = false; SHELL.pipefail = false;
       try {
-        return await runShellSource(script);
+        let status = await runShellSource(script);
+        /* An EXIT trap runs when the child shell ends, also after `exit`;
+         * $? inside it is the shell's exit status. */
+        const exitTrap = SHELL.traps.get('EXIT');
+        if (exitTrap) {
+          SHELL.traps.delete('EXIT');
+          SHELL.lastCode = status;
+          await runShellSource(exitTrap);
+        }
+        return status;
       } finally {
+        SHELL.traps = savedTraps;
         Object.assign(SHELL, savedFlags, savedBlocks);
         SHELL.positional = savedPositional;
         if (CWD !== savedCwd && FS[savedCwd]?.d) { CWD = savedCwd; }
@@ -24107,51 +25168,101 @@ async function executeCommand(input, options) {
       return 0;
     }
     case 'test': case '[': case '[[': {
-      const words = [...args];
+      /* POSIX test with ! ( ) -a -o, string, integer and file operators;
+       * [[ … ]] adds && || < > glob matching for == and =~ (NTF-205). */
+      /* [[ … ]] does no pathname expansion and needs to know which words
+       * were quoted (a quoted == right side is a literal, not a pattern). */
+      const words = command === '[[' ? argv.slice(1) : [...args];
+      const wordQuoted = command === '[[' ? quoted.slice(1) : [];
       if (command === '[') {
-        if (words[words.length - 1] !== ']') throw new Error('[: missing closing ]');
+        if (words[words.length - 1] !== ']') throw Object.assign(new Error('[: missing closing ]'), { shellStatus: 2 });
         words.pop();
       } else if (command === '[[') {
-        if (words[words.length - 1] !== ']]') throw new Error('[[: missing closing ]]');
+        if (words[words.length - 1] !== ']]') throw Object.assign(new Error('[[: missing closing ]]'), { shellStatus: 2 });
         words.pop();
       }
-      let negate = false;
-      if (words[0] === '!') { negate = true; words.shift(); }
-      const finish = ok => (negate ? !ok : ok) ? 0 : 1;
-      if (!words.length) return finish(false);
-      if (words.length === 1) return finish(words[0].length > 0);
-      if (words.length >= 3 && ['=', '==', '!=', '-eq', '-ne', '-lt', '-le', '-gt', '-ge'].includes(words[1])) {
-        if (words.length > 3) throw new Error(command + ': too many arguments');
-        const [left, operator, right = ''] = words;
-        const a = Number(left), b = Number(right);
-        const numericOk = !Number.isNaN(a) && !Number.isNaN(b);
-        const results = {
-          '=': left === right, '==': left === right, '!=': left !== right,
-          '-eq': numericOk && a === b, '-ne': numericOk && a !== b,
-          '-lt': numericOk && a < b, '-le': numericOk && a <= b,
-          '-gt': numericOk && a > b, '-ge': numericOk && a >= b,
-        };
-        return finish(Boolean(results[operator]));
-      }
-      if (words.length > 2) throw new Error(command + ': too many arguments');
-      const [flag, target = ''] = words;
-      const entry = lookupPath(target).entry;
-      const checks = {
-        '-e': () => Boolean(entry),
-        '-f': () => Boolean(entry) && !entry.d && typeof entry.link !== 'string',
-        '-d': () => Boolean(entry?.d),
-        '-L': () => Boolean(entry && typeof entry.link === 'string'),
-        '-h': () => Boolean(entry && typeof entry.link === 'string'),
-        '-s': () => Boolean(entry) && !entry.d && entryBytes(entry) > 0,
-        '-n': () => target.length > 0,
-        '-z': () => target.length === 0,
-        '-r': () => Boolean(entry),
-        '-w': () => Boolean(entry),
-        '-x': () => Boolean(entry) && (Boolean(entry.d) || ((typeof entry.mode === 'number' ? entry.mode : 0o644) & 0o111) !== 0),
+      const extended = command === '[[';
+      const fail = message => Object.assign(new Error(command + ': ' + message), { shellStatus: 2 });
+      const integer = text => {
+        const trimmed = String(text).trim();
+        if (!/^[-+]?\d+$/.test(trimmed)) throw fail(text + ': integer expression expected');
+        return BigInt(trimmed);
       };
-      if (checks[flag]) return finish(checks[flag]());
-      if (flag.startsWith('-')) return finish(false);
-      return finish(target.length > 0);
+      const mtime = path => { const entry = lookupPath(path).entry; return entry ? Number(entry.m || 0) : null; };
+      const binary = {
+        '=': (a, b, i) => extended && !wordQuoted[i + 2] ? shellGlobRegex(b).test(a) : a === b,
+        '==': (a, b, i) => extended && !wordQuoted[i + 2] ? shellGlobRegex(b).test(a) : a === b,
+        '!=': (a, b, i) => !(extended && !wordQuoted[i + 2] ? shellGlobRegex(b).test(a) : a === b),
+        '<': (a, b) => a < b, '>': (a, b) => a > b,
+        '-eq': (a, b) => integer(a) === integer(b), '-ne': (a, b) => integer(a) !== integer(b),
+        '-lt': (a, b) => integer(a) < integer(b), '-le': (a, b) => integer(a) <= integer(b),
+        '-gt': (a, b) => integer(a) > integer(b), '-ge': (a, b) => integer(a) >= integer(b),
+        '-nt': (a, b) => { const x = mtime(a), y = mtime(b); return x !== null && (y === null || x > y); },
+        '-ot': (a, b) => { const x = mtime(a), y = mtime(b); return y !== null && (x === null || x < y); },
+        '-ef': (a, b) => { const x = lookupPath(a), y = lookupPath(b); return Boolean(x.entry && y.entry) && x.path === y.path; },
+      };
+      if (extended) binary['=~'] = (a, b) => {
+        let regex;
+        try { regex = new RegExp(b); } catch { throw fail('invalid regular expression: ' + b); }
+        const match = regex.exec(a);
+        if (match) processObj.env.BASH_REMATCH = match[0];
+        return Boolean(match);
+      };
+      const unary = {
+        '-e': entry => Boolean(entry), '-a': entry => Boolean(entry),
+        '-f': entry => Boolean(entry) && !entry.d && typeof entry.link !== 'string',
+        '-d': entry => Boolean(entry?.d),
+        '-L': entry => Boolean(entry && typeof entry.link === 'string'),
+        '-h': entry => Boolean(entry && typeof entry.link === 'string'),
+        '-s': entry => Boolean(entry) && !entry.d && entryBytes(entry) > 0,
+        '-r': entry => Boolean(entry), '-w': entry => Boolean(entry),
+        '-x': entry => Boolean(entry) && (Boolean(entry.d) || ((typeof entry.mode === 'number' ? entry.mode : 0o644) & 0o111) !== 0),
+        '-p': () => false, '-S': () => false, '-b': () => false, '-c': entry => false, '-g': () => false, '-u': () => false, '-k': () => false,
+        '-O': entry => Boolean(entry), '-G': entry => Boolean(entry), '-N': entry => Boolean(entry),
+      };
+      let pos = 0;
+      const peek = (offset = 0) => words[pos + offset];
+      const orWord = extended ? '||' : '-o', andWord = extended ? '&&' : '-a';
+      const parseOr = () => { let value = parseAnd(); while (peek() === orWord || (extended && peek() === '-o')) { pos++; const right = parseAnd(); value = value || right; } return value; };
+      const parseAnd = () => { let value = parseNot(); while (peek() === andWord || (extended && peek() === '-a' && false)) { pos++; const right = parseNot(); value = value && right; } return value; };
+      const parseNot = () => {
+        if (peek() === '!' && words.length - pos > 1) { pos++; return !parseNot(); }
+        return parsePrimary();
+      };
+      const parsePrimary = () => {
+        if (pos >= words.length) throw fail('argument expected');
+        if (peek() === '(' && words.length - pos > 2 && !(binary[peek(1)] && words.length - pos === 3)) {
+          pos++;
+          const value = parseOr();
+          if (peek() !== ')') throw fail("')' expected");
+          pos++;
+          return value;
+        }
+        if (words.length - pos >= 3 && Object.prototype.hasOwnProperty.call(binary, peek(1))) {
+          const index = pos, left = peek(), operator = peek(1), right = peek(2);
+          pos += 3;
+          return Boolean(binary[operator](left, right, index));
+        }
+        if (words.length - pos >= 2 && Object.prototype.hasOwnProperty.call(unary, peek())) {
+          const operator = peek(), operand = peek(1);
+          pos += 2;
+          return Boolean(unary[operator](lookupPath(operand).entry));
+        }
+        if (words.length - pos >= 2 && (peek() === '-n' || peek() === '-z')) {
+          const operator = peek(), operand = peek(1);
+          pos += 2;
+          return operator === '-n' ? operand.length > 0 : operand.length === 0;
+        }
+        if (words.length - pos >= 2 && peek() === '-t') { pos += 2; return false; }
+        if (words.length - pos >= 2 && peek() === '-v') { const name = peek(1); pos += 2; return processObj.env[name] !== undefined; }
+        const value = peek();
+        pos++;
+        return value.length > 0;
+      };
+      if (!words.length) return 1;
+      const result = parseOr();
+      if (pos < words.length) throw fail(words.length - pos === 1 && words[pos] !== ')' ? 'too many arguments' : 'too many arguments');
+      return result ? 0 : 1;
     }
     case 'true': case ':': return 0;
     case 'false': return 1;
@@ -25781,8 +26892,20 @@ function devServer(kind,args){
 post({type:'boot'});
 
 function NodeStringDecoder(encoding='utf8'){this.encoding=String(encoding).toLowerCase();this._textDecoder=/^utf-?8$/.test(this.encoding)?new TextDecoder():/^(?:utf-?16le|ucs-?2)$/.test(this.encoding)?new TextDecoder('utf-16le'):null;this.lastNeed=0;this.lastTotal=0;this.lastChar=Buffer.alloc(4);}
-NodeStringDecoder.prototype.write=function(bytes){return this._textDecoder?this._textDecoder.decode(unsharedView(Buffer.from(bytes)),{stream:true}):Buffer.from(bytes).toString(this.encoding);};
-NodeStringDecoder.prototype.end=function(bytes){let text=bytes?this.write(bytes):'';if(this._textDecoder)text+=this._textDecoder.decode();return text;};
+/* base64 and base64url only emit whole 3-byte groups and carry the rest to
+ * the next write, like Node's decoder, so split chunks concatenate correctly. */
+NodeStringDecoder.prototype.write=function(bytes){
+  if(typeof bytes==='string')return bytes;
+  if(this._textDecoder)return this._textDecoder.decode(unsharedView(Buffer.from(bytes)),{stream:true});
+  let buf=Buffer.from(bytes);
+  if(/^base64(?:url)?$/.test(this.encoding)){
+    if(this._carry&&this._carry.length){buf=Buffer.concat([this._carry,buf]);this._carry=null;}
+    const keep=buf.length%3;
+    if(keep){this._carry=Buffer.from(buf.subarray(buf.length-keep));buf=buf.subarray(0,buf.length-keep);}
+  }
+  return buf.toString(this.encoding);
+};
+NodeStringDecoder.prototype.end=function(bytes){let text=bytes?this.write(bytes):'';if(this._textDecoder)text+=this._textDecoder.decode();else if(this._carry&&this._carry.length){text+=this._carry.toString(this.encoding);this._carry=null;}return text;};
 
 /* Custom virtual OS process client. Appended to runtime.js in the single-file build.
  * All child execution occurs in separate Workers owned by runtime-frame.js.

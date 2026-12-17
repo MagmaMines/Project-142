@@ -110,10 +110,19 @@ are a separate API and deliberately do not include file contents/environment.
 ## Versioning, budgets and durability policy
 
 - Format: `webnoder-workspace/1`; unknown versions are rejected, not guessed.
-- Up to 20,000 entries, 16 MiB of encoded UTF-8 content per file, 64 MiB total
-  path/content budget, and 72 Mi characters for serialized import payloads.
-  Binary files use the VFS `__WEBNODER_WASM64__:` encoding, so base64 overhead
-  counts against those budgets.
+- Backups taken with `createWorkspaceBackup()`, restored with
+  `restoreWorkspace()` or kept in `WorkspaceStore` use the large budget: up to
+  40,000 entries, 256 MiB of encoded content per file and 384 MiB in total
+  (the runtime's own per-file ceiling and entry cap). The standalone
+  `createBackup()` / `validateBackup()` helpers keep the smaller default
+  (20,000 entries, 16 MiB per file, 64 MiB total) for untrusted imports;
+  pass `{ limits: 'max' }` or explicit `{ bytes, perFile, entries }` to raise
+  it. Binary files use the VFS `__WEBNODER_WASM64__:` encoding, so base64
+  overhead counts against those budgets.
+- A workspace can still grow past 384 MiB (the live workspace budget scales
+  with browser quota). Back such projects up by `paths`, or keep large build
+  output and data files outside the backup; the call fails with
+  `ERR_WORKSPACE_LIMIT` or `EFBIG` before anything is written.
 - SHA-256 covers canonical sorted file records, format, and timestamp. Imported
   paths, directory ancestry, content types and base64 structure are validated.
 - IndexedDB resolves saves only after transaction completion. Strict durability

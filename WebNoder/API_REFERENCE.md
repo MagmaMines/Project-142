@@ -37,7 +37,7 @@ global registration is idempotent and the first loaded copy wins.
 | --- | --- |
 | `files` | Initial file map; relative paths resolve under `/project`; text or `{ c, d }`/`{ content, directory }` entries; null deletes |
 | `autostart` | Default true; false lets you restore an offline workspace before boot |
-| `bootTimeoutMs` | Boot handshake deadline in ms, default 600000; lower it to fail fast when a strict host CSP (`script-src` without `'unsafe-inline'`) blocks the kernel's srcdoc bootstrap |
+| `bootTimeoutMs` | Boot handshake deadline in ms, default 120000 (two minutes); lower it to fail fast when a strict host CSP (`script-src` without `'unsafe-inline'`) blocks the kernel's srcdoc bootstrap |
 | `container` | HTMLElement or selector for the hidden runtime iframe, not the app preview |
 | `limits` | `{ bytes, perFile, entries }` workspace budgets; not hard CPU/heap isolation |
 | `network` | `{ allowedFetchDomains, corsProxy, useHostProxy }`; see EMBEDDING network policy |

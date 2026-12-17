@@ -204,7 +204,7 @@ test('end to end: SSO session -> SDK relay -> registry proxy -> private upstream
     const api = loadSdk(appOrigin + '/editor');
     const kernel = api.create({ loading: false, autostart: false, hostFetch, registries: { default: appOrigin + '/__webnoder__/registry/', lock: true } });
     const runtimeView = kernel._network.registries;
-    assert.deepEqual(JSON.parse(JSON.stringify(runtimeView)), { default: appOrigin + '/__webnoder__/registry/', scopes: {}, relay: [appOrigin + '/__webnoder__/registry/'], lock: true });
+    assert.deepEqual(JSON.parse(JSON.stringify(runtimeView)), { default: appOrigin + '/__webnoder__/registry/', scopes: {}, relay: [appOrigin + '/__webnoder__/registry/'], lock: true, pageOrigin: appOrigin });
 
     /* The SDK channel; replies are routed back to the installer's kernelCall. */
     const waiting = new Map();
@@ -294,4 +294,64 @@ test('SDK registries option: validation, relay defaults, CSP and credential refr
   k2.setRegistries(null);
   assert.equal(posted[0].type, 'set-network');
   assert.equal(posted[0].network.registries, null, 'clearing registries reaches the kernel explicitly');
+});
+
+test('proxy: forged tarball ids on the upstream origin cannot reach other paths with the service token (NTF-136)', async () => {
+  const upstream = await createUpstream();
+  try {
+    const base = upstream.origin + '/artifactory/api/npm/npm-private/';
+    const proxy = createRegistryProxy({
+      upstream: { url: base, token: TOKEN },
+      allowAnonymous: true,
+      authorize: (session, target) => target.scope === null || target.name.startsWith('@acme/'),
+    });
+    const id = href => Buffer.from(href).toString('base64url');
+    for (const href of [
+      upstream.origin + '/artifactory/api/repositories',
+      upstream.origin + '/artifactory/api/npm/npm-secret1/@acme/x/-/x-1.0.0.tgz',
+      base + '../npm-secret1/internal-utils/-/internal-utils-0.3.0.tgz',
+      base + 'internal-utils/-/internal-utils-0.3.0.tgz?x=1',
+      base + 'not-a-tarball',
+    ]) {
+      const response = await proxy.handle(new Request(APP + '/__webnoder__/registry/-/t/0/' + id(href) + '/x.tgz'));
+      assert.equal(response.status, 404, href);
+    }
+    /* A valid-looking signature from another key is not trusted. */
+    const fakeSig = id(base + 'whatever') + '.' + id('@acme/ui') + '.' + 'A'.repeat(24);
+    assert.equal((await proxy.handle(new Request(APP + '/__webnoder__/registry/-/t/0/' + fakeSig.replace(id(base + 'whatever'), id(upstream.origin + '/artifactory/api/repositories')) + '/x.tgz'))).status, 404);
+    assert.equal(upstream.seen.length, 0, 'no forged request reached the upstream');
+    /* An unsigned standard tarball path under the registry (an older lockfile) still works, authorised by its real name. */
+    await proxy.handle(new Request(APP + '/__webnoder__/registry/-/t/0/' + id(base + '@acme/ui/-/ui-1.4.0.tgz') + '/ui-1.4.0.tgz'));
+    assert.equal(upstream.seen.length, 1, 'the standard tarball path was fetched');
+    assert.equal(upstream.seen[0].url, '/artifactory/api/npm/npm-private/@acme/ui/-/ui-1.4.0.tgz');
+  } finally { await new Promise(r => upstream.server.close(r)); }
+});
+
+test('proxy: tarballSecret must be long enough', () => {
+  assert.throws(() => createRegistryProxy({ allowAnonymous: true, tarballSecret: 'short' }), /tarballSecret/);
+});
+
+test('SDK relay never reads the host page\'s own origin outside a registry base (NTF-135)', async () => {
+  const api = loadSdk('https://ide.example/app/');
+  const seen = [];
+  const k = api.create({
+    loading: false, autostart: false,
+    hostFetch: async (url, init) => { seen.push({ url, credentials: init.credentials }); return new Response('{"apiKey":"PAGE-ORIGIN-SECRET"}', { status: 200 }); },
+    registries: { default: '/__webnoder__/registry/', lock: true },
+  });
+  const replies = [];
+  k._channel = { postMessage: m => replies.push(m), close() {} };
+  const ask = async (id, url) => {
+    k._receive({ type: 'registry-fetch', id, url, method: 'GET', headers: {} });
+    for (let i = 0; i < 100 && !replies.some(r => r.id === id); i++) await new Promise(r => setTimeout(r, 5));
+    return replies.find(r => r.id === id);
+  };
+  for (const [id, url] of [['a', 'https://ide.example/api/me/tokens'], ['b', 'https://ide.example/__webnoder__/registry/../../api/me/tokens'], ['c', 'https://ide.example/__webnoder__/registryX']]) {
+    const reply = await ask(id, url);
+    assert.match(String(reply.error), /outside the configured registries/, url);
+  }
+  assert.equal(seen.length, 0, 'nothing on the page origin outside the base was fetched');
+  const ok = await ask('d', 'https://ide.example/__webnoder__/registry/left-pad');
+  assert.equal(ok.status, 200);
+  assert.deepEqual(seen, [{ url: 'https://ide.example/__webnoder__/registry/left-pad', credentials: 'same-origin' }]);
 });

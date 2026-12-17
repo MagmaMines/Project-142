@@ -25,7 +25,7 @@ How we refer to Node.js, following the
   name.
 - With this notice on first use in customer-facing documents.
 
-The runtime reports `process.version` as `v22.22.3-webnoder` and
+The runtime reports `process.version` as `v22.22.3+webnoder` and
 `process.release.name` as `node` because npm packages read these values to
 choose code paths. They are compatibility values, not a claim to be Node.js.
 

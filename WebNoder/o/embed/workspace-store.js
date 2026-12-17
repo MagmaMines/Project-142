@@ -8,14 +8,49 @@
   const MAX_BYTES = 64 * 1024 * 1024,
     MAX_ENTRIES = 20000,
     MAX_FILE = 16 * 1024 * 1024;
+  /* The largest backup any caller may opt into. A backup is one JSON string,
+   * so the ceiling stays well inside V8's ~512 Mi character string limit.
+   * It matches the runtime's per-file ceiling and entry cap, so a workspace
+   * the editor accepted can be backed up unless it exceeds 384 MiB (NTF-093). */
+  const CEILING = Object.freeze({
+    bytes: 384 * 1024 * 1024,
+    perFile: 256 * 1024 * 1024,
+    entries: 40000,
+  });
+  const DEFAULT_LIMITS = Object.freeze({
+    bytes: MAX_BYTES,
+    perFile: MAX_FILE,
+    entries: MAX_ENTRIES,
+  });
+  function resolveLimits(limits) {
+    if (limits === "max") return CEILING;
+    if (!limits || typeof limits !== "object") return DEFAULT_LIMITS;
+    const pick = (value, fallback, ceiling) =>
+      Number.isFinite(Number(value)) && Number(value) > 0
+        ? Math.min(Math.floor(Number(value)), ceiling)
+        : fallback;
+    const bytes = pick(limits.bytes, MAX_BYTES, CEILING.bytes);
+    return {
+      bytes,
+      perFile: Math.min(pick(limits.perFile, MAX_FILE, CEILING.perFile), bytes),
+      entries: pick(limits.entries, MAX_ENTRIES, CEILING.entries),
+    };
+  }
+  const human = (value) =>
+    value >= 1024 * 1024
+      ? Math.round((value / (1024 * 1024)) * 10) / 10 + " MiB"
+      : Math.round(value / 1024) + " KiB";
   const fail = (code, message) => Object.assign(new Error(message), { code });
   const encoder = () => new TextEncoder();
-  function filesCopy(files) {
+  function filesCopy(files, limits = DEFAULT_LIMITS) {
     if (!files || typeof files !== "object" || Array.isArray(files))
       throw fail("ERR_WORKSPACE_FORMAT", "Backup files must be an object.");
     const keys = Object.keys(files).sort();
-    if (keys.length > MAX_ENTRIES)
-      throw fail("ERR_WORKSPACE_LIMIT", "Backup exceeds 20000 entries.");
+    if (keys.length > limits.entries)
+      throw fail(
+        "ERR_WORKSPACE_LIMIT",
+        "Backup exceeds " + limits.entries + " entries.",
+      );
     const output = Object.create(null);
     let bytes = 0;
     for (const path of keys) {
@@ -38,12 +73,12 @@
       if (entry.d === true) output[path] = { d: true };
       else if (typeof entry.c === "string" && !entry.d) {
         if (
-          entry.c.length > MAX_FILE ||
-          encoder().encode(entry.c).byteLength > MAX_FILE
+          entry.c.length > limits.perFile ||
+          encoder().encode(entry.c).byteLength > limits.perFile
         )
           throw fail(
             "ERR_WORKSPACE_LIMIT",
-            "Backup file exceeds 16 MiB: " + path,
+            "Backup file exceeds " + human(limits.perFile) + ": " + path,
           );
         // Binary data travels in the same explicit wire encoding as the VFS.
         if (entry.c.startsWith("__WEBNODER_WASM64__:")) {
@@ -62,8 +97,11 @@
       bytes +=
         encoder().encode(path).byteLength +
         (output[path].c ? encoder().encode(output[path].c).byteLength : 0);
-      if (bytes > MAX_BYTES)
-        throw fail("ERR_WORKSPACE_LIMIT", "Backup exceeds 64 MiB.");
+      if (bytes > limits.bytes)
+        throw fail(
+          "ERR_WORKSPACE_LIMIT",
+          "Backup exceeds " + human(limits.bytes) + ".",
+        );
     }
     if (!output["/project"]?.d)
       throw fail(
@@ -97,25 +135,31 @@
   }
   async function createBackup(
     files,
-    { createdAt = new Date().toISOString() } = {},
+    { createdAt = new Date().toISOString(), limits } = {},
   ) {
+    const budget = resolveLimits(limits);
     if (
       typeof createdAt !== "string" ||
       createdAt.length > 40 ||
       !Number.isFinite(Date.parse(createdAt))
     )
       throw fail("ERR_WORKSPACE_FORMAT", "Invalid backup timestamp.");
-    const payload = { format: FORMAT, createdAt, files: filesCopy(files) };
-    if (JSON.stringify(payload).length > MAX_BYTES + 8 * 1024 * 1024)
+    const payload = {
+      format: FORMAT,
+      createdAt,
+      files: filesCopy(files, budget),
+    };
+    if (JSON.stringify(payload).length > budget.bytes + 8 * 1024 * 1024)
       throw fail(
         "ERR_WORKSPACE_LIMIT",
         "Serialized backup exceeds the import budget.",
       );
     return { ...payload, checksum: await digest(payload) };
   }
-  async function validateBackup(input) {
+  async function validateBackup(input, { limits } = {}) {
+    const budget = resolveLimits(limits);
     if (typeof input === "string") {
-      if (input.length > MAX_BYTES + 8 * 1024 * 1024)
+      if (input.length > budget.bytes + 8 * 1024 * 1024)
         throw fail(
           "ERR_WORKSPACE_LIMIT",
           "Backup JSON exceeds the import budget.",
@@ -135,6 +179,7 @@
       throw fail("ERR_WORKSPACE_FORMAT", "Missing backup timestamp.");
     const copy = await createBackup(input.files, {
       createdAt: input.createdAt,
+      limits: budget,
     });
     if (copy.checksum !== input.checksum)
       throw fail(
@@ -262,7 +307,7 @@
     async save(key, backup, { expectedRevision } = {}) {
       keyCheck(key);
       revisionCheck(expectedRevision);
-      const verified = await validateBackup(backup);
+      const verified = await validateBackup(backup, { limits: "max" });
       return this._transaction("readwrite", (store, done, abort) => {
         const request = store.get(key);
         request.onsuccess = () => {
@@ -337,7 +382,7 @@
               backup: record.current,
             };
       if (!selected) return null;
-      const backup = await validateBackup(selected.backup);
+      const backup = await validateBackup(selected.backup, { limits: "max" });
       return {
         key,
         revision: record.revision,
@@ -421,6 +466,7 @@
     WorkspaceStore,
     createBackup,
     validateBackup,
+    backupLimits: { default: DEFAULT_LIMITS, max: CEILING },
     format: FORMAT,
   });
 })(typeof globalThis !== "undefined" ? globalThis : self);

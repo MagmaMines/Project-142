@@ -171,18 +171,26 @@ export function createJwtVerifier(options = {}) {
 
 /* ---------- sessions ---------- */
 /** In-memory session store with TTL. Use a shared store (Redis, a database) when running more than one server instance. */
-export function createMemorySessionStore({ maxEntries = 100000 } = {}) {
-  const map = new Map();
-  const sweep = () => { const t = Date.now(); for (const [key, entry] of map) if (entry.expires <= t) map.delete(key); };
+export function createMemorySessionStore({ maxEntries = 100000, maxPendingLogins = 10000 } = {}) {
+  /* Sign-in transactions (`tx:` records, written by every anonymous /login)
+   * live in their own bounded map, so a flood of /login requests can only
+   * evict other pending logins, never a signed-in user's session (NTF-139). */
+  const sessions = new Map();
+  const pending = new Map();
+  const mapFor = id => (String(id).startsWith('tx:') ? pending : sessions);
+  const sweep = map => { const t = Date.now(); for (const [key, entry] of map) if (entry.expires <= t) map.delete(key); };
   return {
-    async get(id) { const entry = map.get(id); if (!entry) return null; if (entry.expires <= Date.now()) { map.delete(id); return null; } return entry.value; },
+    async get(id) { const map = mapFor(id); const entry = map.get(id); if (!entry) return null; if (entry.expires <= Date.now()) { map.delete(id); return null; } return entry.value; },
     async set(id, value, ttlSeconds) {
-      if (map.size >= maxEntries) sweep();
-      if (map.size >= maxEntries) map.delete(map.keys().next().value);
+      const map = mapFor(id);
+      const limit = map === pending ? maxPendingLogins : maxEntries;
+      if (!map.has(id) && map.size >= limit) sweep(map);
+      if (!map.has(id) && map.size >= limit) map.delete(map.keys().next().value);
+      map.delete(id);
       map.set(id, { value, expires: Date.now() + ttlSeconds * 1000 });
     },
-    async delete(id) { map.delete(id); },
-    get size() { return map.size; },
+    async delete(id) { mapFor(id).delete(id); },
+    get size() { return sessions.size + pending.size; },
   };
 }
 

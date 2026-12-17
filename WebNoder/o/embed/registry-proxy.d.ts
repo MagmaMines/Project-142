@@ -24,6 +24,8 @@ export interface RegistryProxyOptions {
   /** Who may use the proxy, e.g. oidc.authenticate. Required unless allowAnonymous. */
   authenticate?: (request: Request) => Promise<SsoSession | any | null> | SsoSession | any | null;
   allowAnonymous?: boolean;
+  /** Shared key (at least 32 characters) for signing tarball ids. Set it when several proxy instances serve one site; otherwise each instance uses a random key. */
+  tarballSecret?: string;
   /** Per-package access control. */
   authorize?: (session: SsoSession | any, target: { name: string; scope: string | null; upstream: string }) => boolean | Promise<boolean>;
   /** Origin used in rewritten tarball URLs when behind a proxy. */

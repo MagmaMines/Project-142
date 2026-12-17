@@ -19,6 +19,11 @@
     Permissions-Policy = 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), cross-origin-isolated=*'
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "no-referrer"
+    # Clickjacking and downgrade protection (NTF-009). frame-ancestors only
+    # works as a response header, not in the page's <meta> CSP.
+    Content-Security-Policy = "frame-ancestors 'self'"
+    X-Frame-Options = "SAMEORIGIN"
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains"
 
 # The shell must be revalidated on every visit, or a deploy can sit behind a
 # stale CDN copy and the service worker keeps serving the previous build.

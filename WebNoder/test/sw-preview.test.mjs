@@ -196,6 +196,13 @@ test('service-worker VirtualCookieJar isolates cookies per preview port and stri
   await worker.fetchEvent(ORIGIN + '/__webnoder_preview__/4000/me').answer();
   assert.equal(seen[seen.length - 1].cookie, '', 'cookies on port 3000 must never leak to port 4000');
 
+  /* The IDE origin's own cookies (an HttpOnly SSO session) never reach project code (NTF-140). */
+  await worker.fetchEvent(ORIGIN + '/__webnoder_preview__/4000/me', 'GET', undefined, { headers: { cookie: '__Host-webnoder-session=SECRET' } }).answer();
+  assert.equal(seen[seen.length - 1].cookie, '', 'host cookies are dropped');
+  await worker.fetchEvent(ORIGIN + '/__webnoder_preview__/3000/me', 'GET', undefined, { headers: { cookie: '__Host-webnoder-session=SECRET' } }).answer();
+  assert.ok(!seen[seen.length - 1].cookie.includes('SECRET'), 'only the virtual jar is sent');
+  assert.match(seen[seen.length - 1].cookie, /sid=p3000/);
+
   await worker.fetchEvent(ORIGIN + '/__webnoder_preview__/3000/logout').answer();
   await worker.fetchEvent(ORIGIN + '/__webnoder_preview__/3000/me').answer();
   assert.ok(!seen[seen.length - 1].cookie.includes('sid='), 'Max-Age=0 deletes sid');

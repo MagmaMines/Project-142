@@ -1,7 +1,7 @@
 {
   "generatedAt": "2026-11-26T15:03:26.620Z",
   "node": "22.22.3",
-  "runtime": "v22.22.3-webnoder",
+  "runtime": "v22.22.3+webnoder",
   "modules": 55,
   "implementedModules": 55,
   "unimplementedModules": [],

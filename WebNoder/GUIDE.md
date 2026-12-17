@@ -424,8 +424,9 @@ Known limits, measured rather than hidden:
   synthesized, backpressure and half-close are approximated, and a library that
   needs the real descriptor will notice.
 - unmapped native addons (lightningcss native binaries, Turbopack, Rolldown WASI
-  thread pools) cannot run in the single-threaded worker runtime, and packages
-  checking the Node version see the disclosed `v22.22.3-webnoder` string.
+  thread pools) cannot run in the single-threaded worker runtime. Packages
+  checking the Node version see `v22.22.3+webnoder`: the `+webnoder` part is
+  semver build metadata, so version ranges such as `>=18` still match.
 - **Blocking `Atomics.wait` in an in-realm worker thread fails fast.** Without
   cross-origin isolation, a `worker_threads` Worker shares the runtime's one
   thread, so an untimed wait could never be woken. It throws

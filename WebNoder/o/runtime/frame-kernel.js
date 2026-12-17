@@ -682,9 +682,21 @@ self.onmessage = async ev => {
         recordSyncOutput(actor, type, value);
         return;
       }
-      const text = String(value).slice(0, 32768), now = performance.now();
-      if (now - actor.outputWindow > 1000) { actor.outputWindow = now; actor.outputMessages = 0; }
-      if (++actor.outputMessages > 256) return;
+      const whole = String(value);
+      /* Long writes travel as 32 KiB pieces instead of being cut (NTF-201). */
+      if (whole.length > 32768) { for (let i = 0; i < whole.length; i += 32768) emitOutput(actor, type, whole.slice(i, i + 32768)); return; }
+      const text = whole, now = performance.now();
+      /* The message cap protects the terminal only. Output read by a parent
+       * through a pipe is never dropped; terminal output over the cap is
+       * dropped with a visible notice, once per window. */
+      const toTerminal = actor.pid === 1 || (actor.isThread ? !(type === 'stdout' ? actor.stdoutPipe : actor.stderrPipe) && !actors.get(actor.ownerKey) : actor.stdio[type === 'stdout' ? 1 : 2] === 'inherit' && !processes.get(actor.ppid));
+      if (toTerminal) {
+        if (now - actor.outputWindow > 1000) { actor.outputWindow = now; actor.outputMessages = 0; actor.outputNoticeSent = false; }
+        if (++actor.outputMessages > 256) {
+          if (!actor.outputNoticeSent) { actor.outputNoticeSent = true; sendHost({ type: 'stderr', data: '\n[output throttled: more than 256 writes per second; some lines were not shown · redirect with > file to keep everything]\n' }); }
+          return;
+        }
+      }
       if (actor.isThread) {
         const pipe = type === 'stdout' ? actor.stdoutPipe : actor.stderrPipe;
         if (pipe) { threadEvent(actor, { event: type, data: text }); return; }
@@ -1108,7 +1120,11 @@ self.onmessage = async ev => {
           let target;
           try { target = new URL(data.url); } catch { throw error('EINVAL', 'Invalid registry URL.'); }
           if (target.username || target.password) throw error('EINVAL', 'Registry URLs must not embed credentials.');
-          if (!relay.some(base => { try { return data.url.startsWith(base) || new URL(base).origin === target.origin; } catch { return false; } })) throw error('ENOTCAPABLE', 'Registry is not managed by the host: ' + target.origin);
+          /* Compare the normalised URL (dot segments resolved). Outside a base,
+           * only a remote registry's own origin is accepted (tarball hosts);
+           * never the host page's origin, whose other pages carry its cookies. */
+          const pageOrigin = typeof networkConfig?.registries?.pageOrigin === 'string' ? networkConfig.registries.pageOrigin : null;
+          if (!relay.some(base => { try { return target.href.startsWith(base) || (target.origin !== pageOrigin && new URL(base).origin === target.origin); } catch { return false; } })) throw error('ENOTCAPABLE', 'Registry is not managed by the host: ' + target.origin);
           const method = String(data.method || 'GET').toUpperCase();
           if (method !== 'GET' && method !== 'HEAD') throw error('EINVAL', 'Registry relay only reads packages.');
           const headers = {};
@@ -1283,7 +1299,7 @@ self.onmessage = async ev => {
                 if (!message.includeDependencies && path.split('/').includes('node_modules')) continue;
                 if (path !== '/project' && !path.startsWith('/project/')) continue;
                 total += fileSize(entry);
-                if (total > 64 * 1024 * 1024) throw error('EFBIG', 'Checkpoint exceeds 64 MiB. Select fewer paths.');
+                if (total > 384 * 1024 * 1024) throw error('EFBIG', 'Checkpoint exceeds 384 MiB. Select fewer paths.');
                 selected[path] = entry;
                 let parent = path.slice(0, path.lastIndexOf('/'));
                 while (parent.startsWith('/project/')) { selected[parent] = { d: true }; parent = parent.slice(0, parent.lastIndexOf('/')); }

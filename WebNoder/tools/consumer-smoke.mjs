@@ -76,6 +76,9 @@ export async function consumerSmoke({ keep = false } = {}) {
     const specifiers = Object.keys(pkg.exports).filter(k => k !== './package.json').map(k => k === '.' ? 'webnoder' : 'webnoder/' + k.slice(2));
     fs.writeFileSync(probe, `const out = {};
 for (const s of ${JSON.stringify(specifiers)}) { try { out[s] = Object.keys(await import(s)).length; } catch (e) { out[s] = 'ERROR ' + e.message; } }
+/* The kernel entries must expose the named API, not just a default (NTF-138). */
+for (const s of ['webnoder', 'webnoder/kernel']) { try { const m = await import(s); if (typeof m.create !== 'function') out[s] = 'ERROR no named export create'; } catch (e) { out[s] = 'ERROR ' + e.message; } }
+try { const { createRequire } = await import('node:module'); const required = createRequire(import.meta.url)('webnoder/kernel'); if (typeof required.create !== 'function') out['require(webnoder/kernel)'] = 'ERROR no create'; else out['require(webnoder/kernel)'] = Object.keys(required).length; } catch (e) { out['require(webnoder/kernel)'] = 'ERROR ' + e.message; }
 let deep = 'allowed';
 try { await import('webnoder/o/embed/http-adapter.mjs'); } catch (e) { deep = e.code; }
 console.log(JSON.stringify({ out, deep }));`);

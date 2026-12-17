@@ -122,7 +122,7 @@
     const relay = bases.filter(base => registries.relay === true
       || (registries.relay !== false && (typeof credentials === 'function' || staticCredentials[base] || new URL(base).origin === hostOrigin)));
     return {
-      runtime: { default: defaultRegistry, scopes, relay, lock: Boolean(registries.lock) },
+      runtime: { default: defaultRegistry, scopes, relay, lock: Boolean(registries.lock), pageOrigin: hostOrigin },
       bases,
       credentials: typeof credentials === 'function' ? credentials : null,
       staticCredentials,
@@ -376,14 +376,14 @@
      *   previewOrigin   base or wildcard/template origin (e.g. 'https://*.preview.example.com')
      *   previewSessionId optional identifier for {id} / * preview subdomain labels
      *   autostart       boot immediately (default true)
-     *   bootTimeoutMs   boot-handshake deadline in ms (default 600000); lower it
+     *   bootTimeoutMs   boot-handshake deadline in ms (default 120000); lower it
      *                   to fail fast when a strict host CSP blocks the bootstrap
      */
     constructor(options = {}) {
       this._options = options;
       this._bootTimeoutMs = Number.isFinite(Number(options.bootTimeoutMs)) && Number(options.bootTimeoutMs) > 0
         ? Math.min(Math.floor(Number(options.bootTimeoutMs)), 2147483647)
-        : 600000;
+        : 120000;
       this._files = toFileMap(options.files);
       this._listeners = new Map();
       this._ports = new Set();
@@ -945,13 +945,16 @@
       const href = target.href;
       let base = null;
       for (const candidate of reg.runtime.relay) if (href.startsWith(candidate) && (!base || candidate.length > base.length)) base = candidate;
-      /* Tarballs may live elsewhere on the registry's origin (Artifactory,
-       * Nexus); they are fetched, but credentials only go under the base. */
-      const sameOriginBase = base || reg.runtime.relay.find(candidate => new URL(candidate).origin === target.origin) || null;
-      if (!sameOriginBase) throw codedError('ENOTCAPABLE', 'Registry request outside the configured registries: ' + target.origin);
+      const sameOriginAsPage = Boolean(reg.hostOrigin && target.origin === reg.hostOrigin);
+      /* Tarballs may live elsewhere on a remote registry's origin (Artifactory,
+       * Nexus); they are fetched without credentials. On this page's own origin
+       * only paths under a configured registry base are reachable: anything else
+       * would let workspace code read the host application's authenticated
+       * pages with the user's cookies (confused deputy, NTF-135). */
+      const sameOriginBase = base || (sameOriginAsPage ? null : reg.runtime.relay.find(candidate => new URL(candidate).origin === target.origin)) || null;
+      if (!sameOriginBase) throw codedError('ENOTCAPABLE', 'Registry request outside the configured registries: ' + (sameOriginAsPage ? target.origin + target.pathname : target.origin));
       const method = String(message.method || 'GET').toUpperCase();
       if (method !== 'GET' && method !== 'HEAD') throw codedError('EINVAL', 'Registry relay only reads packages.');
-      const sameOriginAsPage = reg.hostOrigin && target.origin === reg.hostOrigin;
       const send = async refresh => {
         const auth = base ? await this._registryHeaders(base, href, refresh) : {};
         const headers = { ...(message.headers || {}), ...auth };
@@ -1325,13 +1328,15 @@
       await this._whenRunnable();
       if (this._commands.size) throw Object.assign(new Error('Wait for pending terminal commands before taking a workspace checkpoint.'), { code: 'ERR_WORKSPACE_BUSY' });
       const snapshot = await this._requestHost({ type: 'workspace-snapshot', paths, includeDependencies });
-      return global.WebNoderWorkspaceStore.createBackup(snapshot.files);
+      /* Backups taken through the kernel use the largest budget, so a
+       * workspace the runtime accepted can be saved (NTF-093). */
+      return global.WebNoderWorkspaceStore.createBackup(snapshot.files, { limits: 'max' });
     }
 
     async restoreWorkspace(backup) {
       if (this._destroyed) throw codedError('ERR_KERNEL_DESTROYED', 'This kernel instance was destroyed.');
       if (this._frame || !['idle', 'stopped'].includes(this._state)) throw Object.assign(new Error('Restore requires an idle or stopped kernel. Stop writers first.'), { code: 'ERR_WORKSPACE_BUSY' });
-      const verified = await global.WebNoderWorkspaceStore.validateBackup(backup);
+      const verified = await global.WebNoderWorkspaceStore.validateBackup(backup, { limits: 'max' });
       if (this._destroyed || this._frame) throw Object.assign(new Error('Kernel started during restore.'), { code: 'ERR_WORKSPACE_BUSY' });
       this._files = toFileMap(verified.files);
       return { files: Object.keys(this._files).length, checksum: verified.checksum };

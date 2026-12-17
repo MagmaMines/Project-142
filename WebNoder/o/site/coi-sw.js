@@ -952,6 +952,11 @@ async function previewResponse(request, port, path, options = {}) {
   if (options.claimId) claimPreviewClient(options.claimId, port, client.id || null);
   const body = ['GET', 'HEAD'].includes(request.method) ? undefined : new Uint8Array(await request.arrayBuffer());
   const reqHeaders = Object.fromEntries(request.headers);
+  /* A /__webnoder_preview__/ request is same-origin with the IDE, so the
+   * browser attached the IDE origin's real cookies (HttpOnly SSO sessions
+   * included). Project code must only ever see its own virtual jar (NTF-140).
+   * Subdomain previews are their own origin: their cookies are the app's. */
+  if (!options.isSubdomain) delete reqHeaders.cookie;
   await loadCookieState();
   const jarCookies = swGetCookieHeader(port, path);
   if (jarCookies) reqHeaders.cookie = reqHeaders.cookie ? reqHeaders.cookie + '; ' + jarCookies : jarCookies;

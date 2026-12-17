@@ -9,6 +9,9 @@
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), cross-origin-isolated=*
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
+  Content-Security-Policy: frame-ancestors 'self'
+  X-Frame-Options: SAMEORIGIN
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
 
 /index.html
   Cache-Control: public, max-age=0, must-revalidate

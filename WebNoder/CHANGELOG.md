@@ -2,6 +2,49 @@
 
 Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 
+## Unreleased
+
+### Security
+
+- Registry relays never treat arbitrary page-origin URLs as registry URLs;
+  URLs are normalised before the prefix check (frame kernel, SDK and worker).
+- `createRegistryProxy` signs tarball ids with HMAC (`tarballSecret`) and
+  refuses unsigned or altered ids.
+- The cross-tab service-worker preview runs only on loopback hosts, and
+  service-worker previews no longer forward the IDE's cookies.
+- `createOidcAuth` caps pending logins (`maxPendingLogins`, default 10 000) in
+  their own store, so anonymous `/login` traffic cannot sign users out.
+- The `crypto.subtle` AES-GCM fallback is real AES-GCM (IV, AAD, tag checks);
+  ECDH rejects public keys that are not on the curve.
+- Hosted responses send `frame-ancestors 'self'`, `X-Frame-Options` and HSTS.
+
+### SDK
+
+- **Breaking (default):** `bootTimeoutMs` defaults to 2 minutes instead of 10.
+- `import { create } from 'webnoder/kernel'` and `require('webnoder/kernel')`
+  return the named API.
+- `createWorkspaceBackup`, `restoreWorkspace` and `WorkspaceStore` accept
+  workspaces up to 384 MiB (256 MiB per file, 40 000 entries).
+  `createBackup`/`validateBackup` accept `{ limits }`.
+
+### Runtime
+
+- `process.version` is `v22.22.3+webnoder`; semver ranges such as `>=18` now
+  match.
+- Streams decode each `setEncoding` stream separately (base64/hex carry).
+- Large outputs are delivered in full (rate-limited) instead of truncated.
+- Shell: POSIX field splitting and `"$@"`, tilde expansion, parameter
+  operators (`${V:-x}`, `${V%.*}`, `${#V}` …), full `$(( ))` arithmetic,
+  comments, `let`, `NAME+=`, `trap … EXIT`, `test`/`[`/`[[` with `-a -o ( )`.
+- Utilities: a real `sed` (addresses, ranges, hold space, labels, BRE/ERE,
+  `-i[SUFFIX]`), `find` expressions and `-exec`, `grep -o -A -B -C -m -x -L`,
+  `sort -t -k -h -V`, `cut -c`, `xargs -0 -n -I -d`, `env -i -u`,
+  `head -n -N`, `tail -n +N`, `ls -t -r -S -d`, `stat -c`, `date +FORMAT`,
+  `printf %b %q`, new `tac`, `rev`, `paste`, `yes`, `readlink`.
+- **Breaking:** unknown options to `ls cat wc grep sort uniq cut tr tee du
+  mkdir rm cp mv ln sed stat` are errors (as in coreutils) instead of being
+  ignored; piped `ls` prints one plain name per line.
+
 ## 3.0.0-rc.6
 
 ### SDK behaviour changes
