@@ -61,11 +61,11 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
 | 3 | Runtime part 1: `o/runtime/worker-runtime.js` lines 1–13,000 | **done**: NTF-173–199 (2 S2). Lines 1–2,922 and the security-relevant blocks read line by line; the rest mapped by section and checked with about 300 Node-vs-runtime probes. Browser confirmation of NTF-173 and 178 moves to session 5 |
 | 4 | Runtime part 2: `worker-runtime.js` 13,000–end; `frame-kernel.js`, `preview-bridge.js`, `stream-kit.js`, installer, other runtime files | **done**: NTF-200–222 (3 S2). `preview-bridge.js`, `api.js`, compat data, `o/netlify.toml` read in full; the rest by security-relevant reading, section map and about 400 probes. The ranges still to read line by line are listed in the session-4 method note and move to session 5, with browser confirmation of NTF-213 and 215 |
 | 5 | **Changed by the owner to a fix session** ("fix everything"). The IDE audit and browser confirmations move to session 6 | **done**: 18 findings fixed (16 fully, NTF-204 and NTF-205 partly), each with regression tests in `WebNoder/test/needtofix-fixes.test.mjs`; see the session-5 summary |
-| 6 | **Fix session, continued** (owner: "push session 5, then start session 6"). The original session-6 audit scope (tests, licensing material, competitor review, final ranking) and the IDE/browser confirmations are deferred | **done**: 17 findings fixed and 6 partly fixed, 2 new findings (NTF-223 open, NTF-224 fixed); see the session-6 summary |
+| 6 | **Fix session, continued** (owner: "push session 5, then start session 6"). The original session-6 audit scope (tests, licensing material, competitor review, final ranking) and the IDE/browser confirmations are deferred | **done**: 17 findings fixed and 6 partly fixed, 3 new findings (NTF-223 and NTF-225 open, NTF-224 fixed); see the session-6 summary |
 
 ## Summary (updated each session)
 
-### After session 6 (fix session): 33 of 224 findings fully fixed, 8 partly (sessions 5 and 6)
+### After session 6 (fix session): 33 of 225 findings fully fixed, 8 partly (sessions 5 and 6)
 
 Fixed in session 6, each with a regression test in `WebNoder/test/needtofix-fixes.test.mjs` (or the named test file):
 
@@ -81,7 +81,7 @@ Partly fixed (each **Status** line says what is left):
 - NTF-049: hosted HMR needs a separate preview origin (second domain); design recorded.
 - NTF-061: CI now runs the acceptance matrix in branded Chrome and Edge and in WebKit on macOS (evidence-only until green). Real Safari, Android, touch and small viewports need devices.
 
-Verification at the end of the session: `npm test` 682 tests, 681 passing (the one failure is the README browser snapshot, which needs fresh CI browser evidence for the rebuilt SDK and is refreshed after the push), differential 137/137, full framework matrix 43/43 after the `exports` change, `check`, `typecheck`, `check-docs` and every `--check` tool clean.
+Verification at the end of the session: `npm test` 682/682 after the browser evidence was refreshed from CI run 50022622485 (Chromium 159 and Firefox 159 14/14 on the current SDK; WebKit not green, NTF-225), differential 137/137, full framework matrix 43/43 after the `exports` change, `check`, `typecheck`, `check-docs` and every `--check` tool clean.
 
 Not fixed yet: NTF-223 (`process.nextTick` ordering), the remaining shell gaps of NTF-204/205 (`awk`, `od`, `pushd`/`popd`, `alias`, brace expansion, arrays, `(( ))`, `$'…'`), NTF-093's `WebNoderArchive` limits, and the S3/S4 backlog.
 
@@ -1236,7 +1236,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-061 · No browser evidence for branded browsers, mobile, touch or real Safari
 - **Severity:** S2 · **Category:** BROWSER / COMP
-- **Status:** 🟡 partly fixed in session 6. New CI job `branded-browsers` runs the full acceptance matrix in stable Google Chrome and Microsoft Edge (`WEBNODER_BROWSER_CHANNEL`, supported by `test/browser/helpers/launch.cjs` and recorded as `channel` in the matrix report) and in WebKit on macOS, uploading `browser-{chrome,msedge,webkit-macos}-results`. It is `continue-on-error` until each entry has passed once, and its results are not merged into the README table. BROWSER_SUPPORT.md documents it. Still open (needs devices or a device cloud, owner item): real Safari on macOS/iOS, Android Chrome, touch input, small viewports.
+- **Status:** 🟡 partly fixed in session 6. New CI job `branded-browsers` runs the full acceptance matrix in stable Google Chrome and Microsoft Edge (`WEBNODER_BROWSER_CHANNEL`, supported by `test/browser/helpers/launch.cjs` and recorded as `channel` in the matrix report) and in WebKit on macOS, uploading `browser-{chrome,msedge,webkit-macos}-results`. It is `continue-on-error` until each entry has passed once, and its results are not merged into the README table. BROWSER_SUPPORT.md documents it. First run (50022622485, `7bb13cd`): Chrome 159.0.8154.107 and Edge 159.0.4402.55 14/14; WebKit on macOS 12/14 (see NTF-225). Still open (needs devices or a device cloud, owner item): real Safari on macOS/iOS, Android Chrome, touch input, small viewports.
 - **Where:** `BROWSER_SUPPORT.md:3-5,211-212`; `README.md:37-46`
 - **What:**
   - All evidence is from headless Linux Playwright builds (Chromium 158, Firefox 159, WebKit 27.2).
@@ -2826,3 +2826,10 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 - **Where:** `o/runtime/worker-runtime.js` `NetSocket` connect paths (`this.emit('error',e);this.destroy(e);`, while `destroy(err)` also emits `'error'` when listeners exist).
 - **What:** `net.connect(80, 'example.com').on('error', …)` saw two `ENOTSUP` events; Node emits one (checked against Node 22.22.3 with a refused loopback port).
 - **Why it matters:** Retry and error-counting logic runs twice, for example reconnect loops that schedule two retries per failure.
+
+#### NTF-225 · WebKit acceptance runs fail intermittently (kernel boot and relay timeouts)
+- **Severity:** S2 · **Category:** BROWSER (found in session 6 from CI)
+- **Status:** open. Until a 14/14 run, the README lists no WebKit row for the current SDK (BROWSER_SUPPORT.md has the run history).
+- **Where:** CI job `Runtime acceptance (webkit)` and `branded-browsers` (webkit-macos), runs 50008255296, 50022609560, 50022622485.
+- **What:** Every WebKit run since `e0d417d` has failed some suites, and different ones each time: `sdk-api-contract` and `recovery` with "The kernel frame did not report back within 120 s", `sql-example` with a terminal locator timeout, `sync-process` with a relay sync child `ETIMEDOUT`. The same suites pass in other runs on the same commit. The failures predate the session-6 runtime changes (`e0d417d` failed 5 suites), and Chromium, Firefox, Chrome and Edge are 14/14 on the same SDK.
+- **Why it matters:** Safari users run on this engine. An intermittent kernel-boot timeout looks like a hang, and the support claim had to be removed from the README.

@@ -44,9 +44,8 @@ groups, not a subjective quality rating.
 
 | Engine | Tested version | Verified groups | Result |
 | --- | --- | --- | --- |
-| <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 158.0.8127.0 | ★★★★★★★★ | 14/14 acceptance suites passed |
+| <img src="docs/browser-logos/chromium.png" width="40" height="40" alt="Chromium logo"> | **Chromium** 159.0.8154.6 | ★★★★★★★★ | 14/14 acceptance suites passed |
 | <img src="docs/browser-logos/firefox.png" width="40" height="40" alt="Firefox logo"> | **Firefox** 159.0 | ★★★★★★★★ | 14/14 acceptance suites passed |
-| <img src="docs/browser-logos/webkit.png" width="40" height="40" alt="WebKit logo"> | **WebKit** 27.2 | ★★★★★★★★ | 14/14 acceptance suites passed |
 
 The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL
 persistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;

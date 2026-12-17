@@ -27,7 +27,8 @@ here instead of repeating counts.
   49555196219 (`7abe55a`, 12/12), 49557336220 (`87a8fb5`, 12/12), 49585219718
   (`ee89f36`, 14/14 with the new `sdk-embed` and `sdk-api-contract` suites),
   49587440856 (`456c002`, 14/14), 49600804856 (`b3f664f`, 14/14 with
-  lockfile-pinned framework installs), 49747505409 (`fdc26f6`, 14/14).
+  lockfile-pinned framework installs), 49747505409 (`fdc26f6`, 14/14),
+  50022622485 (`7bb13cd`, 14/14; recorded in BROWSER_TEST_RESULTS.json).
   Failure 49302906235 (`12a9e47`, loading suite) was a test race, not a
   runtime fault. The IDE's static markup already said "Ready" before boot had
   defined `window.WebNoder`. The IDE now says "Starting…" until the runtime is
@@ -51,6 +52,20 @@ here instead of repeating counts.
   COOP/COEP, so the IDE's designed one-time isolation reload destroyed the page
   during the first axe pass. All 11 runtime suites passed in that run. The suite
   now serves the deployment headers and asserts `crossOriginIsolated`.
+- **WebKit since `e0d417d`: not green, so the README lists no WebKit row for
+  the current SDK.** Each run fails different suites, and different ones
+  from run to run: 50008255296 (`e0d417d`, before the session-6 runtime
+  changes): `sdk-api-contract`, `http-socket`, `sql-example`, `recovery`,
+  `starter`; 50022609560 (`7bb13cd`): `sdk-api-contract` (kernel frame did not
+  report within 120 s; the run was then cancelled); 50022622485 (`7bb13cd`):
+  `sql-example` (terminal locator timeout) and `sync-process` (relay sync
+  child `ETIMEDOUT`), 12/14. WebKit on macOS in the new `branded-browsers` job
+  (50022622485): 12/14, `sdk-api-contract` and `recovery` with the same
+  kernel-boot timeout. Diagnosing this intermittent WebKit kernel-boot and
+  relay timeout is open work; WebKit returns to the table after a 14/14 run.
+- **Branded browsers (first run 50022622485, `7bb13cd`, same SDK):** Google
+  Chrome 159.0.8154.107 and Microsoft Edge 159.0.4402.55 passed 14/14 on
+  Linux. These are evidence-only and are not merged into the README table.
 - **Synchronous child processes on Safari (new at `1a48dec`):** WebKit's kernel
   frame cannot carry a SharedArrayBuffer (see below). But the workers it
   creates share memory with each other: the engine probe's `workerShare.direct`
