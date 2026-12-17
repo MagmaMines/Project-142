@@ -47,6 +47,8 @@ if (import.meta.hot) {
   /* Disable the IDE's live-reload full refresh so the only update path left is
    * Vite's own HMR websocket through the preview bridge. */
   await page.addInitScript(() => { try { localStorage.setItem('webnoder-live-reload', '0'); } catch {} });
+  // Same-origin (service-worker) preview is opt-in per browser (NTF-034); this harness tests exactly that path.
+  await page.addInitScript(() => { try { localStorage.setItem('webnoder-same-origin-preview', 'on'); } catch {} });
   const log = (...a) => console.log('[e2e]', ...a);
   page.on('pageerror', error => log('pageerror:', String(error).slice(0, 300)));
   const consoleLines = [];

@@ -32,7 +32,7 @@ test('deployment stages the IDE, SDK and example from verified artifacts', () =>
   assert.match(rootToml, /NODE_VERSION = "22"/, 'the deploy pins Node 22');
   const published = path.join(root, config.publish);
   const files = fs.readdirSync(published).sort();
-  assert.deepEqual(files, ['_headers', '_redirects', 'coi-sw.js', 'docs', 'examples', 'index.html', 'o']);
+  assert.deepEqual(files, ['.well-known', '_headers', '_redirects', 'coi-sw.js', 'docs', 'examples', 'index.html', 'o']);
   for (const file of publishedFiles) assert.ok(fs.existsSync(path.join(published, file)), file + ' is deployed');
   assert.deepEqual(checkHeaders(), [], 'o/site/_headers is generated from netlify.toml and current');
   assert.ok(fs.statSync(path.join(published, 'index.html')).size > 6_000_000, 'the published HTML carries the runtime');

@@ -18,6 +18,8 @@ const baselinePath = path.join(root, 'o/compat/framework-matrix.json');
 /* Each profile installs its own dependency tree and then runs a smoke script
  * inside the worker runtime. The script must return a string; a rejection or a
  * thrown error is recorded verbatim. */
+/* Versions are read from node_modules on disk: like Node, the runtime refuses
+ * require('<pkg>/package.json') when a package's "exports" do not list it. */
 const profiles = [
   {
     name: 'express',
@@ -57,7 +59,7 @@ const profiles = [
         if (invalid.status !== 400) throw new Error('invalid JSON did not return 400');
         const alive = await probe(server.port, '/hello?name=still-alive');
         if (alive.status !== 200) throw new Error('server stopped after invalid JSON');
-        return 'express ' + require('express/package.json').version + ' served GET, JSON/form/text POST and invalid-JSON 400; remained alive';
+        return 'express ' + JSON.parse(require('fs').readFileSync('/project/node_modules/express/package.json', 'utf8')).version + ' served GET, JSON/form/text POST and invalid-JSON 400; remained alive';
       } finally {
         await new Promise(resolve => server.close(resolve));
       }
@@ -75,7 +77,7 @@ const profiles = [
       await once(server, 'listening');
       const response = await probe(server.port, '/koa');
       await new Promise(resolve => server.close(resolve));
-      return 'koa ' + require('koa/package.json').version + ' served ' + response.status + ' ' + JSON.parse(response.body).path;
+      return 'koa ' + JSON.parse(require('fs').readFileSync('/project/node_modules/koa/package.json', 'utf8')).version + ' served ' + response.status + ' ' + JSON.parse(response.body).path;
     })()`,
   },
   {
@@ -88,7 +90,7 @@ const profiles = [
       const port = fastify.server.address().port;
       const response = await probe(port, '/hello');
       await fastify.close();
-      return 'fastify ' + require('fastify/package.json').version + ' served ' + response.status + ' ' + JSON.parse(response.body).ok;
+      return 'fastify ' + JSON.parse(require('fs').readFileSync('/project/node_modules/fastify/package.json', 'utf8')).version + ' served ' + response.status + ' ' + JSON.parse(response.body).ok;
     })()`,
   },
   {
@@ -100,7 +102,7 @@ const profiles = [
       app.get('/hello', c => c.json({ ok: true, path: c.req.path }));
       const response = await app.fetch(new Request('http://localhost/hello'));
       const body = await response.json();
-      return 'hono ' + require('hono/package.json').version + ' answered ' + response.status + ' ' + body.path;
+      return 'hono ' + JSON.parse(require('fs').readFileSync('/project/node_modules/hono/package.json', 'utf8')).version + ' answered ' + response.status + ' ' + body.path;
     })()`,
   },
   {
@@ -122,7 +124,7 @@ const profiles = [
       const { renderToString } = require('@vue/server-renderer');
       const html = await renderToString(createSSRApp({ render: () => h('p', null, 'webnoder') }));
       if (!html.includes('webnoder')) throw new Error('unexpected markup ' + html);
-      return 'vue ' + require('vue/package.json').version + ' rendered ' + html;
+      return 'vue ' + JSON.parse(require('fs').readFileSync('/project/node_modules/vue/package.json', 'utf8')).version + ' rendered ' + html;
     })()`,
   },
   {
@@ -135,7 +137,7 @@ const profiles = [
       const render = require('preact-render-to-string');
       const html = render(h('section', null, 'webnoder'));
       if (!html.includes('webnoder')) throw new Error('unexpected markup ' + html);
-      return 'preact ' + require('preact/package.json').version + ' rendered ' + html;
+      return 'preact ' + JSON.parse(require('fs').readFileSync('/project/node_modules/preact/package.json', 'utf8')).version + ' rendered ' + html;
     })()`,
   },
   {
@@ -146,7 +148,7 @@ const profiles = [
       const { compile } = require('svelte/compiler');
       const compiled = compile('<h1 class="hero">hello {name}</h1>', { generate: 'client' });
       if (!compiled.js || !compiled.js.code.includes('hello')) throw new Error('compiler produced no markup');
-      return 'svelte ' + require('svelte/package.json').version + ' compiled ' + compiled.js.code.length + ' bytes';
+      return 'svelte ' + JSON.parse(require('fs').readFileSync('/project/node_modules/svelte/package.json', 'utf8')).version + ' compiled ' + compiled.js.code.length + ' bytes';
     })()`,
   },
   {
@@ -156,7 +158,7 @@ const profiles = [
     smoke: `(async () => {
       const vite = require('vite');
       if (typeof vite.createServer !== 'function' || typeof vite.build !== 'function') throw new Error('vite API is incomplete');
-      return 'vite ' + require('vite/package.json').version + ' loaded ' + Object.keys(vite).length + ' exports';
+      return 'vite ' + JSON.parse(require('fs').readFileSync('/project/node_modules/vite/package.json', 'utf8')).version + ' loaded ' + Object.keys(vite).length + ' exports';
     })()`,
   },
   {
@@ -169,7 +171,7 @@ const profiles = [
       await server.start();
       const response = await probe(server.info.port, '/h');
       await server.stop();
-      return 'hapi ' + require('@hapi/hapi/package.json').version + ' served ' + response.status + ' ' + response.body;
+      return 'hapi ' + JSON.parse(require('fs').readFileSync('/project/node_modules/@hapi/hapi/package.json', 'utf8')).version + ' served ' + response.status + ' ' + response.body;
     })()`,
   },
   {
@@ -180,7 +182,7 @@ const profiles = [
       const parsed = z.object({ name: z.string(), port: z.number().int() }).parse({ name: 'webnoder', port: 4000 });
       const rejected = z.object({ name: z.string() }).safeParse({ name: 7 }).success;
       if (rejected) throw new Error('zod accepted an invalid payload');
-      return 'zod ' + require('zod/package.json').version + ' parsed ' + JSON.stringify(parsed);
+      return 'zod ' + JSON.parse(require('fs').readFileSync('/project/node_modules/zod/package.json', 'utf8')).version + ' parsed ' + JSON.stringify(parsed);
     })()`,
   },
   {
@@ -207,7 +209,7 @@ const profiles = [
       io.close();
       await new Promise(resolve => server.close(resolve));
       const handshake = JSON.parse(response.body.slice(response.body.indexOf('{')));
-      return 'socket.io ' + require('socket.io/package.json').version + ' handshake sid=' + (handshake.sid ? 'yes' : 'no') + ' status=' + response.status;
+      return 'socket.io ' + JSON.parse(require('fs').readFileSync('/project/node_modules/socket.io/package.json', 'utf8')).version + ' handshake sid=' + (handshake.sid ? 'yes' : 'no') + ' status=' + response.status;
     })()`,
   },
   {
@@ -233,7 +235,7 @@ const profiles = [
       });
       const code = result.code.replace(/\\s+/g, ' ').trim();
       if (!code.includes('createElement')) throw new Error('babel did not transform JSX: ' + code);
-      return 'babel ' + require('@babel/core/package.json').version + ' transformed JSX';
+      return 'babel ' + JSON.parse(require('fs').readFileSync('/project/node_modules/@babel/core/package.json', 'utf8')).version + ' transformed JSX';
     })()`,
   },
   {
@@ -243,7 +245,7 @@ const profiles = [
       const postcss = require('postcss');
       const plugin = { postcssPlugin: 'smoke', Declaration: declaration => { if (declaration.prop === 'color') declaration.value = 'blue'; } };
       const result = await postcss([plugin]).process('.a { color: red }', { from: '/project/style.css' });
-      return 'postcss ' + require('postcss/package.json').version + ' produced ' + JSON.stringify(result.css);
+      return 'postcss ' + JSON.parse(require('fs').readFileSync('/project/node_modules/postcss/package.json', 'utf8')).version + ' produced ' + JSON.stringify(result.css);
     })()`,
   },
   {
@@ -252,7 +254,7 @@ const profiles = [
     smoke: `(async () => {
       const sass = require('sass');
       const result = sass.compileString('$colour: red; .a { color: $colour; }');
-      return 'sass ' + require('sass/package.json').version + ' compiled ' + JSON.stringify(result.css.trim());
+      return 'sass ' + JSON.parse(require('fs').readFileSync('/project/node_modules/sass/package.json', 'utf8')).version + ' compiled ' + JSON.stringify(result.css.trim());
     })()`,
   },
   {
@@ -266,7 +268,7 @@ const profiles = [
         .option('name', { type: 'string' })
         .parse();
       if (argv.port !== 3000) throw new Error('yargs did not coerce --port: ' + argv.port);
-      return 'yargs ' + require('yargs/package.json').version + ' parsed port=' + argv.port + ' name=' + argv.name;
+      return 'yargs ' + JSON.parse(require('fs').readFileSync('/project/node_modules/yargs/package.json', 'utf8')).version + ' parsed port=' + argv.port + ' name=' + argv.name;
     })()`,
   },
   {
@@ -278,7 +280,7 @@ const profiles = [
       const chalk = load.default && typeof load.default.red === 'function' ? load.default : load;
       const text = chalk.red('webnoder');
       if (typeof text !== 'string' || !chalk.hex('#00ff00')) throw new Error('chalk surface is incomplete');
-      return 'chalk ' + require('chalk/package.json').version + ' styled ' + JSON.stringify(text) + ' at level ' + chalk.level;
+      return 'chalk ' + JSON.parse(require('fs').readFileSync('/project/node_modules/chalk/package.json', 'utf8')).version + ' styled ' + JSON.stringify(text) + ' at level ' + chalk.level;
     })()`,
   },
   {
@@ -291,7 +293,7 @@ const profiles = [
       fs.writeFileSync('/project/smoke/.env', 'GREETING=hello\\nPORT=8080\\n');
       const result = dotenv.config({ path: '/project/smoke/.env' });
       if (process.env.GREETING !== 'hello') throw new Error('dotenv did not populate process.env');
-      return 'dotenv ' + require('dotenv/package.json').version + ' loaded ' + JSON.stringify(result.parsed);
+      return 'dotenv ' + JSON.parse(require('fs').readFileSync('/project/node_modules/dotenv/package.json', 'utf8')).version + ' loaded ' + JSON.stringify(result.parsed);
     })()`,
   },
   {
@@ -398,7 +400,7 @@ const profiles = [
       if (!html.includes('/assets/') || !js) throw new Error('Vite did not emit an HTML entry and JS asset: '+JSON.stringify(assets));
       const bundle = fs.readFileSync(root + '/build/assets/'+js,'utf8');
       if (!bundle.includes('WebNoder Vite React') || !bundle.includes('createRoot')) throw new Error('React JSX/app entry missing from bundle');
-      return 'vite '+vite.version+' + React '+require('react/package.json').version+' production bundle emitted '+js+' with JSX and createRoot';
+      return 'vite '+vite.version+' + React '+JSON.parse(require('fs').readFileSync('/project/node_modules/react/package.json', 'utf8')).version+' production bundle emitted '+js+' with JSX and createRoot';
     })()`,
   },
   {
@@ -420,7 +422,7 @@ const profiles = [
         const module = await probe(port, '/src/main.jsx');
         if (page.status !== 200 || !page.body.includes('/@vite/client')) throw new Error('React dev HTML failed: '+page.status);
         if (module.status !== 200 || !module.body.includes('React dev smoke') || !module.body.includes('react-dom')) throw new Error('React JSX transform failed: '+module.status+' '+module.body.slice(0,180));
-        return 'vite '+vite.version+' + React '+require('react/package.json').version+' dev HTTP '+page.status+' HTML, '+module.status+' JSX module with React imports';
+        return 'vite '+vite.version+' + React '+JSON.parse(require('fs').readFileSync('/project/node_modules/react/package.json', 'utf8')).version+' dev HTTP '+page.status+' HTML, '+module.status+' JSX module with React imports';
       } finally { await server.close(); }
     })()`,
   },
@@ -505,7 +507,7 @@ const profiles = [
       const result = await postcss([tailwind()]).process('@import "tailwindcss";', { from: '/project/smoke/tw4/app.css' });
       const missing = ['.flex', '.bg-red-500', '.p-4', '.text-center'].filter(c => !result.css.includes(c));
       if (missing.length) throw new Error('utilities missing from the compiled CSS: ' + missing.join(' '));
-      return 'tailwind ' + require('tailwindcss/package.json').version + ' compiled ' + result.css.length + ' bytes with flex, bg-red-500, p-4, text-center';
+      return 'tailwind ' + JSON.parse(require('fs').readFileSync('/project/node_modules/tailwindcss/package.json', 'utf8')).version + ' compiled ' + result.css.length + ' bytes with flex, bg-red-500, p-4, text-center';
     })()`,
   },
   {
@@ -521,7 +523,7 @@ const profiles = [
       mocha.addFile('/project/smoke/suite.spec.js');
       let passes = 0, fails = 0;
       const failures = await new Promise(resolve => { const runner = mocha.run(resolve); runner.on('pass', () => passes++); runner.on('fail', () => fails++); });
-      return 'mocha ' + require('mocha/package.json').version + ' passes=' + passes + ' fails=' + fails + ' failures=' + failures;
+      return 'mocha ' + JSON.parse(require('fs').readFileSync('/project/node_modules/mocha/package.json', 'utf8')).version + ' passes=' + passes + ' fails=' + fails + ' failures=' + failures;
     })()`,
   },
   {
@@ -531,7 +533,7 @@ const profiles = [
     smoke: `(async () => {
       const stylelint = require('stylelint');
       const result = await stylelint.lint({ code: 'a{color:red}', config: { rules: { 'color-named': 'never' } } });
-      return 'stylelint ' + require('stylelint/package.json').version + ' warnings=' + result.results[0].warnings.length;
+      return 'stylelint ' + JSON.parse(require('fs').readFileSync('/project/node_modules/stylelint/package.json', 'utf8')).version + ' warnings=' + result.results[0].warnings.length;
     })()`,
   },
   {
@@ -552,7 +554,7 @@ const profiles = [
       await new Promise(resolve => setTimeout(resolve, 1200));
       await watcher.close();
       if (!seen.includes('change:/project/smoke/watch/a.txt')) throw new Error('no change event: ' + seen.join(','));
-      return 'chokidar ' + require('chokidar/package.json').version + ' events=' + seen.join(' ');
+      return 'chokidar ' + JSON.parse(require('fs').readFileSync('/project/node_modules/chokidar/package.json', 'utf8')).version + ' events=' + seen.join(' ');
     })()`,
   },
   {
@@ -573,7 +575,7 @@ const profiles = [
       const { ESLint } = require('eslint');
       const eslint = new ESLint({ overrideConfigFile: true, overrideConfig: [{ rules: { 'no-unused-vars': 'error' } }] });
       const [result] = await eslint.lintText('const a = 1;');
-      return 'eslint ' + require('eslint/package.json').version + ' messages=' + result.messages.length;
+      return 'eslint ' + JSON.parse(require('fs').readFileSync('/project/node_modules/eslint/package.json', 'utf8')).version + ' messages=' + result.messages.length;
     })()`,
   },
   {
@@ -584,7 +586,7 @@ const profiles = [
       const postcss = require('postcss');
       const tailwind = require('tailwindcss');
       const result = await postcss([tailwind({ content: [], theme: {}, plugins: [] })]).process('@tailwind base;@tailwind utilities;', { from: undefined });
-      return 'tailwind ' + require('tailwindcss/package.json').version + ' compiled css=' + result.css.length + ' bytes';
+      return 'tailwind ' + JSON.parse(require('fs').readFileSync('/project/node_modules/tailwindcss/package.json', 'utf8')).version + ' compiled css=' + result.css.length + ' bytes';
     })()`,
   },
   /* --- the rows below are the "hard" framework set. They existed only as
@@ -615,7 +617,7 @@ const profiles = [
       process.env.NODE_ENV = 'development';
       process.env.NEXT_TELEMETRY_DISABLED = '1';
       const next = require('next');
-      const version = require('next/package.json').version;
+      const version = JSON.parse(require('fs').readFileSync('/project/node_modules/next/package.json', 'utf8')).version;
       /* The platform binding is deliberately NOT installed: resolution must
        * land on the wasm twin, which is the whole JS-only-fallback contract. */
       const resolved = require.resolve('@next/swc-linux-x64-gnu');
@@ -673,7 +675,7 @@ const profiles = [
       const response = await probe(port, '/');
       await app.close();
       if (!String(response.body).includes('NEST_SMOKE_OK')) throw new Error('nest answered ' + response.status + ': ' + String(response.body).slice(0, 200));
-      return 'nestjs ' + require('@nestjs/core/package.json').version + ' served ' + response.status + ' ' + String(response.body).trim() + ' (express adapter)';
+      return 'nestjs ' + JSON.parse(require('fs').readFileSync('/project/node_modules/@nestjs/core/package.json', 'utf8')).version + ' served ' + response.status + ' ' + String(response.body).trim() + ' (express adapter)';
     })()`,
   },
   {
@@ -700,7 +702,7 @@ const profiles = [
       server.close();
       const body = String(response.body);
       if (!body.includes('NUXT_SMOKE_OK')) throw new Error('nuxt answered ' + response.status + ' without the marker: ' + body.slice(0, 300));
-      return 'nuxt ' + require('nuxt/package.json').version + ' dev-rendered the app.vue page';
+      return 'nuxt ' + JSON.parse(require('fs').readFileSync('/project/node_modules/nuxt/package.json', 'utf8')).version + ' dev-rendered the app.vue page';
     })()`,
   },
   {
@@ -719,7 +721,7 @@ const profiles = [
       const fs = require('fs');
       const html = fs.readFileSync('/project/dist/index.html', 'utf8');
       if (!html.includes('ASTRO_SMOKE_OK')) throw new Error('dist/index.html missing the marker: ' + html.slice(0, 200));
-      return 'astro ' + require('astro/package.json').version + ' built dist/index.html (' + html.length + ' bytes)';
+      return 'astro ' + JSON.parse(require('fs').readFileSync('/project/node_modules/astro/package.json', 'utf8')).version + ' built dist/index.html (' + html.length + ' bytes)';
     })()`,
   },
   {
@@ -792,7 +794,7 @@ const profiles = [
       })();
       const html = await renderApplication((context) => bootstrapApplication(AppComponent, { providers: [provideZonelessChangeDetection()] }, context), { document: '<!doctype html><html><body><app-root></app-root></body></html>' });
       if (!String(html).includes('ANGULAR_SMOKE_OK')) throw new Error('angular rendered no marker: ' + String(html).slice(0, 200));
-      return 'angular ' + require('@angular/core/package.json').version + ' server-rendered a standalone component';
+      return 'angular ' + JSON.parse(require('fs').readFileSync('/project/node_modules/@angular/core/package.json', 'utf8')).version + ' server-rendered a standalone component';
     })()`,
   },
 ];

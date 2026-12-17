@@ -21,7 +21,7 @@ test('NTF-137: the same-origin service-worker preview tab is limited to loopback
   const page = indexHtml();
   const body = /function canUseSwCrossTab\(\) \{([^]*?)\n  \}/.exec(page);
   assert.ok(body, 'canUseSwCrossTab exists');
-  assert.match(body[1], /isLoopbackHost\(\)\s*&&/);
+  assert.match(body[1], /isLoopbackHost\(\)\s*&&\s*sameOriginPreviewOptIn\(\)\s*&&/);
   assert.match(page, /function swPreviewEnabled\(\) \{[^}]*return canUseSwCrossTab\(\);/);
 });
 
@@ -238,4 +238,215 @@ test('NTF-204: sed, grep, sort, cut and coreutils flags behave like GNU', async 
   await rt.run('mkdir -p /project/ntf204 && touch /project/ntf204/a /project/ntf204/b');
   assert.equal(await out('ls /project/ntf204 | wc -l'), '2\n', 'piped ls prints one name per line');
   await rt.run('rm -rf /project/ntf204');
+});
+
+test('NTF-041: AsyncLocalStorage keeps concurrent contexts isolated across async boundaries', async () => {
+  const rt = loadRuntime();
+  rt.FS['/project/ntf041.js'] = { m: Date.now(), c: `
+const { AsyncLocalStorage, AsyncResource } = require('async_hooks');
+const fs = require('fs');
+const als = new AsyncLocalStorage();
+const seen = [];
+const mark = (what, id) => seen.push(what + ':' + id + '=' + als.getStore());
+async function* gen() { yield 1; await new Promise(r => setTimeout(r, 1)); yield 2; }
+async function handler(id, delay) {
+  await new Promise(r => setTimeout(r, delay)); mark('await', id);
+  try { await Promise.reject(new Error(id)); } catch { mark('catch', id); } finally { mark('finally', id); }
+  for await (const v of gen()) mark('for-await' + v, id);
+  await new Promise(r => setTimeout(() => { mark('timer', id); r(); }, 1));
+  await new Promise(r => setImmediate(() => { mark('immediate', id); r(); }));
+  await new Promise(r => process.nextTick(() => { mark('tick', id); r(); }));
+  await new Promise(r => fs.readFile(__filename, () => { mark('fs', id); r(); }));
+  mark('bound', id + '>' + AsyncResource.bind(() => als.getStore())());
+}
+Promise.all([als.run('A', () => handler('A', 6)), als.run('B', () => handler('B', 1))]).then(() => {
+  mark('outside', '-');
+  const bad = seen.filter(e => { const [k, v] = e.split('='); return !k.endsWith(':-') && !k.endsWith(':' + v) && !k.includes('>' + v); });
+  console.log(seen.length + ' ' + (bad.join(',') || 'ok') + ' ' + seen.find(e => e.startsWith('outside')));
+});
+` };
+  const { stdout } = await rt.run('node /project/ntf041.js');
+  assert.equal(stdout, '21 ok outside:-=undefined\n');
+});
+
+test('NTF-041: the await rewrite keeps stack columns, identifiers named await and microtask order', async () => {
+  const rt = loadRuntime();
+  rt.FS['/project/ntf041b.js'] = { m: Date.now(), c: [
+    'const o = { await: 1 }; const order = [];',
+    'async function f() { await null; const v = await Promise.resolve(o.await); throw new Error("at " + v); }',
+    'async function a() { order.push("a1"); await null; order.push("a2"); await null; order.push("a3"); }',
+    'Promise.resolve().then(() => order.push("p1")).then(() => order.push("p2")).then(() => order.push("p3"));',
+    'a(); f().catch(e => console.log(e.stack.split("\\n")[1].trim(), order.join(" ")));',
+  ].join('\n') };
+  const { stdout } = await rt.run('node /project/ntf041b.js');
+  // Column 82 (`new Error`) is the position in the file itself, as Node reports it, not in the rewritten code.
+  assert.equal(stdout, 'at f (/project/ntf041b.js:2:82) a1 p1 a2 p2 a3 p3\n');
+});
+
+import { buildSbom, validateSbom, licenseEntry, purlFor } from '../tools/sbom.mjs';
+
+test('NTF-016: the SBOM lists every shipped third-party component, deterministically', () => {
+  const inventory = JSON.parse(fs.readFileSync(new URL('../third_party/components.json', import.meta.url), 'utf8'));
+  const a = buildSbom(), b = buildSbom();
+  assert.deepEqual(a, b, 'same tree, same SBOM (no wall-clock data)');
+  assert.deepEqual(validateSbom(a), []);
+  assert.equal(a.metadata.timestamp, undefined);
+  assert.equal(buildSbom({ timestamp: '2026-01-01T00:00:00Z' }).metadata.timestamp, '2026-01-01T00:00:00Z');
+  for (const c of inventory.components) {
+    const entry = a.components.find(x => x['bom-ref'] === 'component:' + c.id);
+    assert.ok(entry, c.id);
+    assert.equal(entry.version, c.version);
+  }
+  const wasm = a.components.find(x => x['bom-ref'] === 'component:brotli-wasm');
+  assert.equal(wasm.hashes[0].content, inventory.components.find(c => c.id === 'brotli-wasm').binaries[0].sha256);
+  assert.ok(wasm.components.some(x => x.purl === 'pkg:cargo/brotli@5.0.0'));
+  assert.deepEqual(licenseEntry('MIT'), [{ license: { id: 'MIT' } }]);
+  assert.deepEqual(licenseEntry('MIT AND Zlib'), [{ expression: 'MIT AND Zlib' }]);
+  assert.equal(purlFor({ source: 'https://www.npmjs.com/package/@xterm/xterm/v/5.5.0' }), 'pkg:npm/%40xterm/xterm@5.5.0');
+  assert.equal(purlFor({ source: 'https://github.com/golang/go/blob/go1.23.12/LICENSE' }), 'pkg:github/golang/go@go1.23.12');
+});
+
+test('NTF-016: release candidates get Sigstore-signed provenance and SBOM attestations', () => {
+  const workflow = fs.readFileSync(new URL('../../.github/workflows/release-candidate.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /permissions:\n\s+contents: read\n\s+id-token: write\n\s+attestations: write/);
+  const attests = [...workflow.matchAll(/uses: actions\/attest@v\d+\n\s+with:\n((?:\s{10}.+\n)+)/g)].map(m => m[1]);
+  assert.equal(attests.length, 2, 'provenance and SBOM attestations');
+  for (const block of attests) assert.match(block, /subject-checksums: WebNoder\/dist\/webnoder-candidate\/SHA256SUMS/);
+  assert.ok(attests.some(block => /sbom-path: WebNoder\/dist\/webnoder-candidate\/webnoder\.cdx\.json/.test(block)));
+  assert.ok(attests.some(block => !/sbom-path|predicate/.test(block)), 'one attestation is plain SLSA build provenance');
+  assert.match(workflow, /SOURCE_DATE_EPOCH="\$\(git log -1 --format=%ct\)"/);
+  assert.match(workflow, /sha256sum --check --strict SHA256SUMS/);
+});
+
+test('NTF-034: same-origin preview is opt-in per browser and enforced where the IDE answers the service worker', () => {
+  const page = indexHtml();
+  // The flag is origin localStorage, never workspace settings (an imported workspace must not enable it).
+  assert.match(page, /function sameOriginPreviewOptIn\(\) \{\s*try \{ return localStorage\.getItem\(SAME_ORIGIN_PREVIEW_KEY\) === 'on'; \}/);
+  assert.doesNotMatch(page, /settings\.sameOriginPreview/);
+  // The relay refuses project output unless same-origin preview is allowed.
+  const relay = /if \(data\.type !== 'webnoder-sw-http'\) return;([^]*?)Promise\.resolve\(\)\.then\(\(\) => virtualFetch/.exec(page);
+  assert.ok(relay, 'service-worker relay handler exists');
+  assert.match(relay[1], /if \(!canUseSwCrossTab\(\)\) \{\s*reply\.postMessage\(\{ status: 403/);
+  // The opt-in checkbox exists only on loopback hosts, with the warning.
+  assert.match(page, /if \(isLoopbackHost\(\)\) \{\s*const originRow = make\('label', 'settings-row'\)/);
+  assert.match(page, /can read every workspace stored in this browser/);
+});
+
+test('NTF-022/023: the deployment publishes an RFC 9116 security.txt pointing at private vulnerability reporting', async () => {
+  const { publishedFiles } = await import('../tools/stage-site.mjs');
+  assert.ok(publishedFiles.includes('.well-known/security.txt'), 'security.txt is part of the published allowlist');
+  const text = fs.readFileSync(new URL('../o/site/.well-known/security.txt', import.meta.url), 'utf8');
+  const fields = text.split('\n').filter(line => line && !line.startsWith('#')).map(line => line.split(/:\s(.+)/));
+  for (const [name] of fields) assert.match(name, /^(Contact|Expires|Policy|Preferred-Languages|Canonical|Encryption|Acknowledgments|Hiring)$/, 'known RFC 9116 field ' + name);
+  const contacts = fields.filter(([name]) => name === 'Contact').map(([, value]) => value);
+  assert.equal(contacts[0], 'https://github.com/MagmaMines/Project-142/security/advisories/new');
+  const expires = fields.filter(([name]) => name === 'Expires');
+  assert.equal(expires.length, 1, 'exactly one Expires field');
+  const when = Date.parse(expires[0][1]);
+  // This fails on purpose once the file is stale: refresh Expires (at most a year ahead) and redeploy.
+  assert.ok(when > Date.now(), 'security.txt has expired; refresh its Expires date');
+  assert.ok(when - Date.now() < 366 * 864e5, 'RFC 9116 recommends Expires less than a year ahead');
+  const policy = fs.readFileSync(new URL('../SECURITY.md', import.meta.url), 'utf8');
+  assert.match(policy, /security\/advisories\/new/);
+  assert.match(fs.readFileSync(new URL('../../.github/SECURITY.md', import.meta.url), 'utf8'), /WebNoder\/SECURITY\.md/);
+});
+
+test('NTF-206: package "exports" resolve like Node 22 (key order, null and specific patterns, traversal, .mts/.cts)', async () => {
+  const { initToolchain } = await import('./helpers/runtime.mjs');
+  // A private runtime: init resets the file system of the shared cached one.
+  const rt = await initToolchain(loadRuntime({ keep: true }));
+  const json = value => JSON.stringify(value);
+  const files = {
+    'node_modules/ord/package.json': json({ name: 'ord', exports: { default: './d.js', node: './n.js' } }),
+    'node_modules/ord/d.js': "module.exports = 'd';", 'node_modules/ord/n.js': "module.exports = 'n';",
+    'node_modules/brw/package.json': json({ name: 'brw', exports: { browser: './b.js', node: './n.js', default: './d.js' } }),
+    'node_modules/brw/b.js': "module.exports = 'b';", 'node_modules/brw/n.js': "module.exports = 'n';", 'node_modules/brw/d.js': "module.exports = 'd';",
+    'node_modules/pat/package.json': json({ name: 'pat', exports: { './*': './*.js', './internal/*': null, './features/*.js': './feat/*.js' } }),
+    'node_modules/pat/a.js': "module.exports = 'pat-a';", 'node_modules/pat/internal/x.js': "module.exports = 'leak';",
+    'node_modules/pat/feat/f.js': "module.exports = 'feat-f';",
+    'node_modules/trav/package.json': json({ name: 'trav', exports: { './*': './dist/*' } }),
+    'node_modules/trav/dist/ok.js': "module.exports = 'trav-ok';", 'node_modules/trav/secret.js': "module.exports = 'leak';",
+    'node_modules/hid/package.json': json({ name: 'hid', exports: { '.': './i.js' } }),
+    'node_modules/hid/i.js': "module.exports = 'hid';", 'node_modules/hid/deep.js': "module.exports = 'leak';",
+    'node_modules/imp/package.json': json({ name: 'imp', exports: { import: './e.mjs' } }),
+    'node_modules/imp/e.mjs': "export default 'esm-only';",
+    'm206/package.json': json({ name: 'm206' }),
+    'm206/m.mts': "const v: string = 'mts-esm'; export default v;",
+    'c206/package.json': json({ name: 'c206', type: 'module' }),
+    'c206/c.cts': "const v: string = 'cts-cjs'; module.exports = v;",
+    'c206/t.ts': "const v: string = 'ts-in-module'; export default v;",
+    'p206.cjs': `const out = {};
+for (const s of ['ord', 'brw', 'pat/a', 'pat/internal/x', 'pat/features/f.js', 'trav/ok.js', 'trav/../secret.js', 'hid', 'hid/deep.js']) {
+  try { out[s] = require(s); } catch (e) { out[s] = e.code; }
+}
+out.cts = require('./c206/c.cts');
+console.log(JSON.stringify(out));`,
+    'p206.mjs': "import imp from 'imp'; import t from './c206/t.ts'; const m = await import('./m206/m.mts'); console.log(JSON.stringify({ imp, mts: m.default, t }));",
+  };
+  rt.evaluate(`(() => { const fs = CORE.module.createRequire('/project/index.js')('fs'); const files = ${JSON.stringify(files)};
+    for (const [f, c] of Object.entries(files)) { const t = '/project/' + f; fs.mkdirSync(t.slice(0, t.lastIndexOf('/')), { recursive: true }); fs.writeFileSync(t, c); } })()`);
+  // Expected values are Node 22.22.3's output for the same tree.
+  assert.deepEqual(JSON.parse((await rt.run('cd /project && node p206.cjs')).stdout), {
+    ord: 'd', brw: 'n', 'pat/a': 'pat-a', 'pat/internal/x': 'ERR_PACKAGE_PATH_NOT_EXPORTED', 'pat/features/f.js': 'feat-f',
+    'trav/ok.js': 'trav-ok', 'trav/../secret.js': 'ERR_INVALID_MODULE_SPECIFIER', hid: 'hid', 'hid/deep.js': 'ERR_PACKAGE_PATH_NOT_EXPORTED', cts: 'cts-cjs',
+  });
+  assert.deepEqual(JSON.parse((await rt.run('cd /project && node p206.mjs')).stdout), { imp: 'esm-only', mts: 'mts-esm', t: 'ts-in-module' });
+});
+
+test('NTF-048: the IDE warns before a Next.js production build (direct or through a package script)', async () => {
+  const vm = await import('node:vm');
+  const source = /\n  function nextBuildMemoryNotice\(command\) \{[^]*?\n  \}\n/.exec(indexHtml());
+  assert.ok(source, 'nextBuildMemoryNotice exists');
+  const scripts = { build: 'next build', dev: 'next dev', 'build:css': 'tailwindcss -o out.css' };
+  const sandbox = { state: { files: { '/project/package.json': { c: JSON.stringify({ scripts }) } } } };
+  vm.runInNewContext(source[0] + '\nthis.notice = nextBuildMemoryNotice;', sandbox);
+  for (const command of ['npx next build', 'next build --debug', 'npm run build', 'pnpm build', 'yarn build', 'cd app && next build'])
+    assert.match(sandbox.notice(command), /3\.5 GB/, command);
+  for (const command of ['npm run dev', 'npm run build:css', 'next dev', 'npm install next', 'echo nextbuild'])
+    assert.equal(sandbox.notice(command), '', command);
+  assert.match(indexHtml(), /const memoryNotice = nextBuildMemoryNotice\(command\); if \(memoryNotice\) term\.writeln/);
+});
+
+test('NTF-061: the browser launcher can run the suites in branded Chrome/Edge, and CI does', async () => {
+  const { createRequire } = await import('node:module');
+  const { browserChannel } = createRequire(import.meta.url)('./browser/helpers/launch.cjs');
+  assert.equal(browserChannel({}), '');
+  assert.equal(browserChannel({ WEBNODER_BROWSER_CHANNEL: 'chrome' }), 'chrome');
+  assert.equal(browserChannel({ WEBNODER_BROWSER_CHANNEL: 'msedge-beta' }), 'msedge-beta');
+  assert.throws(() => browserChannel({ WEBNODER_BROWSER: 'firefox', WEBNODER_BROWSER_CHANNEL: 'chrome' }), /chromium only/);
+  assert.throws(() => browserChannel({ WEBNODER_BROWSER_CHANNEL: 'opera' }), /must be chrome or msedge/);
+  const workflow = fs.readFileSync(new URL('../../.github/workflows/runtime-verify.yml', import.meta.url), 'utf8');
+  const job = workflow.slice(workflow.indexOf('\n  branded-browsers:'));
+  for (const entry of ['channel: chrome', 'channel: msedge', 'os: macos-latest, browser: webkit']) assert.ok(job.includes(entry), entry);
+  assert.match(job, /WEBNODER_BROWSER_CHANNEL: \$\{\{ matrix\.channel \}\}/);
+});
+
+test('NTF-077: run("node server.js") resolves after the entry runs while the server keeps serving', async () => {
+  const rt = loadRuntime({ keep: true });
+  rt.FS['/project/srv077.js'] = { c: "require('http').createServer((q, s) => s.end('hi077')).listen(3077, () => console.log('listening'));", m: Date.now() };
+  const first = await Promise.race([rt.run('node /project/srv077.js'), new Promise(resolve => setTimeout(() => resolve('pending'), 10000))]);
+  assert.notEqual(first, 'pending', 'the foreground server command resolved');
+  assert.equal(first.code, 0);
+  const second = await rt.run(`node -e "require('http').get('http://localhost:3077/', r => { let b = ''; r.on('data', d => b += d); r.on('end', () => console.log(b)); })"`);
+  assert.equal(second.stdout, 'hi077\n', 'the server is still serving');
+});
+
+test('NTF-046: static build output is previewable with `npx serve <dir>` (there is no `webnoder build`)', async () => {
+  const rt = loadRuntime({ keep: true });
+  await rt.run('mkdir -p /project/dist046 && echo "<h1>built046</h1>" > /project/dist046/index.html');
+  assert.equal((await rt.run('cd /project && npx serve dist046 --port 5046 &')).code, 0);
+  const got = await rt.run(`node -e "require('http').get('http://localhost:5046/', r => { let b = ''; r.on('data', d => b += d); r.on('end', () => console.log(r.statusCode, b.trim())); })"`);
+  assert.equal(got.stdout, '200 <h1>built046</h1>\n');
+  const report = fs.readFileSync(new URL('../FRAMEWORK_COMPATIBILITY_REPORT.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(report, /`webnoder build` output/);
+});
+
+test('NTF-224: a failed net.connect emits exactly one error (ENOTSUP, ECONNREFUSED, ENOENT)', async () => {
+  const rt = loadRuntime({ keep: true });
+  rt.FS['/project/e224.js'] = { c: `
+const net = require('net'); const counts = {};
+for (const [name, socket] of [['external', net.connect(80, 'example.com')], ['refused', net.connect(4999, '127.0.0.1')], ['unix', net.connect('/project/nope224.sock')]])
+  socket.on('error', e => { counts[name] = (counts[name] || []).concat(e.code); });
+setTimeout(() => { console.log(JSON.stringify(counts)); process.exit(0); }, 500);`, m: Date.now() };
+  assert.deepEqual(JSON.parse((await rt.run('node /project/e224.js')).stdout), { external: ['ENOTSUP'], refused: ['ECONNREFUSED'], unix: ['ENOENT'] });
 });

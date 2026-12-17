@@ -97,14 +97,18 @@ test('an isolated browser unlocks all Web-mode capabilities', () => {
   assert.equal(rows['TLS, raw TCP/UDP, unmapped native addons'], undefined, 'TCP/UDP is not misreported as unavailable');
 });
 
-test('an active service worker unlocks cross-tab preview on both localhost and served origins', () => {
-  const local = byName(load({ hostname: '127.0.0.1', swController: true }).sandbox.probeCapabilities());
-  assert.equal(local['Open a preview in another tab (service worker)'].ok, true);
-  assert.match(local['Open a preview in another tab (service worker)'].detail, /__webnoder_preview__/);
-  assert.match(local['Framework dev servers (Vite, Next.js, Nuxt)'].detail, /HMR/);
+test('same-origin preview tabs need loopback, an active service worker and the opt-in (NTF-034)', () => {
+  const optedIn = byName(load({ hostname: '127.0.0.1', swController: true, stored: { 'webnoder-same-origin-preview': 'on' } }).sandbox.probeCapabilities());
+  assert.equal(optedIn['Open a preview in another tab (service worker)'].ok, true);
+  assert.match(optedIn['Open a preview in another tab (service worker)'].detail, /__webnoder_preview__/);
+  assert.match(optedIn['Framework dev servers (Vite, Next.js, Nuxt)'].detail, /HMR/);
 
-  const hosted = byName(load({ hostname: 'ide.example.test', swController: true }).sandbox.probeCapabilities());
-  assert.equal(hosted['Open a preview in another tab (service worker)'].ok, true);
+  const local = byName(load({ hostname: '127.0.0.1', swController: true }).sandbox.probeCapabilities());
+  assert.equal(local['Open a preview in another tab (service worker)'].ok, false, 'off until the developer opts in');
+  assert.match(local['Open a preview in another tab (service worker)'].detail, /Editor settings/);
+
+  const hosted = byName(load({ hostname: 'ide.example.test', swController: true, stored: { 'webnoder-same-origin-preview': 'on' } }).sandbox.probeCapabilities());
+  assert.equal(hosted['Open a preview in another tab (service worker)'].ok, false, 'hosted sites never serve previews on the IDE origin');
   assert.match(hosted['Open a preview in another tab (service worker)'].detail, /__webnoder_preview__/);
 });
 

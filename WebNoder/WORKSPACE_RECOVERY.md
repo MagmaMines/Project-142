@@ -42,7 +42,17 @@ console.log(committed.revision); // retain this for the next save
 `restoreWorkspace` is allowed only on an idle/stopped kernel, validates the
 backup before changing files, and replaces its in-memory workspace. Stop
 writers and restart/reinstall deliberately; it does not hot-replace a live DB.
-`WebNoderKernel.create({ files: verified.backup.files })` is another boot path.
+Another boot path is to validate the stored backup and pass its files to a new
+kernel. `validateBackup` resolves to the backup itself, so use its `files`:
+
+```js
+const verified = await WebNoderKernel.validateBackup(saved.backup);
+const kernel = WebNoderKernel.create({ files: verified.files });
+```
+
+Never boot from a property that might be missing: `files: undefined` starts the
+default empty project, and a checkpoint saved from it would replace the last
+good generation.
 
 `createWorkspaceBackup({ paths: ['/project/data.sqlite'] })` selects a subset
 and includes parent directories. Paths must exist and be normalized absolute

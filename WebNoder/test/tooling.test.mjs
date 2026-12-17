@@ -62,6 +62,16 @@ test('release candidate packaging includes integrity and explicit commercial blo
     for (const [hash, file] of entries) {
       assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(out, file))).digest('hex'), hash, file);
     }
+    /* NTF-016: a CycloneDX SBOM ships in every candidate, is checksummed, and
+     * binds the SHA-256 of every other checksummed file. */
+    const sbom = JSON.parse(fs.readFileSync(path.join(out, 'webnoder.cdx.json'), 'utf8'));
+    assert.equal(sbom.bomFormat, 'CycloneDX');
+    assert.equal(sbom.specVersion, '1.5');
+    assert.ok(entries.some(([, file]) => file === 'webnoder.cdx.json'), 'SBOM is in SHA256SUMS');
+    const boundFiles = new Map(sbom.components.filter(c => c.type === 'file').map(c => [c.name, c.hashes[0].content]));
+    for (const [hash, file] of entries) if (file !== 'webnoder.cdx.json') assert.equal(boundFiles.get(file), hash, 'SBOM binds ' + file);
+    assert.match(status, /webnoder\.cdx\.json \(CycloneDX 1\.5/);
+    assert.match(status, /gh attestation verify/);
     const sdk = path.join(out, 'sdk');
     const manifest = JSON.parse(fs.readFileSync(path.join(sdk, 'package.json')));
     assert.equal(manifest.private, true);

@@ -144,9 +144,13 @@ not also print the same chunks from stdout/stderr events unless desired.
   `(( … ))`, arrays, `select`) fails with an explicit error; brace expansion
   and `$'…'` stay literal as in POSIX `sh`. Run that logic in a `node` script.
 - Serialize foreground terminal commands. The SDK is not a full PTY.
-- `run('npm run dev &')` / `run('node server.cjs &')` starts a supported
-  background command and returns control. A foreground server command may
-  never resolve while serving normally.
+- `run('node server.js')` resolves once the entry file has been evaluated and
+  its startup work (pending fs calls, referenced timers, kernel calls) has
+  settled. Listening servers, stdio and IPC do not keep it pending, so the
+  server keeps serving while you run further commands. Tool CLIs that keep
+  startup work running (watchers, dev servers such as `npm run dev`) can stay
+  pending: append `&` (`run('npm run dev &')`) or do not await them, and use
+  `waitForServer(port)` as the readiness signal.
 - `sendInput(text)` forwards stdin byte for byte; send a newline when submitting a line. It throws `ERR_KERNEL_STOPPED` (or `ERR_KERNEL_DESTROYED`) when the kernel is not running instead of dropping the input. Like Node, a command reading stdin (a readline prompt, or `'data'` listeners on `process.stdin`) keeps running until it gets its input, closes the reader or exits, so `run()` resolves after the answer. Piped input (`echo x | node app.js`) ends with EOF.
 - `npm install` keeps the versions an existing `package-lock.json` (v2/v3)
   pins while they still satisfy `package.json`, as npm does, so a project with
@@ -183,7 +187,7 @@ mounted.destroy();
 | --- | --- |
 | `http(input, init?)` | Promise `WebNoderHttpResponse`: `{ status, headers, bytes, body }`; status >=400 is not automatically rejected |
 | `httpJson(input, init?)` | Parses JSON; rejects HTTP status >=400 and invalid JSON |
-| `waitForServer(port, { path, timeoutMs, intervalMs, signal })` | Requires actual listen notification and a health response <500; a 404 counts as responsive, so choose a meaningful health path |
+| `waitForServer(port, { path, timeoutMs, intervalMs, signal })` | Requires actual listen notification and a health response <500; a 404 counts as responsive, so choose a meaningful health path. Defaults: `path` `'/'`, `timeoutMs` 180 000 (3 min), `intervalMs` 250 |
 | `mountPreview(iframe, { port, path, inspector })` | Promise `MountedPreviewHandle`; bridges app fetch/forms/assets/console/virtual sockets; do not set iframe.src to localhost |
 | `MountedPreviewHandle.reload(path?)` | Promise of the reloaded document/bridge |
 | `MountedPreviewHandle.destroy()` | Dispose preview listeners/sockets/inspector attachment; does not kill the server or erase files |

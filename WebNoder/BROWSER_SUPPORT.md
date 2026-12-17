@@ -208,5 +208,19 @@ one exists. Install or launch failures fail the job — there is no
 `continue-on-error` compatibility pass. Only inspected, retained results may
 change a README support claim.
 
+A separate `branded-browsers` job runs the same suite list in **stable Google
+Chrome** and **Microsoft Edge** (`WEBNODER_BROWSER_CHANNEL=chrome|msedge`, the
+real branded builds rather than Playwright's Chromium) and in **WebKit on
+macOS**, publishing `browser-chrome-results`, `browser-msedge-results` and
+`browser-webkit-macos-results`. Until each entry has passed once it is marked
+`continue-on-error` and reported as evidence only; its results are not merged
+into `BROWSER_TEST_RESULTS.json` and do not change the README table. Not
+covered by any automated run yet: Safari itself (macOS or iOS), Android
+Chrome, touch input and small viewports. Those need real devices or a device
+cloud (an open owner item).
+
+Run one locally with an installed branded browser:
+`WEBNODER_BROWSER_CHANNEL=chrome npm run e2e:browser-matrix -- --browser chromium`.
+
 Before broader claims, supplement the recorded headless Linux run with your
 target browsers, devices and long-running/memory-pressure conditions.

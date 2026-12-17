@@ -6,20 +6,32 @@ function browserName(env = process.env) {
   if (!engines.includes(name)) throw new Error('WEBNODER_BROWSER must be chromium, firefox, or webkit; got ' + name);
   return name;
 }
+/* WEBNODER_BROWSER_CHANNEL=chrome|msedge (and their -beta/-dev variants) runs
+ * the Chromium suites in the installed branded browser instead of Playwright's
+ * Chromium build, so CI evidence covers what enterprises deploy (NTF-061). */
+function browserChannel(env = process.env, name = browserName(env)) {
+  const channel = String(env.WEBNODER_BROWSER_CHANNEL || '').trim();
+  if (!channel) return '';
+  if (name !== 'chromium') throw new Error('WEBNODER_BROWSER_CHANNEL applies to chromium only; got ' + name);
+  if (!/^(?:chrome|msedge)(?:-beta|-dev|-canary)?$/.test(channel)) throw new Error('WEBNODER_BROWSER_CHANNEL must be chrome or msedge (optionally -beta, -dev, -canary); got ' + channel);
+  return channel;
+}
 async function launchBrowser() {
   const name = browserName();
-  let executablePath = process.env['WEBNODER_' + name.toUpperCase()];
-  if (name === 'chromium' && !executablePath) {
+  const channel = browserChannel(process.env, name);
+  let executablePath = channel ? '' : process.env['WEBNODER_' + name.toUpperCase()];
+  if (name === 'chromium' && !executablePath && !channel) {
     const fs = require('node:fs');
     const installed = playwright.chromium.executablePath();
     if (fs.existsSync(installed)) executablePath = installed;
     else executablePath = await (require('@sparticuz/chromium').default || require('@sparticuz/chromium')).executablePath();
   }
   const options = { headless: true };
-  if (executablePath) options.executablePath = executablePath;
+  if (channel) options.channel = channel;
+  else if (executablePath) options.executablePath = executablePath;
   if (name === 'chromium') options.args = ['--no-sandbox', '--disable-gpu', ...String(process.env.WEBNODER_CHROMIUM_EXTRA_ARGS || '').split(/\s+/).filter(Boolean)];
   const browser = await playwright[name].launch(options);
-  console.log('[browser] ' + name + ' ' + browser.version());
+  console.log('[browser] ' + name + (channel ? ' (' + channel + ')' : '') + ' ' + browser.version());
   if (process.env.WEBNODER_BROWSER_DIAG !== '0') forwardDiagnostics(browser);
   if (process.env.WEBNODER_EMULATE_SINGLE_IMPORT_MAP === '1') emulateSingleImportMap(browser);
   if (process.env.WEBNODER_EMULATE_PERSIST_PROMPT === '1') addInitScriptToAllContexts(browser, PERSIST_PROMPT_RULE);
@@ -260,4 +272,4 @@ async function typeInFrame(locator, text, { page, frame, delay = 20, attempts = 
   await page.keyboard.type(text, { delay });
 }
 
-module.exports = { browserName, launchBrowser, waitForIdeReady, visible, visibilityReport, laidOut, typeInFrame };
+module.exports = { browserName, browserChannel, launchBrowser, waitForIdeReady, visible, visibilityReport, laidOut, typeInFrame };

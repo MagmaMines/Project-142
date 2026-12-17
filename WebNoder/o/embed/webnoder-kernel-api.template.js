@@ -992,7 +992,7 @@
      * Polls a virtual URL until it answers (a dev server is up) or the deadline
      * passes. Resolves with the final response.
      */
-    async waitForServer(port, { path = '/', timeoutMs = 600000, intervalMs = 250, signal } = {}) {
+    async waitForServer(port, { path = '/', timeoutMs = 180000, intervalMs = 250, signal } = {}) {
       port = checkedPort(port); path = checkedPreviewPath(path);
       if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647 || !Number.isFinite(intervalMs) || intervalMs <= 0 || intervalMs > 2147483647) throw codedTypeError('ERR_OUT_OF_RANGE', 'waitForServer timeoutMs and intervalMs must be positive finite delays.');
       const deadline = Date.now() + timeoutMs;
@@ -1557,7 +1557,7 @@
       const policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; base-uri 'none'; object-src 'none'; form-action 'none'\">";
       const bridge = "window.onmessage=function(event){var port=event.ports[0];if(!port)return;port.onmessage=function(message){try{var out=pako.ungzip(message.data);port.postMessage(out,[out.buffer]);}catch(failure){port.postMessage({error:String(failure&&failure.message||failure)});}};port.start();};";
       frame.srcdoc = '<!doctype html><meta charset="utf-8">' + policy + '<script>' + BUILD.pako.replace(/<\/script/gi, '<\\/script') + '<\/script><script>' + bridge + '<\/script>';
-      const timer = setTimeout(() => { cleanup(); reject(codedError('ERR_ASSET_DECOMPRESS', 'The bundled decompressor did not answer within 600 s.')); }, 600000);
+      const timer = setTimeout(() => { cleanup(); reject(codedError('ERR_ASSET_DECOMPRESS', 'The bundled decompressor did not answer within 120 s.')); }, 120000);
       const cleanup = () => { clearTimeout(timer); try { frame.remove(); } catch {} };
       frame.addEventListener('load', () => {
         const pair = new MessageChannel();

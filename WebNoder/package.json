@@ -61,6 +61,7 @@
     "e2e:browser": "node test/browser/vite-hmr-e2e.cjs",
     "e2e:threads": "node test/browser/worker-threads-e2e.cjs",
     "release:candidate": "node tools/package-release.mjs",
+    "sbom": "node tools/sbom.mjs",
     "reports": "node tools/reports.mjs",
     "reports:fast": "node tools/reports.mjs --fast",
     "deploy:headers": "node tools/deploy-files.mjs"

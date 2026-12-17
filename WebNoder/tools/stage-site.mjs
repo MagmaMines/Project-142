@@ -10,6 +10,7 @@ export const publishedFiles = [
   "index.html",
   "coi-sw.js",
   "_headers",
+  ".well-known/security.txt",
   ...exampleFiles,
   "o/embed/kernel.mjs",
   "o/embed/webnoder-kernel.d.ts",
@@ -28,6 +29,8 @@ export function stageSite(destination = path.join(root, "dist/site")) {
     ["o/site/index.html", "index.html"],
     ["o/site/coi-sw.js", "coi-sw.js"],
     ["o/site/_headers", "_headers"],
+    // RFC 9116 security contact (NTF-022); refreshed before its Expires date.
+    ["o/site/.well-known/security.txt", ".well-known/security.txt"],
     ...exampleFiles.map(file => [file, file]),
     ["o/embed/kernel.mjs", "o/embed/kernel.mjs"],
     ["o/embed/webnoder-kernel.d.ts", "o/embed/webnoder-kernel.d.ts"],

@@ -5705,7 +5705,7 @@ function assertOkSourceMessage() {
       if (sourceLine === undefined) return undefined;
       let column = Number(match[3]);
       // Without the runtime's stack formatter (non-V8 hosts) line-1 columns still include the module wrapper.
-      if (lineNumber === 1 && !(Error.prepareStackTrace && Error.prepareStackTrace.name === 'prepareStackTrace' && v8StackColumnsCorrected)) column = mapLine1Column(file, column);
+      if (!(Error.prepareStackTrace && Error.prepareStackTrace.name === 'prepareStackTrace' && v8StackColumnsCorrected)) column = lineNumber === 1 ? mapLine1Column(file, column) : mapInsertedColumn(file, lineNumber, column);
       const source = assertFirstExpression(sourceLine, column - 1).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
       return source ? 'The expression evaluated to a falsy value:\n\n  ' + source + '\n' : undefined;
     }
@@ -5943,7 +5943,7 @@ class NetSocket extends Duplex {
       this.remoteAddress=undefined;this.remotePort=undefined;
       queueMicrotask(()=>{
         const server=NET_SERVERS.get(sockPath);
-        if(!server||!server.listening){if (kernelInfo && typeof kernelCall === 'function') { connectKernelNet(this, sockPath); return; } this.connecting=false;const code=FS[sockPath]?'ECONNREFUSED':'ENOENT';const e=netError(code,'connect '+code+' '+sockPath);this.emit('error',e);this.destroy(e);return;}
+        if(!server||!server.listening){if (kernelInfo && typeof kernelCall === 'function') { connectKernelNet(this, sockPath); return; } this.connecting=false;const code=FS[sockPath]?'ECONNREFUSED':'ENOENT';const e=netError(code,'connect '+code+' '+sockPath);this.destroy(e);if(!this.listenerCount('error'))this.emit('error',e);return;}
         const peer=new NetSocket({allowHalfOpen:server.allowHalfOpen});
         this._peer=peer;peer._peer=this;peer._server=server;server.connections++;
         peer.once('close',()=>{server.connections=Math.max(0,server.connections-1);});
@@ -5954,7 +5954,7 @@ class NetSocket extends Duplex {
     let port=first,host=typeof args[1]==='string'?args[1]:'127.0.0.1';
     if(first&&typeof first==='object'){host=first.host||first.hostname||'127.0.0.1';port=first.port;}
     this.remotePort=Number(port);this.remoteAddress=host||'127.0.0.1';
-    queueMicrotask(()=>{const h=String(this.remoteAddress).toLowerCase();if(!['127.0.0.1','localhost','::1','0.0.0.0'].includes(h)){this.connecting=false;const e=netError('ENOTSUP','Raw outbound TCP is unavailable in browser-only mode; only virtual loopback sockets are supported.');this.emit('error',e);this.destroy(e);return;}const server=NET_SERVERS.get(this.remotePort);if(!server||!server.listening){const httpServer=SERVERS.get(this.remotePort);if(httpServer&&httpServer.listening!==false){if(httpServer._isHttp2)attachVirtualHttp2Socket(this,httpServer);else attachRawHttpBridge(this,httpServer);return;}if (kernelInfo && typeof kernelCall === 'function') { connectKernelNet(this, this.remotePort); return; } this.connecting=false;const e=netError('ECONNREFUSED','connect ECONNREFUSED '+h+':'+this.remotePort);this.emit('error',e);this.destroy(e);return;}const peer=new NetSocket({allowHalfOpen:server.allowHalfOpen});this._peer=peer;peer._peer=this;peer._server=server;server.connections++;peer.once('close',()=>{server.connections=Math.max(0,server.connections-1);});peer.remoteAddress='127.0.0.1';peer.remotePort=this.localPort;peer.localPort=this.remotePort;this.localPort=server.port;this.connecting=false;server.emit('connection',peer);flushKernelNetWrites(this);this.emit('connect');});
+    queueMicrotask(()=>{const h=String(this.remoteAddress).toLowerCase();if(!['127.0.0.1','localhost','::1','0.0.0.0'].includes(h)){this.connecting=false;const e=netError('ENOTSUP','Raw outbound TCP is unavailable in browser-only mode; only virtual loopback sockets are supported.');this.destroy(e);if(!this.listenerCount('error'))this.emit('error',e);return;}const server=NET_SERVERS.get(this.remotePort);if(!server||!server.listening){const httpServer=SERVERS.get(this.remotePort);if(httpServer&&httpServer.listening!==false){if(httpServer._isHttp2)attachVirtualHttp2Socket(this,httpServer);else attachRawHttpBridge(this,httpServer);return;}if (kernelInfo && typeof kernelCall === 'function') { connectKernelNet(this, this.remotePort); return; } this.connecting=false;const e=netError('ECONNREFUSED','connect ECONNREFUSED '+h+':'+this.remotePort);this.destroy(e);if(!this.listenerCount('error'))this.emit('error',e);return;}const peer=new NetSocket({allowHalfOpen:server.allowHalfOpen});this._peer=peer;peer._peer=this;peer._server=server;server.connections++;peer.once('close',()=>{server.connections=Math.max(0,server.connections-1);});peer.remoteAddress='127.0.0.1';peer.remotePort=this.localPort;peer.localPort=this.remotePort;this.localPort=server.port;this.connecting=false;server.emit('connection',peer);flushKernelNetWrites(this);this.emit('connect');});
     return this;
   }
   write(chunk,encoding,cb){if(typeof encoding==='function'){cb=encoding;encoding=undefined;}if(!this.writable||this.destroyed){const e=netError('ERR_STREAM_WRITE_AFTER_END','write after end');if(cb)queueMicrotask(()=>cb(e));else this.emit('error',e);return false;}const data=typeof chunk==='string'?Buffer.from(chunk,encoding):Buffer.from(chunk);if(this.connecting){this._pendingWrites ||= [];const queued=this._pendingWrites.reduce((sum,item)=>sum+item.data.length,0);if(queued+data.length>8*1024*1024){this.destroy(netError('ENOBUFS','Pending virtual socket writes exceed 8 MiB.'));return false;}this._pendingWrites.push({data,cb});return true;}this.bytesWritten+=data.length;if(this._netPort){if(data.length>8*1024*1024){this.destroy(netError('EMSGSIZE','Virtual socket chunk exceeds 8 MiB.'));return false;}this._netPort.postMessage({type:'data',data});}if(this._peer&&!this._peer.destroyed){this._peer.bytesRead+=data.length;this._peer.push(data);}if(cb)queueMicrotask(()=>cb());return true;}
@@ -11205,6 +11205,10 @@ FsReadStream.prototype.close = function close(callback) {
 /* ---------- Node compatibility shims ----------
  * Small, dependency-free fills for APIs that common packages touch at import
  * time. Everything here is additive: a real implementation is never replaced. */
+/* The current async-context frame (see AsyncLocalStorage below). Declared
+ * with var at script level so the module loader, timers and the worker message
+ * entry point can reach it; installNodeCompatibilityShims fills in the API. */
+var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn };
 (function installNodeCompatibilityShims(){
   const define = (target, key, value) => { if (target && !(key in target)) target[key] = value; };
   const unsupported = (name, code = 'ERR_NOT_IMPLEMENTED') => { const error = new Error(name + ' is not available in the browser runtime.'); error.code = code; return error; };
@@ -11267,109 +11271,178 @@ FsReadStream.prototype.close = function close(callback) {
     return ERRNO_BY_NUMBER.get(Math.abs(Math.trunc(value)));
   };
 
-  /* async_hooks: AsyncLocalStorage with async-boundary propagation.
+  /* async_hooks: AsyncLocalStorage with Node's async-context semantics.
    *
-   * Node's AsyncLocalStorage propagates the store across await boundaries
-   * via V8's async-resource machinery. A browser has no such hook point, so
-   * the runtime patches Promise.prototype.then: every .then() captures the
-   * current ALS stack and restores it inside the callback. run() keeps the
-   * store on the stack until the callback's Promise resolves, so stores set
-   * inside async callbacks survive awaits. */
-  let __alsStack = [];
-  const __ALS_NO_RESTORE = Symbol('als-no-restore');
+   * The current async context is one immutable frame (ASYNC_CONTEXT.frame: a
+   * Map of AsyncLocalStorage -> store, or undefined for the root context).
+   * run()/exit() install a derived frame and restore the previous one
+   * synchronously when the callback returns, exactly like Node: the store
+   * never leaks into code that runs after run() returns. Async continuations
+   * get the frame that was current when they were SCHEDULED:
+   *   - Promise.prototype.then / catch / finally callbacks (patched below);
+   *   - queueMicrotask, process.nextTick, setTimeout/setInterval/setImmediate,
+   *     fs callbacks and AsyncResource scopes (captureAsyncContext());
+   *   - native `await` continuations: a browser exposes no hook into V8's
+   *     PromiseReactionJob, so the module loader rewrites `await E` to
+   *     `__webnoderAlsResume(__webnoderAlsCapture(), await E)`
+   *     (transformAsyncContextAwait), which re-installs the frame captured
+   *     before suspension. Stack columns are mapped back to the file.
+   * Two concurrent als.run() contexts therefore stay isolated across awaits,
+   * timers and I/O, as they do in Node. */
+  const __alsDerive = (als, store, remove) => {
+    const next = new Map(ASYNC_CONTEXT.frame || undefined);
+    if (remove) next.delete(als); else next.set(als, store);
+    return next.size ? next : undefined;
+  };
+  const __withFrame = (frame, fn, thisArg, args) => {
+    const previous = ASYNC_CONTEXT.frame;
+    ASYNC_CONTEXT.frame = frame;
+    try { return fn.apply(thisArg, args); }
+    finally { ASYNC_CONTEXT.frame = previous; }
+  };
   const __origThen = Promise.prototype.then;
-  Promise.prototype.then = function(onFulfilled, onRejected) {    const snapshot = __alsStack.slice();
-    const wrap = fn => {
-      if (typeof fn !== 'function') return fn;
-      return function(...cbArgs) {
-        const prev = __alsStack;
-        __alsStack = snapshot.slice();
-        let result;
-        try { result = fn.apply(this, cbArgs); }
-        catch (err) { __alsStack = prev; throw err; }
-        if (fn[__ALS_NO_RESTORE]) return result;
-        if (result && typeof result.then === 'function') {
-          return result.then(
-            v => { __alsStack = prev; return v; },
-            e => { __alsStack = prev; throw e; }
-          );
-        }
-        __alsStack = prev;
-        return result;
-      };
-    };
+  Promise.prototype.then = function then(onFulfilled, onRejected) {
+    const frame = ASYNC_CONTEXT.frame;
+    // Callbacks always install the captured frame (also the root frame), so a
+    // frame left behind by an earlier continuation never leaks into them.
+    const wrap = fn => typeof fn !== 'function' ? fn : function asyncContextThen(...cbArgs) { return __withFrame(frame, fn, this, cbArgs); };
     return __origThen.call(this, wrap(onFulfilled), wrap(onRejected));
   };
+  ASYNC_CONTEXT.capture = () => ASYNC_CONTEXT.frame;
+  ASYNC_CONTEXT.bind = fn => {
+    if (typeof fn !== 'function') return fn;
+    const frame = ASYNC_CONTEXT.frame;
+    return function asyncContextBound(...args) { return __withFrame(frame, fn, this, args); };
+  };
+  const __alsGlobal = (name, value) => Object.defineProperty(globalThis, name, { value, writable: false, enumerable: false, configurable: true });
+  __alsGlobal('__webnoderAlsCapture', () => ASYNC_CONTEXT.frame);
+  __alsGlobal('__webnoderAlsResume', (frame, value) => { ASYNC_CONTEXT.frame = frame; return value; });
+  /* `for await (x of it)`: the engine resumes the loop from an internal job,
+   * then reads result.done / result.value before running the body. Iterator
+   * results are re-wrapped so reading `done` re-installs the loop's frame, and
+   * next()/return() run in that frame (as Node calls them from the loop). A
+   * sync iterable is adapted like the engine's AsyncFromSyncIterator. */
+  __alsGlobal('__webnoderAlsForAwait', iterable => {
+    const frame = ASYNC_CONTEXT.frame;
+    if (iterable === null || iterable === undefined) return iterable;
+    const asyncMethod = iterable[Symbol.asyncIterator];
+    const syncMethod = asyncMethod == null ? iterable[Symbol.iterator] : undefined;
+    if (asyncMethod == null && typeof syncMethod !== 'function') return iterable; // the loop raises the TypeError
+    const wrapResult = result => {
+      if (result === null || (typeof result !== 'object' && typeof result !== 'function')) return result; // the loop raises the TypeError
+      return {
+        get done() { ASYNC_CONTEXT.frame = frame; return result.done; },
+        get value() { return result.value; },
+      };
+    };
+    return {
+      [Symbol.asyncIterator]() {
+        const iterator = __withFrame(frame, () => asyncMethod != null ? asyncMethod.call(iterable) : syncMethod.call(iterable), undefined, []);
+        const nextMethod = iterator.next;
+        const step = (method, args) => __withFrame(frame, () => {
+          if (asyncMethod != null) {
+            const pending = method.apply(iterator, args);
+            if (pending instanceof Promise && pending.constructor === Promise) {
+              /* No extra microtask tick: a reaction registered now runs just
+               * before the loop's own resumption and turns `done` into an
+               * accessor on the result object the loop is about to read. */
+              __origThen.call(pending, result => {
+                if (result === null || typeof result !== 'object') return;
+                const descriptor = Object.getOwnPropertyDescriptor(result, 'done');
+                if (!descriptor || !descriptor.configurable || !('value' in descriptor)) return;
+                const done = descriptor.value;
+                Object.defineProperty(result, 'done', { get() { ASYNC_CONTEXT.frame = frame; return done; }, enumerable: descriptor.enumerable, configurable: true });
+              }, () => {});
+              return pending;
+            }
+            return Promise.resolve(pending).then(wrapResult);
+          }
+          const result = method.apply(iterator, args);
+          if (result === null || typeof result !== 'object') return Promise.resolve(result);
+          const done = result.done;
+          return Promise.resolve(result.value).then(value => wrapResult({ value, done }));
+        }, undefined, []);
+        const wrapped = { next: (...args) => step(nextMethod, args) };
+        if (typeof iterator.return === 'function') wrapped.return = (...args) => step(iterator.return, args);
+        if (typeof iterator.throw === 'function') wrapped.throw = (...args) => step(iterator.throw, args);
+        return wrapped;
+      },
+    };
+  });
   class AsyncLocalStorage {
-    constructor() { this._store = undefined; this._enabled = true; }
+    constructor() { this._enabled = false; }
+    static bind(fn) { return TrackedAsyncResource.bind(fn); }
+    static snapshot() {
+      const frame = ASYNC_CONTEXT.frame;
+      return function runInAsyncScope(fn, ...args) { return __withFrame(frame, fn, this, args); };
+    }
     getStore() {
       if (!this._enabled) return undefined;
-      for (let i = __alsStack.length - 1; i >= 0; i--) {
-        if (__alsStack[i].als === this) return __alsStack[i].store;
-      }
-      return this._store;
+      const frame = ASYNC_CONTEXT.frame;
+      return frame === undefined ? undefined : frame.get(this);
     }
     run(store, callback, ...args) {
-      const entry = { als: this, store };
-      __alsStack.push(entry);
-      const prevStore = this._store; this._store = store;
-      const result = callback(...args);
-      if (result && typeof result.then === 'function') {
-        const self = this;
-        // Keep the entry on the stack after the promise resolves: async work
-        // started within this run (stream readers, etc.) may execute after
-        // the promise resolves and must still see the store.
-        const cleanup = v => { self._store = prevStore; return v; };
-        cleanup[__ALS_NO_RESTORE] = true;
-        return result.then(cleanup, e => { self._store = prevStore; throw e; });
-      }
-      // Synchronous run: the store is scoped to the call, like Node's sync ALS.
-      __alsStack = __alsStack.filter(e => e !== entry);
-      this._store = prevStore;
-      return result;
-    }
-    enterWith(store) {
-      const entry = { als: this, store };
-      __alsStack.push(entry);
-      this._store = store;
+      this._enabled = true;
+      return __withFrame(__alsDerive(this, store, false), callback, undefined, args);
     }
     exit(callback, ...args) {
-      const entry = { als: this, store: undefined };
-      __alsStack.push(entry);
-      const prevStore = this._store; this._store = undefined;
-      const result = callback(...args);
-      if (result && typeof result.then === 'function') {
-        const self = this;
-        const cleanup = v => { __alsStack = __alsStack.filter(e => e !== entry); self._store = prevStore; return v; };
-        cleanup[__ALS_NO_RESTORE] = true;
-        return result.then(cleanup, e => { __alsStack = __alsStack.filter(e => e !== entry); self._store = prevStore; throw e; });
-      }
-      __alsStack = __alsStack.filter(e => e !== entry);
-      this._store = prevStore;
-      return result;
+      if (!this._enabled) return callback(...args);
+      return __withFrame(__alsDerive(this, undefined, true), callback, undefined, args);
     }
-    disable() { this._enabled = false; this._store = undefined; }
-    bind(fn) { const self = this; return function bound(...args) { return self.run(self.getStore(), () => fn.apply(this, args)); }; }
-    static bind(fn) { return fn; }
-    static snapshot() { const store = this._store; return () => { this._store = store; }; }
+    enterWith(store) {
+      this._enabled = true;
+      ASYNC_CONTEXT.frame = __alsDerive(this, store, false);
+    }
+    disable() {
+      if (!this._enabled) return;
+      this._enabled = false;
+      if (ASYNC_CONTEXT.frame && ASYNC_CONTEXT.frame.has(this)) ASYNC_CONTEXT.frame = __alsDerive(this, undefined, true);
+    }
   }
   /* queueMicrotask: ReadableStream's internal reader scheduling uses
    * queueMicrotask, which bypasses Promise.prototype.then. Patch it so the
-   * ALS stack captured at scheduling time is restored inside the callback. */
+   * frame captured at scheduling time is current inside the callback. */
   const __origQueueMicrotask = queueMicrotask;
   queueMicrotask = function(callback) {
-    const snapshot = __alsStack.slice();
-    return __origQueueMicrotask(() => {
-      const prev = __alsStack;
-      __alsStack = snapshot.slice();
-      try { callback(); }
-      finally { __alsStack = prev; }
-    });
+    if (typeof callback !== 'function') return __origQueueMicrotask(callback);
+    return __origQueueMicrotask(ASYNC_CONTEXT.bind(callback));
   };
   class AsyncResource {
-    constructor(type = 'AsyncResource') { this.type = type; }
-    runInAsyncScope(fn, thisArg, ...args) { return fn.apply(thisArg, args); }
-    bind(fn, thisArg) { const self = this; return function bound(...args) { return self.runInAsyncScope(fn, thisArg ?? this, ...args); }; }
+    constructor(type = 'AsyncResource', options = {}) {
+      if (typeof type !== 'string' || !type) {
+        const error = new TypeError('The "type" argument must be of type string.' + (typeof type === 'string' ? '' : ' Received ' + (type === null ? 'null' : 'type ' + typeof type)));
+        error.code = 'ERR_INVALID_ARG_TYPE';
+        throw error;
+      }
+      // Node keeps the type internal (no own `type` property); the tracker reads it.
+      Object.defineProperty(this, '__webnoderAsyncType', { value: type, writable: true, enumerable: false, configurable: true });
+      Object.defineProperty(this, '__webnoderAsyncFrame', { value: ASYNC_CONTEXT.frame, writable: true, enumerable: false, configurable: true });
+    }
+    static bind(fn, type, thisArg) {
+      if (typeof fn !== 'function') {
+        const error = new TypeError('The "fn" argument must be of type function. Received ' + (fn === null ? 'null' : 'type ' + typeof fn));
+        error.code = 'ERR_INVALID_ARG_TYPE';
+        throw error;
+      }
+      return new this(type || fn.name || 'bound-anonymous-fn').bind(fn, thisArg);
+    }
+    runInAsyncScope(fn, thisArg, ...args) { return __withFrame(this.__webnoderAsyncFrame, fn, thisArg, args); }
+    bind(fn, thisArg) {
+      if (typeof fn !== 'function') {
+        const error = new TypeError('The "fn" argument must be of type function. Received ' + (fn === null ? 'null' : 'type ' + typeof fn));
+        error.code = 'ERR_INVALID_ARG_TYPE';
+        throw error;
+      }
+      const resource = this;
+      const bound = thisArg === undefined
+        ? function(...args) { return resource.runInAsyncScope(fn, this, ...args); }
+        : function(...args) { return resource.runInAsyncScope(fn, thisArg, ...args); };
+      Object.defineProperties(bound, {
+        length: { configurable: true, enumerable: false, value: fn.length, writable: false },
+        asyncResource: { configurable: true, enumerable: true, value: resource, writable: true },
+      });
+      return bound;
+    }
     emitDestroy() { return this; }
     asyncId() { return 1; }
     triggerAsyncId() { return 1; }
@@ -11392,7 +11465,7 @@ FsReadStream.prototype.close = function close(callback) {
     for (const hook of __asyncHooks) {
       if (!hook.__enabled) continue;
       try {
-        if (type === 'init' && hook.init) hook.init(asyncId, resource, resource.__webnoderTrigger || 1, resource.type || 'AsyncResource');
+        if (type === 'init' && hook.init) hook.init(asyncId, resource, resource.__webnoderTrigger || 1, resource.__webnoderAsyncType || resource.type || 'AsyncResource');
         else if (type === 'destroy' && hook.destroy) hook.destroy(asyncId);
         else if (type === 'before' && hook.before) hook.before(asyncId);
         else if (type === 'after' && hook.after) hook.after(asyncId);
@@ -17857,7 +17930,254 @@ function transformEsm(source, file, asyncImports, live = true) {
  * own ESM build). Inside a worker there is no script URL to resolve against, so
  * route those calls through the same virtual loader.
  */
+/* AsyncLocalStorage across native `await` (see the async_hooks shim).
+ *
+ * V8 resumes an async function from an internal PromiseReactionJob that no
+ * script can intercept, so the store that was current before `await` would be
+ * lost (or replaced by whichever continuation ran last). Every module is
+ * evaluated with each `await E` rewritten to
+ *   __webnoderAlsResume(__webnoderAlsCapture(), await E)
+ * The capture runs before E and the suspension; the resume runs first thing
+ * after the continuation is scheduled back in. A call expression is valid
+ * wherever the UnaryExpression `await E` was. The operand extent is found on
+ * the token stream; anything the scanner is unsure about (an arrow function or
+ * class operand, `await` used as an identifier) is left untouched, so the
+ * rewrite can only ever drop propagation, never change what code means.
+ * Returns the code plus the insertions so stack columns can be mapped back. */
+const ASYNC_AWAIT_PREFIX = '__webnoderAlsResume(__webnoderAlsCapture(),';
+const ASYNC_AWAIT_NOT_OPERAND = new Set(['in', 'of', 'instanceof']);
+const ASYNC_AWAIT_PUNCT_START = new Set(['(', '[', '{', '!', '~', '+', '-']);
+function asyncAwaitMatching(tokens, index) {
+  let level = 0;
+  for (let i = index; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.type !== 'punct') continue;
+    if (token.value === '(' || token.value === '[' || token.value === '{') level++;
+    else if (token.value === ')' || token.value === ']' || token.value === '}') { level--; if (level === 0) return i; if (level < 0) return -1; }
+  }
+  return -1;
+}
+function asyncAwaitIsArrow(tokens, index) {
+  const a = tokens[index], b = tokens[index + 1];
+  return Boolean(a && b && a.type === 'punct' && a.value === '=' && b.type === 'punct' && b.value === '>' && a.end === b.start);
+}
+/** Index of the last token of the UnaryExpression starting at `index`, or -1. */
+function asyncAwaitUnaryEnd(tokens, index, depth = 0) {
+  const token = tokens[index];
+  if (!token || depth > 64) return -1;
+  if (token.type === 'word' && (token.value === 'typeof' || token.value === 'void' || token.value === 'delete' || token.value === 'await')) return asyncAwaitUnaryEnd(tokens, index + 1, depth + 1);
+  if (token.type === 'punct' && (token.value === '!' || token.value === '~' || token.value === '+' || token.value === '-')) {
+    const next = tokens[index + 1];
+    // ++x / --x: an UpdateExpression operand
+    if (next && next.type === 'punct' && next.value === token.value && next.start === token.end && (token.value === '+' || token.value === '-')) return asyncAwaitPostfixEnd(tokens, index + 2, depth + 1, false);
+    return asyncAwaitUnaryEnd(tokens, index + 1, depth + 1);
+  }
+  return asyncAwaitPostfixEnd(tokens, index, depth, true);
+}
+function asyncAwaitPrimaryEnd(tokens, index, depth) {
+  const token = tokens[index];
+  if (!token) return -1;
+  if (token.type === 'string' || token.type === 'number' || token.type === 'template' || token.type === 'regex') return index;
+  if (token.type === 'punct') {
+    if (token.value !== '(' && token.value !== '[' && token.value !== '{') return -1;
+    const close = asyncAwaitMatching(tokens, index);
+    if (close < 0 || asyncAwaitIsArrow(tokens, close + 1)) return -1;
+    return close;
+  }
+  if (token.type !== 'word') return -1;
+  if (token.value === 'function' || token.value === 'class' || token.value === 'async' || token.value === 'yield') return -1;
+  if (ASYNC_AWAIT_NOT_OPERAND.has(token.value)) return -1;
+  if (token.value === 'new') {
+    const next = tokens[index + 1];
+    if (next && next.type === 'punct' && next.value === '.') return tokens[index + 2] && tokens[index + 2].type === 'word' ? index + 2 : -1; // new.target
+    let end = asyncAwaitPrimaryEnd(tokens, index + 1, depth + 1);
+    if (end < 0) return -1;
+    for (;;) {
+      const t = tokens[end + 1];
+      if (!t) break;
+      if (t.type === 'punct' && t.value === '.' && tokens[end + 2] && tokens[end + 2].type === 'word') { end += 2; continue; }
+      if (t.type === 'punct' && t.value === '[') { const close = asyncAwaitMatching(tokens, end + 1); if (close < 0) return -1; end = close; continue; }
+      if (t.type === 'template') { end += 1; continue; }
+      break;
+    }
+    const args = tokens[end + 1];
+    if (args && args.type === 'punct' && args.value === '(') { const close = asyncAwaitMatching(tokens, end + 1); if (close < 0) return -1; end = close; }
+    return end;
+  }
+  if (asyncAwaitIsArrow(tokens, index + 1)) return -1;
+  return index;
+}
+function asyncAwaitPostfixEnd(tokens, index, depth, allowUpdate) {
+  let end = asyncAwaitPrimaryEnd(tokens, index, depth);
+  if (end < 0) return -1;
+  for (;;) {
+    const t = tokens[end + 1];
+    if (!t) break;
+    if (t.type === 'template') { end += 1; continue; }
+    if (t.type !== 'punct') break;
+    if (t.value === '.') {
+      const name = tokens[end + 2];
+      if (name && name.type === 'word') { end += 2; continue; }
+      if (name && name.type === 'punct' && name.value === '#' && tokens[end + 3] && tokens[end + 3].type === 'word') { end += 3; continue; }
+      return -1;
+    }
+    if (t.value === '?') {
+      const dot = tokens[end + 2];
+      if (!(dot && dot.type === 'punct' && dot.value === '.' && dot.start === t.end)) break; // conditional operator
+      const after = tokens[end + 3];
+      if (!after || after.type === 'number') break;
+      if (after.type === 'word') { end += 3; continue; }
+      if (after.type === 'punct' && (after.value === '(' || after.value === '[')) { const close = asyncAwaitMatching(tokens, end + 3); if (close < 0) return -1; end = close; continue; }
+      if (after.type === 'punct' && after.value === '#' && tokens[end + 4] && tokens[end + 4].type === 'word') { end += 4; continue; }
+      return -1;
+    }
+    if (t.value === '(' || t.value === '[') { const close = asyncAwaitMatching(tokens, end + 1); if (close < 0) return -1; end = close; continue; }
+    break;
+  }
+  if (allowUpdate) {
+    const a = tokens[end + 1], b = tokens[end + 2];
+    // Postfix x++ / x-- (a restricted production: no line break before it).
+    if (a && b && a.type === 'punct' && b.type === 'punct' && a.value === b.value && (a.value === '+' || a.value === '-') && b.start === a.end
+      && !/[\n\r\u2028\u2029]/.test(tokens.source.slice(tokens[end].end, a.start))) end += 2;
+  }
+  return end;
+}
+function transformAsyncContextAwait(source) {
+  const text = String(source);
+  if (!/\bawait\b/.test(text)) return { code: text, inserts: [] };
+  const tokens = esmTokens(text);
+  tokens.source = text;
+  const inserts = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token.type !== 'word' || token.value !== 'await') continue;
+    const previous = tokens[index - 1], next = tokens[index + 1];
+    if (!next) continue;
+    const spread = previous && previous.value === '.' && tokens[index - 2] && tokens[index - 2].value === '.' && tokens[index - 2].end === previous.start; // ...await x
+    if (!spread && previous && previous.type === 'punct' && (previous.value === '.' || (previous.value === '#' && previous.end === token.start))) continue; // obj.await / #await
+    if (previous && previous.type === 'word' && ['for', 'var', 'let', 'const', 'function', 'class', 'get', 'set', 'static', 'async'].includes(previous.value)) continue;
+    if (next.type === 'punct' && !ASYNC_AWAIT_PUNCT_START.has(next.value)) continue; // await: / await = / await, / await)
+    if (next.type === 'word' && ASYNC_AWAIT_NOT_OPERAND.has(next.value)) continue;
+    // `await` + newline + `{` could be an identifier followed by a block statement.
+    if (next.type === 'punct' && next.value === '{' && /[\n\r\u2028\u2029]/.test(text.slice(token.end, next.start))) continue;
+    if (next.type === 'punct' && (next.value === '+' || next.value === '-')) {
+      // `await - x` is ambiguous with an identifier named await; only rewrite `await -x`/`await ++x`.
+      const after = tokens[index + 2];
+      if (!after || after.start !== next.end) continue;
+    }
+    const end = asyncAwaitUnaryEnd(tokens, index + 1);
+    if (end < 0) continue;
+    inserts.push({ position: token.start, text: ASYNC_AWAIT_PREFIX, order: 2 });
+    inserts.push({ position: tokens[end].end, text: ')', order: 0 });
+  }
+  /* A rejected `await` throws straight into catch/finally without reaching
+   * __webnoderAlsResume. A try block that contains `await` records the frame
+   * on entry (a function-scoped var, so catch and finally can see it), and its
+   * catch/finally blocks re-install it. No extra microtask ticks are added. */
+  let tryCounter = 0;
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token.type !== 'word' || token.value !== 'try') continue;
+    const previous = tokens[index - 1];
+    if (previous && previous.type === 'punct' && previous.value === '.') continue;
+    const open = tokens[index + 1];
+    if (!open || open.type !== 'punct' || open.value !== '{') continue;
+    const close = asyncAwaitMatching(tokens, index + 1);
+    if (close < 0) continue;
+    let hasAwait = false;
+    for (let i = index + 2; i < close; i++) if (tokens[i].type === 'word' && tokens[i].value === 'await') { hasAwait = true; break; }
+    if (!hasAwait) continue;
+    const handlers = [];
+    let cursor = close + 1;
+    if (tokens[cursor] && tokens[cursor].type === 'word' && tokens[cursor].value === 'catch') {
+      cursor++;
+      if (tokens[cursor] && tokens[cursor].type === 'punct' && tokens[cursor].value === '(') { const paren = asyncAwaitMatching(tokens, cursor); if (paren < 0) continue; cursor = paren + 1; }
+      if (!tokens[cursor] || tokens[cursor].type !== 'punct' || tokens[cursor].value !== '{') continue;
+      handlers.push(cursor);
+      const end = asyncAwaitMatching(tokens, cursor); if (end < 0) continue;
+      cursor = end + 1;
+    }
+    if (tokens[cursor] && tokens[cursor].type === 'word' && tokens[cursor].value === 'finally' && tokens[cursor + 1] && tokens[cursor + 1].type === 'punct' && tokens[cursor + 1].value === '{') handlers.push(cursor + 1);
+    if (!handlers.length) continue;
+    const name = '__webnoderAlsF' + (++tryCounter);
+    inserts.push({ position: open.end, text: 'var ' + name + '=__webnoderAlsCapture();', order: 1 });
+    for (const brace of handlers) inserts.push({ position: tokens[brace].end, text: '__webnoderAlsResume(' + name + ');', order: 1 });
+  }
+  /* for await (x of iterable): see __webnoderAlsForAwait. */
+  for (let index = 0; index + 2 < tokens.length; index++) {
+    const token = tokens[index], awaitToken = tokens[index + 1], open = tokens[index + 2];
+    if (token.type !== 'word' || token.value !== 'for' || awaitToken.type !== 'word' || awaitToken.value !== 'await' || open.type !== 'punct' || open.value !== '(') continue;
+    const close = asyncAwaitMatching(tokens, index + 2);
+    if (close < 0) continue;
+    let level = 0, ofIndex = -1;
+    for (let i = index + 3; i < close; i++) {
+      const t = tokens[i];
+      if (t.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{')) level++;
+      else if (t.type === 'punct' && (t.value === ')' || t.value === ']' || t.value === '}')) level--;
+      else if (level === 0 && t.type === 'word' && t.value === 'of' && !(tokens[i - 1].type === 'word' && ['const', 'let', 'var'].includes(tokens[i - 1].value)) && i > index + 3) { ofIndex = i; break; }
+    }
+    if (ofIndex < 0 || ofIndex + 1 >= close) continue;
+    inserts.push({ position: tokens[ofIndex].end, text: ' __webnoderAlsForAwait(', order: 2 });
+    inserts.push({ position: tokens[close].start, text: ')', order: 0 });
+  }
+  if (!inserts.length) return { code: text, inserts: [] };
+  // At one position: closing parens (0), then block-start statements (1), then expression prefixes (2).
+  inserts.sort((a, b) => a.position - b.position || a.order - b.order);
+  let code = '', cursor = 0;
+  const mapped = [];
+  let line = 1, lineStart = 0, scanned = 0, shift = 0, shiftLine = 1;
+  for (const insert of inserts) {
+    // Track the original line/column of the insertion point.
+    for (; scanned < insert.position; scanned++) if (text.charCodeAt(scanned) === 10) { line++; lineStart = scanned + 1; }
+    if (line !== shiftLine) { shiftLine = line; shift = 0; }
+    code += text.slice(cursor, insert.position) + insert.text;
+    cursor = insert.position;
+    // 0-based column in the evaluated line where the inserted text starts.
+    mapped.push({ line, column: insert.position - lineStart + shift, length: insert.text.length });
+    shift += insert.text.length;
+  }
+  return { code: code + text.slice(cursor), inserts: mapped };
+}
+/* Per-file insertions made by transformAsyncContextAwait, by line, so stack
+ * columns (V8's prepareStackTrace and the assert code frame) report the
+ * file's own column. Line 1 is covered by registerLine1Columns. */
+const MODULE_INSERTED_COLUMNS = new Map();
+function registerInsertedColumns(file, inserts) {
+  if (!inserts || !inserts.length) { MODULE_INSERTED_COLUMNS.delete(file); return; }
+  const byLine = new Map();
+  for (const insert of inserts) {
+    if (insert.line === 1) continue;
+    if (!byLine.has(insert.line)) byLine.set(insert.line, []);
+    byLine.get(insert.line).push(insert);
+  }
+  if (byLine.size) MODULE_INSERTED_COLUMNS.set(file, byLine); else MODULE_INSERTED_COLUMNS.delete(file);
+}
+/** Maps a 1-based evaluated column on `line` (> 1) of `file` to the file's own column. */
+function mapInsertedColumn(file, line, column) {
+  const byLine = MODULE_INSERTED_COLUMNS.get(file);
+  const inserts = byLine && byLine.get(line);
+  if (!inserts) return column;
+  const c = column - 1;
+  let removed = 0;
+  for (const insert of inserts) {
+    if (c < insert.column) break;
+    if (c >= insert.column + insert.length) { removed += insert.length; continue; }
+    // Inside inserted text: report the original position of the insertion.
+    removed += c - insert.column;
+    break;
+  }
+  return column - removed;
+}
+/** Applies the await rewrite to a module body evaluated for `file`. */
+function asyncContextModuleCode(file, code) {
+  const result = transformAsyncContextAwait(code);
+  registerInsertedColumns(file, result.inserts);
+  return result.code;
+}
+
 function transformCjsDynamicImport(source) {
+  // Most CommonJS modules never mention import(): skip tokenizing them.
+  if (!/\bimport\b/.test(source)) return source;
   const tokens = esmTokens(source);
   const edits = [];
   for (let index = 0; index < tokens.length; index++) {
@@ -17955,30 +18275,89 @@ function readPackageJson(dir) {
   if (!FS[file] || FS[file].d) return null;
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
 }
-function resolveConditional(value, conditions) {
+/* Node picks a conditional target by the OBJECT's key order: the first key that
+ * is an active condition wins (NTF-206). `conditions` lists Node's own set
+ * first; the conditions after the 'default' entry (browser, and the other
+ * module kind) are WebNoder fallbacks, consulted only when no Node condition
+ * matches at all -- one synchronous loader serves both import and require, so
+ * an import-only package must still load from an ESM import statement. */
+function resolveConditionalWith(value, active) {
   if (typeof value === 'string') return value;
-  if (Array.isArray(value)) { for (const item of value) { const target = resolveConditional(item, conditions); if (target) return target; } return null; }
-  if (value && typeof value === 'object') { for (const condition of conditions) if (Object.prototype.hasOwnProperty.call(value, condition)) { const target = resolveConditional(value[condition], conditions); if (target) return target; } }
-  return null;
+  if (value === null) return null;
+  if (Array.isArray(value)) { for (const item of value) { const target = resolveConditionalWith(item, active); if (target) return target; } return null; }
+  if (value && typeof value === 'object') {
+    for (const key of Object.keys(value)) {
+      if (!active.has(key)) continue;
+      const target = resolveConditionalWith(value[key], active);
+      if (target !== undefined && target !== null) return target;
+      if (value[key] === null) return null; // an explicit null blocks later keys, as in Node
+    }
+  }
+  return undefined;
 }
+function resolveConditional(value, conditions) {
+  const cut = conditions.indexOf('default');
+  const nodeSet = new Set(cut < 0 ? conditions : conditions.slice(0, cut + 1));
+  const primary = resolveConditionalWith(value, nodeSet);
+  if (primary !== undefined || cut < 0 || cut === conditions.length - 1) return primary === undefined ? null : primary;
+  const fallback = resolveConditionalWith(value, new Set(conditions));
+  return fallback === undefined ? null : fallback;
+}
+/* Node's PATTERN_KEY_COMPARE: longer prefix before '*' first, then longer key. */
+function patternKeyCompare(a, b) {
+  const aStar = a.indexOf('*'), bStar = b.indexOf('*');
+  const aBase = aStar === -1 ? a.length : aStar + 1, bBase = bStar === -1 ? b.length : bStar + 1;
+  if (aBase > bBase) return -1;
+  if (bBase > aBase) return 1;
+  if (aStar === -1) return 1;
+  if (bStar === -1) return -1;
+  if (a.length > b.length) return -1;
+  if (b.length > a.length) return 1;
+  return 0;
+}
+/* Segments Node refuses inside a package target or pattern match ('', '.',
+ * '..', 'node_modules', and their percent-encoded spellings). */
+const INVALID_TARGET_SEGMENT = /(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o|%6f|%4f)(d|%64|%44)(e|%65|%45)(_|%5f)(m|%6d|%4d)(o|%6f|%4f)(d|%64|%44)(u|%75|%55)(l|%6c|%4c)(e|%65|%45)(s|%73|%53))?(\\|\/|$)/i;
+function invalidPackageSpecifier(subpath, reason) {
+  const failure = new TypeError('Invalid module "' + subpath + '" ' + reason);
+  failure.code = 'ERR_INVALID_MODULE_SPECIFIER';
+  return failure;
+}
+/* Relative targets must stay inside the package: "./" prefix, no '..' /
+ * 'node_modules' segments, and a pattern match cannot smuggle one in. Bare
+ * targets are allowed only in "imports" (#name -> another package). */
+function checkPackageTarget(target, subpath, matched) {
+  if (typeof target !== 'string') return target;
+  if (target.startsWith('./')) {
+    if (INVALID_TARGET_SEGMENT.test(target.slice(2))) throw invalidPackageSpecifier(subpath, 'request is not a valid match in pattern for the package target "' + target + '"');
+  } else if (!subpath.startsWith('#') || target.startsWith('/') || target.startsWith('../') || /^[a-z][a-z0-9+.-]*:/i.test(target)) {
+    const failure = new Error('Invalid "exports" target "' + target + '" defined for "' + subpath + '"');
+    failure.code = 'ERR_INVALID_PACKAGE_TARGET';
+    throw failure;
+  }
+  if (matched !== undefined && INVALID_TARGET_SEGMENT.test(matched)) throw invalidPackageSpecifier(subpath, 'request is not a valid match in pattern');
+  return matched === undefined ? target : target.replace(/\*/g, matched);
+}
+/* Returns the target string, null when the package explicitly does not export
+ * the subpath (no key, or a null target). */
 function packageExportsTarget(field, subpath, conditions) {
-  if (typeof field === 'string' || Array.isArray(field)) return subpath === '.' ? resolveConditional(field, conditions) : null;
+  if (typeof field === 'string' || Array.isArray(field)) return subpath === '.' ? checkPackageTarget(resolveConditional(field, conditions), subpath) : null;
   if (!field || typeof field !== 'object') return null;
   const keys = Object.keys(field);
   const hasSubpaths = keys.some(key => key.startsWith('.') || key.startsWith('#'));
-  if (!hasSubpaths) return subpath === '.' ? resolveConditional(field, conditions) : null;
-  if (Object.prototype.hasOwnProperty.call(field, subpath)) return resolveConditional(field[subpath], conditions);
+  if (!hasSubpaths) return subpath === '.' ? checkPackageTarget(resolveConditional(field, conditions), subpath) : null;
+  if (Object.prototype.hasOwnProperty.call(field, subpath) && !subpath.includes('*')) return checkPackageTarget(resolveConditional(field[subpath], conditions), subpath);
+  let best = '', bestMatch;
   for (const key of keys) {
-    if (!key.includes('*')) continue;
     const star = key.indexOf('*');
-    const prefix = key.slice(0, star);
-    const suffix = key.slice(star + 1);
-    if (!subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue;
-    const matched = subpath.slice(prefix.length, subpath.length - suffix.length);
-    const target = resolveConditional(field[key], conditions);
-    if (target) return target.replace(/\*/g, matched);
+    if (star === -1 || key.lastIndexOf('*') !== star) continue;
+    const prefix = key.slice(0, star), suffix = key.slice(star + 1);
+    if (!subpath.startsWith(prefix) || subpath.length < key.length || !subpath.endsWith(suffix)) continue;
+    if (best && patternKeyCompare(best, key) !== 1) continue;
+    best = key; bestMatch = subpath.slice(star, subpath.length - suffix.length);
   }
-  return null;
+  if (!best) return null;
+  return checkPackageTarget(resolveConditional(field[best], conditions), subpath, bestMatch);
 }
 /* Node's "#name" internal imports resolve through the nearest package.json
  * "imports" map, not node_modules. chalk, ora, @babel/* and execa all use it. */
@@ -18023,7 +18402,15 @@ function packageEntry(pkgDir, subpath) {
     const pkgName = pkgDir.split('/').filter(Boolean).pop();
     const target = packageExportsTarget(json.exports, subpath, activeConditions(packageConditionKind, pkgName));
     if (target) { const file = tryFiles(normalize(pkgDir + '/' + target)); if (file) return file; }
-    if (subpath !== '.') return null; // "exports" is authoritative for subpaths
+    /* "exports" is authoritative: a subpath it does not list (or maps to null)
+     * is not reachable by path either (NTF-206). The legacy main field is still
+     * consulted for "." so packages that only export subpaths keep loading. */
+    if (subpath !== '.' && !target) {
+      const failure = new Error('Package subpath \'' + subpath + '\' is not defined by "exports" in ' + normalize(pkgDir + '/package.json'));
+      failure.code = 'ERR_PACKAGE_PATH_NOT_EXPORTED';
+      throw failure;
+    }
+    if (subpath !== '.') return null;
   }
   if (subpath !== '.') return tryFiles(normalize(pkgDir + '/' + subpath));
   /* See the makeRequire comment: main outranks the legacy browser field in a
@@ -18034,8 +18421,8 @@ function packageEntry(pkgDir, subpath) {
 
 /* --- module format detection --- */
 function moduleFormat(file) {
-  if (file.endsWith('.mjs')) return 'esm';
-  if (file.endsWith('.cjs')) return 'cjs';
+  if (file.endsWith('.mjs') || file.endsWith('.mts')) return 'esm';
+  if (file.endsWith('.cjs') || file.endsWith('.cts')) return 'cjs';
   if (file.endsWith('.json')) return 'json';
   if (!/\.(?:js|jsx|ts|tsx)$/.test(file)) return 'cjs';
   let dir = dirname(file);
@@ -18250,7 +18637,7 @@ function loadEsmFile(file) {
   if (prepared && prepared.source === source) source = prepared.code;
   // A hashbang becomes a comment of the same length so stack positions match the file.
   source = source.replace(/^#!/, '//');
-  let code = transformEsm(source, file);
+  let code = asyncContextModuleCode(file, transformEsm(source, file));
   let wrapper = '(function(__webnoderExports, __webnoderRequire, __webnoderModule, __webnoderImport, __webnoderExportStar, __webnoderDynamicImport, __webnoderImportMeta, __webnoderWatch){' + code + '\n})';
   const registerPositions = () => registerLine1Columns(file, wrapper.length - code.length - 3, compiled ? code : source, code);
   registerPositions();
@@ -18258,13 +18645,24 @@ function loadEsmFile(file) {
   try { fn = (0, eval)(wrapper + '\n//# sourceURL=' + file); }
   catch (liveError) {
     // the live-binding rewrite is best-effort: retry without it
-    code = transformEsm(source, file, false, false);
+    code = asyncContextModuleCode(file, transformEsm(source, file, false, false));
     wrapper = '(function(__webnoderExports, __webnoderRequire, __webnoderModule, __webnoderImport, __webnoderExportStar, __webnoderDynamicImport, __webnoderImportMeta, __webnoderWatch){' + code + '\n})';
     registerPositions();
   }
   if (!fn) try { fn = (0, eval)(wrapper + '\n//# sourceURL=' + file); }
-  catch (error) {
-    delete ownerCache[file];
+  catch (rewriteError) {
+    // The await rewrite must never turn a valid module into a broken one.
+    const plainCode = transformEsm(source, file, false, false);
+    if (plainCode !== code) {
+      code = plainCode;
+      wrapper = '(function(__webnoderExports, __webnoderRequire, __webnoderModule, __webnoderImport, __webnoderExportStar, __webnoderDynamicImport, __webnoderImportMeta, __webnoderWatch){' + code + '\n})';
+      registerInsertedColumns(file, []);
+      registerPositions();
+      try { fn = (0, eval)(wrapper + '\n//# sourceURL=' + file); } catch {}
+    }
+    if (!fn) {
+      const error = rewriteError;
+      delete ownerCache[file];
     /* A plain-function wrapper cannot parse top-level await, and V8 reports it
      * in roundabout ways ("await is only valid in async functions", or the
      * awaited identifier itself, e.g. svelte-kit's `await import_peer(...)`).
@@ -18278,6 +18676,7 @@ function loadEsmFile(file) {
       throw failure;
     }
     throw new SyntaxError(file + ': ' + (error && error.message));
+    }
   }
   esmLoadingSet.add(namespace);
   try {
@@ -18322,10 +18721,14 @@ async function loadEsmFileAsync(file) {
     return wrapped;
   };
   let fn;
-  try { fn = (0, eval)(wrap(transformEsm(source, file, true)) + '\n//# sourceURL=' + file); }
+  try { fn = (0, eval)(wrap(asyncContextModuleCode(file, transformEsm(source, file, true))) + '\n//# sourceURL=' + file); }
   catch { /* the live-binding rewrite is best-effort: retry without it */ }
-  if (!fn) try { fn = (0, eval)(wrap(transformEsm(source, file, true, false)) + '\n//# sourceURL=' + file); }
-  catch (error) { delete ownerCache[file]; throw new SyntaxError(file + ': ' + (error && error.message)); }
+  if (!fn) try { fn = (0, eval)(wrap(asyncContextModuleCode(file, transformEsm(source, file, true, false))) + '\n//# sourceURL=' + file); }
+  catch (error) {
+    // The await rewrite must never turn a valid module into a broken one.
+    try { registerInsertedColumns(file, []); fn = (0, eval)(wrap(transformEsm(source, file, true, false)) + '\n//# sourceURL=' + file); }
+    catch { delete ownerCache[file]; throw new SyntaxError(file + ': ' + (error && error.message)); }
+  }
   esmLoadingSet.add(namespace);
   try {
     await fn.call(namespace, namespace, makeRequire(file, ownerCache), mod,
@@ -18400,10 +18803,16 @@ if (typeof Error.captureStackTrace === 'function' && Error.prepareStackTrace ===
       let line;
       try {
         line = String(frame);
-        if (frame.getLineNumber() === 1) {
+        const lineNumber = frame.getLineNumber();
+        if (lineNumber === 1) {
           const file = (typeof frame.getScriptNameOrSourceURL === 'function' && frame.getScriptNameOrSourceURL()) || frame.getFileName(), column = frame.getColumnNumber();
           const mapped = file ? mapLine1Column(file, column) : column;
           if (mapped !== column) line = line.replace(file + ':1:' + column, file + ':1:' + mapped);
+        } else if (MODULE_INSERTED_COLUMNS.size) {
+          // Columns shifted by the AsyncLocalStorage await rewrite.
+          const file = (typeof frame.getScriptNameOrSourceURL === 'function' && frame.getScriptNameOrSourceURL()) || frame.getFileName(), column = frame.getColumnNumber();
+          const mapped = file ? mapInsertedColumn(file, lineNumber, column) : column;
+          if (mapped !== column) line = line.replace(file + ':' + lineNumber + ':' + column, file + ':' + lineNumber + ':' + mapped);
         }
         /* The runtime evaluates modules as eval code named by sourceURL, so V8
          * labels their anonymous functions `eval`. Node prints these frames as
@@ -18451,11 +18860,24 @@ function loadFile(file, parent){
   src=src.replace(/^#!/,'//'); // keep line/column positions identical to the file
   const positionSource = src;
   src=transformCjsDynamicImport(src);
-  const wrapper = MODULE_WRAPPER + src + '\n})';
+  const plainSrc = src;
+  src = asyncContextModuleCode(file, src);
+  let wrapper = MODULE_WRAPPER + src + '\n})';
   registerLine1Columns(file, MODULE_WRAPPER.length, compiled ? src : positionSource, src);
   let fn;
   try { fn = (0,eval)(wrapper + '\n//# sourceURL=' + file); }
-  catch(e){ delete activeModuleCache()[file]; throw new SyntaxError(file+': '+e.message); }
+  catch(e){
+    // The await rewrite must never turn a valid module into a broken one.
+    if (src !== plainSrc) {
+      try {
+        wrapper = MODULE_WRAPPER + plainSrc + '\n})';
+        fn = (0,eval)(wrapper + '\n//# sourceURL=' + file);
+        registerInsertedColumns(file, []);
+        registerLine1Columns(file, MODULE_WRAPPER.length, compiled ? plainSrc : positionSource, plainSrc);
+      } catch {}
+    }
+    if (!fn) { delete activeModuleCache()[file]; throw new SyntaxError(file+': '+e.message); }
+  }
   const h = (t,p,...c)=>{ const R = tryReact(file); return R? R.createElement(t,p,...c) : {type:t,props:{...p,children:c}}; };
   const Frag = (p)=>p.children;
   const ownerCache = activeModuleCache();
@@ -25487,13 +25909,22 @@ async function prepareModules(file, seen = new Set()) {
     const __profTransform = profilerBegin('esbuild.transform', 'modules', { file });
     try {
       const api = await getEsbuildApi(), ext = extname(file);
-      const result = await api.transform(source, { loader: ({ '.ts': 'ts', '.tsx': 'tsx', '.jsx': 'jsx' })[ext] || 'js', format: 'cjs', target: 'es2020', sourcefile: file, sourcemap: 'inline', jsxFactory: '__h', jsxFragment: '__Fragment' });
+      const result = await api.transform(source, { loader: ({ '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.jsx': 'jsx' })[ext] || 'js',
+        /* The ESM loader evaluates .mts and .ts/.tsx in a "type": "module" package, so they
+         * stay ES modules; everything else becomes CommonJS for the CJS loader. */
+        format: /\.(?:mts|ts|tsx)$/.test(file) && moduleFormat(file) === 'esm' ? 'esm' : 'cjs', target: 'es2020', sourcefile: file, sourcemap: 'inline', jsxFactory: '__h', jsxFragment: '__Fragment' });
       code = result.code; preparedModules.set(file, { source, code });
     } finally {
       profilerEnd(__profTransform);
     }
   }
   const specs = [...code.matchAll(/\brequire\s*\(\s*['"]([^'"\n]+)['"]\s*\)/g)].map(m => m[1]);
+  /* An ESM file is not compiled, so its own import graph is still in source
+   * form: follow static imports, re-exports and literal import() too, or a
+   * .ts/.mts module reached only from an .mjs entry is never compiled. */
+  if (/\b(?:import|export)\b/.test(code)) {
+    for (const m of code.matchAll(/(?:^|[;\n}])\s*(?:import|export)\s[^'"`;]*?\bfrom\s*['"]([^'"\n]+)['"]|(?:^|[;\n}])\s*import\s*['"]([^'"\n]+)['"]|\bimport\s*\(\s*['"]([^'"\n]+)['"]\s*\)/g)) specs.push(m[1] || m[2] || m[3]);
+  }
   for (const spec of new Set(specs)) {
     let resolved;
     try { resolved = resolveModule(spec, file); } catch { continue; }
@@ -25765,7 +26196,7 @@ async function runNodeEntry(args) {
        * process.on('message') listener exists first (fork handshakes). */
       kernelReadyForInput();
       if (moduleInput) {
-        const transformed = transformEsm(code, evalPath, true);
+        const transformed = asyncContextModuleCode(evalPath, transformEsm(code, evalPath, true));
         const prefix = '(function(require, module, exports, __filename, __dirname){ return async function(__webnoderExports, __webnoderRequire, __webnoderModule, __webnoderImport, __webnoderExportStar, __webnoderDynamicImport, __webnoderImportMeta, __webnoderWatch){';
         registerLine1Columns(evalPath, prefix.length, code, transformed);  // stack columns point into the user's code
         const fn = (0, eval)(prefix + transformed + '\n}; })()\n//# sourceURL=' + evalPath);
@@ -25775,7 +26206,14 @@ async function runNodeEntry(args) {
         /* Named like Node's eval script, so stack frames read `at [eval]:1:5`.
          * import() goes to the runtime's loader, as in CommonJS files (the
          * platform's own import() cannot load node: builtins or packages). */
-        const evaluated = transformCjsDynamicImport(code);
+        let evaluated = transformCjsDynamicImport(code);
+        const rewritten = asyncContextModuleCode('[eval]', evaluated);
+        if (rewritten !== evaluated) {
+          // Keep the rewrite only if it parses (it is designed to; never risk the user's code).
+          let parses = true;
+          try { new Function(rewritten); } catch { try { new Function(evaluated); parses = false; } catch {} }
+          if (parses) evaluated = rewritten; else registerInsertedColumns('[eval]', []);
+        }
         if (evaluated !== code) registerLine1Columns('[eval]', 0, code, evaluated);
         else MODULE_LINE1_OFFSETS.delete('[eval]');   // not a previous -e command's columns
         const value = await (0, eval)(evaluated + '\n//# sourceURL=[eval]');
@@ -27014,6 +27452,8 @@ function makeTimerHandle(id, track) {
 function timerFunction(fn, repeating) {
   return function(callback, delay = 0, ...args) {
     if (typeof callback !== 'function') throw nodeArgTypeError('callback', 'of type function', callback);
+    // The async context (AsyncLocalStorage) of the scheduling code, as in Node.
+    callback = ASYNC_CONTEXT.bind(callback);
     // Inside the IDE shell (pid 1) there is no child process to kill, but an
     // exception in a timer still belongs in the terminal instead of escaping to
     // the page's error handler (it used to abort the whole worker).
@@ -27073,6 +27513,11 @@ self.setTimeout = timerFunction(runtimeNativeSetTimeout, false);
 self.setInterval = timerFunction(runtimeNativeSetInterval, true);
 self.clearTimeout = self.clearInterval = timer => { if (timer && typeof timer === 'object' && timer.__virtualWorker) timer.__virtualWorker._timers.delete(timer); const id = timer && typeof timer === 'object' && Object.prototype.hasOwnProperty.call(timer, '_id') ? timer._id : timer; kernelTimers.delete(id); runtimeNativeClearTimeout(id); runtimeNativeClearInterval(id); kernelMaybeIdle(); };
 self.setImmediate = (fn, ...args) => self.setTimeout(fn, 0, ...args); self.clearImmediate = self.clearTimeout;
+/* util.promisify(setTimeout) / util.promisify(setImmediate) resolve after the
+ * delay with the given value, as in Node (both carry util.promisify.custom). */
+for (const [timer, promised] of [[self.setTimeout, (delay, value, options) => CORE['timers/promises'].setTimeout(delay, value, options)], [self.setImmediate, (value, options) => CORE['timers/promises'].setImmediate(value, options)]]) {
+  Object.defineProperty(timer, Symbol.for('nodejs.util.promisify.custom'), { value: promised, writable: false, enumerable: false, configurable: true });
+}
 Object.assign(CORE.timers, { setTimeout: self.setTimeout, setInterval: self.setInterval, clearTimeout: self.clearTimeout, clearInterval: self.clearInterval, setImmediate: self.setImmediate, clearImmediate: self.clearImmediate });
 const originalPrepareModules = prepareModules;
 /* Module preparation is tracked as entry work in its own registry. It must NOT
@@ -27722,6 +28167,10 @@ const originalWorkerMessage = self.onmessage;
 self.addEventListener('messageerror', () => { try { postMessage({ type: 'worker-message-error', phase: runtimeInitialised ? 'run' : 'init' }); } catch {} });
 let runtimeInitialised = false;
 self.onmessage = async event => {
+  /* Each kernel message starts a fresh task in the root async context: a
+   * frame left behind by an earlier await continuation must not become the
+   * AsyncLocalStorage store of unrelated work (an incoming request, stdin). */
+  ASYNC_CONTEXT.frame = undefined;
   const message = event.data; if (!message || typeof message !== 'object') return;
   try {
     if (message.type === 'init') {

@@ -61,9 +61,29 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
 | 3 | Runtime part 1: `o/runtime/worker-runtime.js` lines 1–13,000 | **done**: NTF-173–199 (2 S2). Lines 1–2,922 and the security-relevant blocks read line by line; the rest mapped by section and checked with about 300 Node-vs-runtime probes. Browser confirmation of NTF-173 and 178 moves to session 5 |
 | 4 | Runtime part 2: `worker-runtime.js` 13,000–end; `frame-kernel.js`, `preview-bridge.js`, `stream-kit.js`, installer, other runtime files | **done**: NTF-200–222 (3 S2). `preview-bridge.js`, `api.js`, compat data, `o/netlify.toml` read in full; the rest by security-relevant reading, section map and about 400 probes. The ranges still to read line by line are listed in the session-4 method note and move to session 5, with browser confirmation of NTF-213 and 215 |
 | 5 | **Changed by the owner to a fix session** ("fix everything"). The IDE audit and browser confirmations move to session 6 | **done**: 18 findings fixed (16 fully, NTF-204 and NTF-205 partly), each with regression tests in `WebNoder/test/needtofix-fixes.test.mjs`; see the session-5 summary |
-| 6 | Tests (`test/**`), third-party and licensing material, a competitor review (WebContainers, NodePod), final consolidation and ranking | not started |
+| 6 | **Fix session, continued** (owner: "push session 5, then start session 6"). The original session-6 audit scope (tests, licensing material, competitor review, final ranking) and the IDE/browser confirmations are deferred | **done**: 17 findings fixed and 6 partly fixed, 2 new findings (NTF-223 open, NTF-224 fixed); see the session-6 summary |
 
 ## Summary (updated each session)
+
+### After session 6 (fix session): 33 of 224 findings fully fixed, 8 partly (sessions 5 and 6)
+
+Fixed in session 6, each with a regression test in `WebNoder/test/needtofix-fixes.test.mjs` (or the named test file):
+
+- **Security and supply chain:** NTF-016 (CycloneDX 1.5 SBOM in every candidate, Sigstore-signed SLSA provenance and SBOM attestations, verification steps in DEPLOYMENT.md), NTF-034 (same-origin preview is now an explicit, per-browser, loopback-only opt-in; the IDE answers service-worker preview requests with 403 otherwise; SECURITY.md states the exception), NTF-035 (audit row read from the shipped markup), NTF-023 (security policy and `/.well-known/security.txt`).
+- **Runtime:** NTF-041 (AsyncLocalStorage propagates across `await` and every async boundary), NTF-206 (package `exports` resolve like Node; also fixed TypeScript reached from ESM and `.ts`/`.mts` in ES-module scope), NTF-224 (new: a failed `net.connect` emitted `'error'` twice).
+- **Documentation (S2):** NTF-001, NTF-046, NTF-077, NTF-078, NTF-079, NTF-096, NTF-102, NTF-108, NTF-125; plus NTF-018 (S4) and the rest of NTF-017 (`waitForServer` 3 min, decompressor 2 min).
+
+Partly fixed (each **Status** line says what is left):
+
+- NTF-022: security channel done; **owner** must enable GitHub private vulnerability reporting (the sandbox integration got HTTP 403) and name a DMCA agent and legal/sales/support contacts.
+- NTF-003: report stamps follow `SOURCE_DATE_EPOCH`; the Terms' effective date and which clock is right are the owner's call.
+- NTF-047, NTF-048: README states tested versions and the Next.js memory need; the IDE warns before `next build`. Newer Astro/Nuxt and a smaller build peak are engineering work.
+- NTF-049: hosted HMR needs a separate preview origin (second domain); design recorded.
+- NTF-061: CI now runs the acceptance matrix in branded Chrome and Edge and in WebKit on macOS (evidence-only until green). Real Safari, Android, touch and small viewports need devices.
+
+Verification at the end of the session: `npm test` 682 tests, 681 passing (the one failure is the README browser snapshot, which needs fresh CI browser evidence for the rebuilt SDK and is refreshed after the push), differential 137/137, full framework matrix 43/43 after the `exports` change, `check`, `typecheck`, `check-docs` and every `--check` tool clean.
+
+Not fixed yet: NTF-223 (`process.nextTick` ordering), the remaining shell gaps of NTF-204/205 (`awk`, `od`, `pushd`/`popd`, `alias`, brace expansion, arrays, `(( ))`, `$'…'`), NTF-093's `WebNoderArchive` limits, and the S3/S4 backlog.
 
 ### After session 5 (fix session): 18 of 222 findings fixed
 
@@ -687,6 +707,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-001 · "All 55 Node.js built-in modules" leaves out real built-ins
 - **Severity:** S2 · **Category:** DOCS
+- **Status:** ✅ fixed in session 6. README, WEB_IDE_INTEGRATION, GUIDE and the report (generator and output) now say what was scored: every public `builtinModules` entry of Node 22 (subpaths count as entries) plus `node:test`, 55 in total, and that the prefix-only `node:sqlite`, `node:sea` and `node:test/reporters` are **not provided** (`require('node:sqlite')` → `MODULE_NOT_FOUND`, checked in the runtime).
 - **Where:**
   - `WebNoder/README.md:18`;
   - `NODE_COMPATIBILITY_REPORT.md:9-11`;
@@ -716,6 +737,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-003 · Generated reports, commits and the Terms are dated in the future
 - **Severity:** S2 · **Category:** OPS / DOCS (legal date: user decision)
+- **Status:** 🟡 reproducibility fixed in session 6; dates are an owner item. `tools/reports.mjs` now stamps reports from `SOURCE_DATE_EPOCH` when it is set (as the release workflow and `tools/sbom.mjs` do), so a candidate's reports carry the commit time instead of the build machine's clock. The Terms' effective date and the existing report dates were not changed: which clock is right (and the legal effective date) is the owner's decision.
 - **Where:**
   - `WebNoder/TERMS_OF_SERVICE.md:3` (Effective date 2026-12-16);
   - `WebNoder/NODE_COMPATIBILITY_REPORT.md:3`, `FRAMEWORK_COMPATIBILITY_REPORT.md:3`, `PERFORMANCE_REPORT.md:3`, `SECURITY_AUDIT.md:3` (generated 2026-12-16);
@@ -832,6 +854,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-016 · Release candidate has no signing, provenance or SBOM
 - **Severity:** S2 · **Category:** SEC / OPS
+- **Status:** ✅ fixed in session 6. `tools/sbom.mjs` generates a deterministic CycloneDX 1.5 SBOM from `third_party/components.json` (the notices inventory): every embedded component with version, SPDX license or expression, purl, upstream reference and pinned wasm SHA-256, the Rust crates as nested `pkg:cargo` components, and the SHA-256 of every packaged file. It validates against the official CycloneDX 1.5 schema. `npm run release:candidate` writes it as `webnoder.cdx.json` (checksummed in `SHA256SUMS`). `.github/workflows/release-candidate.yml` now pins the SBOM timestamp to the commit, re-checks `SHA256SUMS`, and runs `actions/attest@v4` twice over `SHA256SUMS`: Sigstore-signed SLSA build provenance and the SBOM attestation (job permissions `id-token: write`, `attestations: write`). Verification steps (`gh attestation verify … --repo MagmaMines/Project-142`) are in `DEPLOYMENT.md`; `ENTERPRISE_READINESS.md` updated. The first attested run happens the next time the owner dispatches the workflow. Tests: NTF-016 cases in `needtofix-fixes.test.mjs` and SBOM checks in the candidate test (`tooling.test.mjs`).
 - **Where:** `.github/workflows/release-candidate.yml`; `ENTERPRISE_READINESS.md:135`
 - **What:**
   - The internal candidate is an unsigned artefact with a checksum manifest.
@@ -842,7 +865,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-017 · `bootTimeoutMs` defaults to 10 minutes
 - **Severity:** S2 · **Category:** UX
-- **Status:** ✅ fixed in session 5. `bootTimeoutMs` now defaults to 120 000 ms (2 min); docs and types updated.
+- **Status:** ✅ fixed in session 5. `bootTimeoutMs` now defaults to 120 000 ms (2 min); docs and types updated. Session 6 finished the other two 600 s defaults: `waitForServer` now defaults to 180 000 ms (3 min; the slowest framework-matrix dev server, Nuxt, starts in about 40 s) and the asset decompressor to 120 000 ms. Both are in the CHANGELOG as default changes.
 - **Where:** `WebNoder/API_REFERENCE.md:40`; `o/embed/webnoder-kernel-api.template.js:379-386,468`
 - **What:**
   - When a host page's CSP blocks the srcdoc bootstrap, `whenReady()` hangs for **600 s** before `ERR_KERNEL_BOOT_TIMEOUT` fires.
@@ -854,6 +877,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-018 · `waitForServer` default timeout isn't documented
 - **Severity:** S4 · **Category:** DOCS
+- **Status:** ✅ fixed in session 6. API_REFERENCE and the `.d.ts` list the defaults (`path` `'/'`, `timeoutMs` 180 000, `intervalMs` 250).
 - **Where:** `WebNoder/API_REFERENCE.md:186`; code `webnoder-kernel-api.template.js:992`
 - **What:** The table lists `timeoutMs` without its default. The code default is 600000 ms, so a server that never starts blocks for 10 minutes. The `intervalMs` default (250) isn't listed either.
 
@@ -880,6 +904,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-022 · Contact for every legal, security and sales channel is one marketing URL
 - **Severity:** S2 · **Category:** SEC / DOCS
+- **Status:** 🟡 security channel fixed in session 6; legal channels open. The deployed site now publishes an RFC 9116 `/.well-known/security.txt` (`o/site/.well-known/security.txt`, in the `stage-site.mjs` allowlist; Contact = GitHub private advisory form, then beyoneer.xyz; Expires < 1 year, guarded by a test that fails once it goes stale; Policy = the repository security policy). SECURITY.md names GitHub private vulnerability reporting as the primary channel. **Owner actions still open:** (1) enable *Private vulnerability reporting* in the repository's Settings → Code security (the sandbox integration got HTTP 403 for `PUT /private-vulnerability-reporting`; until it is enabled the advisory link 404s for reporters and the beyoneer.xyz fallback applies); (2) a designated DMCA agent with a postal and email address (17 U.S.C. § 512(c)(2)), plus concrete legal/sales/support contacts in LEGAL.md, LICENSING.md, SUPPORT_AND_SLA.md, TERMS_OF_SERVICE.md and LICENSE. These cannot be invented.
 - **Where:**
   - `SECURITY.md:5-6`; `LEGAL.md:5,65,75`; `LICENSING.md:9,43`; `SUPPORT_AND_SLA.md:4,43`; `TERMS_OF_SERVICE.md:5,22,91`; `LICENSE:18,83`.
 - **What:** Every channel says "through <https://beyoneer.xyz> with the subject …". That covers sales, security reports, DMCA notices, certificate checks and support. A website has no "subject". There is no security mailbox, no `security.txt`, no PGP key and no designated DMCA agent address.
@@ -891,6 +916,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-023 · GitHub's private vulnerability reporting isn't mentioned or enabled
 - **Severity:** S4 · **Category:** SEC
+- **Status:** ✅ fixed in session 6 (docs), pending one owner click. `.github/SECURITY.md` (which GitHub shows on the Security tab, unlike `WebNoder/SECURITY.md`) and `WebNoder/SECURITY.md` point to the private advisory form. Enabling the setting needs repository-admin rights (see NTF-022).
 - **Where:** `SECURITY.md`
 - **What:** The repository is on GitHub, but SECURITY.md doesn't point to GitHub's "Report a vulnerability" (private advisory) flow, which would give a confidential channel with no extra infrastructure. Verify the repository setting in a later session.
 
@@ -961,6 +987,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-034 · SECURITY.md promises isolation that the loopback preview mode removes
 - **Severity:** S2 · **Category:** SEC / DOCS
+- **Status:** ✅ fixed in session 6 (made opt-in, secure default). The same-origin service-worker preview now needs loopback + an active worker + an explicit per-browser opt-in (Editor settings → "Same-origin preview with HMR", stored as `webnoder-same-origin-preview` in the IDE origin's `localStorage`, never in workspace settings, so an imported or cloned workspace cannot enable it). Without it the IDE answers every `webnoder-sw-http` relay request with 403, so a link or typed `/__webnoder_preview__/` URL cannot run project output on the IDE origin either. `probeCapabilities` reports the opt-in state. SECURITY.md now states the exception and its risk; SECURITY_AUDIT.md, GUIDE.md, FRAMEWORK_COMPATIBILITY_REPORT.md and the `coi-sw.js` comment updated; `test/browser/vite-hmr-e2e.cjs` sets the opt-in. Breaking for loopback users who relied on the old default (CHANGELOG). Tests: `welcome.test.mjs` (opt-in/loopback/hosted matrix) and an NTF-034 case in `needtofix-fixes.test.mjs`.
 - **Where:** `SECURITY.md:20-22` against `SECURITY_AUDIT.md:13,42-46`; gate `swPreviewEnabled()` in `o/site/index.html`
 - **What:**
   - Customer-facing SECURITY.md says project code "cannot reach the host page's DOM, cookies, `localStorage` or IndexedDB".
@@ -974,6 +1001,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-035 · SECURITY_AUDIT.md, "generated from the code", misstates the preview sandbox
 - **Severity:** S3 · **Category:** DOCS / SEC
+- **Status:** ✅ fixed in session 6. `tools/reports.mjs` now reads the `#preview` sandbox attribute from the shipped HTML (and fails the report run if it is missing or contains `allow-same-origin`), so the audit row shows the real `allow-scripts allow-forms`. SECURITY_AUDIT.md regenerated for that row.
 - **Where:** `SECURITY_AUDIT.md:12` against `o/site/index.html:124`
 - **What:**
   - The audit shows `<iframe id="preview" sandbox="allow-scripts">`, but the real attribute is `sandbox="allow-scripts allow-forms"`.
@@ -1027,6 +1055,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-041 · AsyncLocalStorage has "no async propagation", but the module is scored 100%
 - **Severity:** S2 · **Category:** BUG / DOCS (verify against the runtime in session 3 or 4)
+- **Status:** ✅ fixed in session 6. Confirmed as a runtime bug (two concurrent `als.run()` contexts: B's store leaked into A after every `await`, timer, `nextTick`, fs callback; `AsyncResource.bind(fn)()` threw). The async context is now one immutable frame that `run`/`exit` restore synchronously. It is captured at `then`, `queueMicrotask`, `nextTick`, timers, `setImmediate`, fs callbacks and `AsyncResource`. The module loader rewrites native `await` (plus `try` blocks that contain `await` and `for await` heads) so continuations re-install the frame, with stack columns mapped back to the file. The rewrite was checked on 36,873 installed CJS/ESM files (0 broken) and 38 tricky expressions (identical results), and keeps microtask order. Probes match Node 22 for await, timers, immediates, ticks, fs, `for await`, async generators, catch/finally after rejection, `snapshot`, static `bind`, `disable`, `exit`, `enterWith` and concurrent HTTP requests. Code built at run time (`eval`, `new Function`, `vm`) is not rewritten. `util.promisify(setTimeout/setImmediate)` now works too. The compatibility report and GUIDE no longer say "no async propagation". Tests: two NTF-041 cases in `needtofix-fixes.test.mjs`.
 - **Where:** `NODE_COMPATIBILITY_REPORT.md:58,132`
 - **What:**
   - The status table says "`AsyncLocalStorage` is synchronous-scope based (no async propagation)".
@@ -1070,6 +1099,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-046 · Report documents a `webnoder build` command that doesn't exist
 - **Severity:** S2 · **Category:** DOCS / BUG
+- **Status:** ✅ fixed in session 6. The report row (generator and output) no longer mentions a `webnoder build` command. It says what works: the project's own `npm run build`, then `npx serve dist --port 5173 &` on the virtual loopback, verified by a new test; the native-profile ZIP export is labelled experimental.
 - **Where:** `FRAMEWORK_COMPATIBILITY_REPORT.md:84`; source `tools/reports.mjs:223`
 - **What:**
   - The report says "Production preview: Supported. `webnoder build` output can be previewed…".
@@ -1079,6 +1109,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-047 · Current Astro (6.x) and Nuxt (≥ 4.5) aren't supported
 - **Severity:** S2 · **Category:** COMP / UX
+- **Status:** 🟡 disclosed in session 6, engineering open. README now states the tested versions (Nuxt 4.4.x, Astro 5.x), that Nuxt 4.5+ and Astro 6 do not run yet and that `@latest` installs them; the built-in Nuxt template pins 4.4.8. Real support needs a runtime Node baseline ≥ 22.23.4 that the differential suite verifies (reporting a newer `process.version` without the matching behaviour would just move the failure), and threaded `@rolldown/binding-wasm32-wasi` for Nuxt 4.5+. Full framework matrix re-run in session 6: 43/43.
 - **Where:**
   - `FRAMEWORK_COMPATIBILITY_REPORT.md:81-82`;
   - `tools/framework-matrix.mjs:709`;
@@ -1094,6 +1125,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-048 · A Next.js production build needs about 3.5 GB of renderer memory
 - **Severity:** S2 · **Category:** UX
+- **Status:** 🟡 mitigated in session 6. The IDE prints a warning before a Next.js production build, whether typed directly or run through a package script whose command is `next build` (`nextBuildMemoryNotice` in `o/site/index.html`, test in `needtofix-fixes.test.mjs`), and the README states the ~3.5 GB requirement. Reducing the peak itself (webpack worker memory) remains open.
 - **Where:** `FRAMEWORK_COMPATIBILITY_REPORT.md:80`
 - **What:**
   - The report says a production webpack build "peaks around 3.5 GB of renderer memory".
@@ -1103,6 +1135,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-049 · HMR works only on loopback hosts, not on the hosted deployment
 - **Severity:** S2 · **Category:** COMP / UX
+- **Status:** 🟡 partly addressed in session 6. Docs are now accurate: HMR in the browser needs the opt-in, loopback-only same-origin preview (NTF-034); hosted deployments use the sandboxed preview with live reload. Real hosted HMR needs a **separate preview origin** (WebContainers-style: a second registrable domain or per-project subdomain that serves `/__webnoder_preview__/` with its own service worker and talks to the IDE only over `postMessage`), so preview code never shares the IDE origin. That needs a second domain from the owner and is recorded as the follow-up design. `vite-hmr-e2e.cjs` still needs a hosted IDE origin, so it is not yet in CI.
 - **Where:** `FRAMEWORK_COMPATIBILITY_REPORT.md:83,93-97`
 - **What:**
   - Browser DOM HMR needs the same-origin service-worker preview path, and that path is only enabled on `localhost`, `127.0.0.1` or `::1`.
@@ -1203,6 +1236,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-061 · No browser evidence for branded browsers, mobile, touch or real Safari
 - **Severity:** S2 · **Category:** BROWSER / COMP
+- **Status:** 🟡 partly fixed in session 6. New CI job `branded-browsers` runs the full acceptance matrix in stable Google Chrome and Microsoft Edge (`WEBNODER_BROWSER_CHANNEL`, supported by `test/browser/helpers/launch.cjs` and recorded as `channel` in the matrix report) and in WebKit on macOS, uploading `browser-{chrome,msedge,webkit-macos}-results`. It is `continue-on-error` until each entry has passed once, and its results are not merged into the README table. BROWSER_SUPPORT.md documents it. Still open (needs devices or a device cloud, owner item): real Safari on macOS/iOS, Android Chrome, touch input, small viewports.
 - **Where:** `BROWSER_SUPPORT.md:3-5,211-212`; `README.md:37-46`
 - **What:**
   - All evidence is from headless Linux Playwright builds (Chromium 158, Firefox 159, WebKit 27.2).
@@ -1337,6 +1371,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-077 · EMBEDDING and API_REFERENCE disagree on whether `run('node server.js')` resolves
 - **Severity:** S2 · **Category:** DOCS / BUG
+- **Status:** ✅ fixed in session 6. Tested: `run('node server.js')` resolves once the entry has run and its startup work has settled, and the server keeps serving for later commands (new test). API_REFERENCE now states that and the dev-server exception (`npm run dev` may stay pending: use `&` or do not await, then `waitForServer`); EMBEDDING's dev-server comment no longer promises "resolves when vite is up".
 - **Where:** `EMBEDDING.md:85-87,190` against `API_REFERENCE.md:147-149`
 - **What:**
   - EMBEDDING says `run('node server.js')` "**resolves once the entry file is evaluated**, even if the program keeps a server listening".
@@ -1349,6 +1384,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-078 · EMBEDDING "What you do NOT get" contradicts the compatibility report
 - **Severity:** S2 · **Category:** DOCS
+- **Status:** ✅ fixed in session 6. EMBEDDING's "What you do NOT get" now matches the runtime and the report: `net`/`tls`/`http2`/`dgram` work on the virtual loopback and external sockets fail with `ENOTSUP` (checked); TLS servers, `X509Certificate`, RSA-PSS and `generateKeyPairSync('rsa')` work, and only sync `rsa-pss`/DSA generation and encrypted PEM throw (checked); the dead `README.md → Node compatibility` reference points to NODE_COMPATIBILITY_REPORT.md. Found and fixed NTF-224 on the way.
 - **Where:** `EMBEDDING.md:209-226` against `NODE_COMPATIBILITY_REPORT.md:126-130`
 - **What:** EMBEDDING says:
   - "`net.Socket`, `dgram`, `tls` … throw `ERR_VIRTUAL_OS`-family errors". The report says all three work over virtual loopback. `ERR_VIRTUAL_OS` occurs once in the whole runtime.
@@ -1358,6 +1394,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-079 · EMBEDDING says COOP/COEP "only unlock the IDE's WASIX profile"
 - **Severity:** S2 · **Category:** DOCS
+- **Status:** ✅ fixed in session 6. EMBEDDING's hosting section now says cross-origin isolation is not required but recommended, and what it enables (`SharedArrayBuffer`, shared-memory `worker_threads`, synchronous `child_process`; otherwise `ERR_NOT_SUPPORTED`), linking DEPLOYMENT.md for the headers.
 - **Where:** `EMBEDDING.md:269-271`
 - **What:**
   - In reality, isolation enables `SharedArrayBuffer`, real `worker_threads` shared memory and synchronous `child_process`.
@@ -1500,6 +1537,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-096 · The recommended SSO pattern calls a method that doesn't exist: `kernel.exec()`
 - **Severity:** S2 · **Category:** DOCS / BUG
+- **Status:** ✅ fixed in session 6. `kernel.exec(...)` → `kernel.run(...)` in PRIVATE_REGISTRIES_AND_SSO.md.
 - **Where:** `PRIVATE_REGISTRIES_AND_SSO.md:74`
 - **What:**
   - Pattern A, labelled "recommended" for "Production, enterprises", ends with `await kernel.exec('npm install @acme/design-system react')`.
@@ -1551,6 +1589,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-102 · GUIDE contradicts itself and the compatibility report on networking, wasi and cluster
 - **Severity:** S2 · **Category:** DOCS
+- **Status:** ✅ fixed in session 6. The GUIDE boundaries table now matches the report: `tls`/`http2`/`dgram`/`dns` on virtual loopback (DoH for `dns`), `wasi` loopback socket syscalls, `cluster` real via `VirtualNodeWorker`, `inspector` with a real `Session`; the "bounded by real threads" and "single-threaded worker runtime" wording is replaced, and the table points to the report as authoritative.
 - **Where:** `GUIDE.md:317-319,321-324,426-427` against `GUIDE.md:618-644` and `NODE_COMPATIBILITY_REPORT.md:129-135`
 - **What:** The GUIDE's "remaining behavioural boundaries" table and nearby text disagree with the report, and with the GUIDE's own later section:
 
@@ -1614,6 +1653,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-108 · GUIDE presents the native browser-WASM profile as working
 - **Severity:** S2 · **Category:** DOCS / UX
+- **Status:** ✅ fixed in session 6. GUIDE's opening section is now "Two runtime profiles (one of them works today)": the compatibility engine is what ships, and the native browser-WASM profile is marked experimental and not working (package acquisition blocked), with every native mention (1500 ms reload, native HMR) qualified. The `nativeInstall`/`nativeBuild` buttons were checked: they run `npm install` / `npm run build` in the compatibility engine, as the GUIDE now says.
 - **Where:** `GUIDE.md:13-23,109,117-118,572-573` against `FRAMEWORK_COMPATIBILITY_REPORT.md:107-110`
 - **What:**
   - The GUIDE opens with "Two runtimes" and says the native profile (a "portable Node build in WASM", with "real npm/pnpm inside the VM") "activates when the page is cross-origin isolated and the host serves the runtime origin".
@@ -1770,6 +1810,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-125 · WORKSPACE_RECOVERY's alternative boot path uses a property that doesn't exist, so it silently boots an empty workspace
 - **Severity:** S2 · **Category:** DOCS / BUG
+- **Status:** ✅ fixed in session 6. WORKSPACE_RECOVERY shows the correct boot path (`const verified = await WebNoderKernel.validateBackup(saved.backup); WebNoderKernel.create({ files: verified.files })`) and warns that `files: undefined` boots an empty project whose checkpoint would replace the last good generation.
 - **Where:** `WORKSPACE_RECOVERY.md:45` against `o/embed/webnoder-kernel.d.ts:264`
 - **What:**
   - The doc says `WebNoderKernel.create({ files: verified.backup.files })` "is another boot path".
@@ -2619,6 +2660,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-206 · Package `exports` resolution differs from Node: condition order, `import` for `require()`, `null` patterns, `..` subpaths, `.mts`
 - **Severity:** S3 · **Category:** BUG
+- **Status:** ✅ fixed in session 6. Conditions are now picked by the `exports` object's key order within Node's condition set (`browser` and the other module kind are last-resort fallbacks only); pattern keys use Node's `PATTERN_KEY_COMPARE` (most specific wins) and `null` targets block; targets and pattern matches with `.`/`..`/`node_modules` segments throw `ERR_INVALID_MODULE_SPECIFIER`, non-relative export targets `ERR_INVALID_PACKAGE_TARGET`; a subpath not in `exports` throws `ERR_PACKAGE_PATH_NOT_EXPORTED` instead of falling back to the file on disk; `.mts` is ESM and `.cts` CommonJS regardless of `type`. While verifying, two related loader bugs were fixed: TypeScript reached only through `import` from an ESM entry was never compiled (the pre-pass followed only `require()`), and `.ts`/`.mts` evaluated by the ESM loader were compiled to CommonJS (`module is not defined`). All results match Node 22.22.3 on the same tree (test in `needtofix-fixes.test.mjs`). Still deliberately lenient (documented in NODE_COMPATIBILITY_REPORT.md): `require()` of an `import`-only export, and `main` when `exports` has no `"."`.
 - **Where:** `o/runtime/worker-runtime.js:18047-18071` (`activeConditions`), `:18072` (`resolveConditional`), `:18078-18130` (`packageExportsTarget`), `:18150-18162` (`moduleFormat`).
 - **What:**
 
@@ -2771,3 +2813,16 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 - **Evidence:** The k01 probe under Node 22.22.3 and the runtime. Groups, counters, `console.dir` depth, format specifiers (`%s %d %i %f %j %o %O %c`), Map/Set/Symbol/class/sparse arrays, circular references and getters all matched.
 - **Why it matters:** `console.table` is a common way to inspect data in a teaching or prototyping IDE, and the output is visibly broken. The promise state is misleading when debugging async code.
 
+#### NTF-223 · `process.nextTick` callbacks run after already-queued promise jobs
+- **Severity:** S3 · **Category:** BUG (found in session 6 while verifying NTF-041)
+- **Where:** `o/runtime/worker-runtime.js` `processObj.nextTick` (implemented with `queueMicrotask`)
+- **What:** At the end of a script, Node runs the whole `nextTick` queue before promise jobs. The runtime queues ticks as ordinary microtasks, so `Promise.resolve().then(p); queueMicrotask(q); process.nextTick(t)` runs `p q t` instead of Node's `t p q`. All other orderings in the session-6 microtask probe (awaits, thenables, async generators, `for await`) match Node.
+- **Why it matters:** Code that relies on ticks running first (stream internals, some test frameworks, "emit after the constructor returns" patterns) can observe a different order than in Node.
+
+
+#### NTF-224 · A failed `net.connect` emitted `'error'` twice
+- **Severity:** S3 · **Category:** BUG (found in session 6 while verifying NTF-078)
+- **Status:** ✅ fixed in session 6. The three failure paths (external host → `ENOTSUP`, closed loopback port → `ECONNREFUSED`, missing Unix socket → `ENOENT`) now call `destroy(err)`, which emits once, and emit directly only when no listener exists, so an unhandled socket error still surfaces as in Node. Test in `needtofix-fixes.test.mjs`.
+- **Where:** `o/runtime/worker-runtime.js` `NetSocket` connect paths (`this.emit('error',e);this.destroy(e);`, while `destroy(err)` also emits `'error'` when listeners exist).
+- **What:** `net.connect(80, 'example.com').on('error', …)` saw two `ENOTSUP` events; Node emits one (checked against Node 22.22.3 with a refused loopback port).
+- **Why it matters:** Retry and error-counting logic runs twice, for example reconnect loops that schedule two retries per failure.

@@ -333,6 +333,7 @@ export class WebNoderKernel {
   kill(pid: number, signal?: string, options?: { all?: boolean }): Promise<boolean>;
   http(input: string, init?: WebNoderHttpOptions): Promise<WebNoderHttpResponse>;
   httpJson(input: string, init?: WebNoderHttpOptions): Promise<unknown>;
+  /** Polls until `port` is listening and answers `path` with a status below 500. Defaults: path '/', timeoutMs 180000, intervalMs 250. */
   waitForServer(port: number, options?: { path?: string; timeoutMs?: number; intervalMs?: number; signal?: AbortSignal }): Promise<unknown>;
   getPreviewCookies(port: number, path?: string, options?: { includeHttpOnly?: boolean }): string;
   setPreviewCookie(port: number, cookie: string, path?: string): void;

@@ -82,9 +82,11 @@ fails fast with a name you can branch on.
   `echo`, pipes and redirects work.
   Output streams through `onData({stream: 'stdout'|'stderr', data})` and the
   `stdout`/`stderr` events while the promise is pending.
-  `run('node server.js')` **resolves once the entry file is evaluated**, even
-  if the program keeps a server listening — the server keeps serving while you
-  keep running commands.
+  `run('node server.js')` **resolves once the entry file is evaluated** and its
+  startup work has settled, even if the program keeps a server listening — the
+  server keeps serving while you keep running commands. Dev-server CLIs
+  (`npm run dev`) can stay pending while they watch files: start them with `&`
+  or without `await`, then use `waitForServer(port)`.
 - `kernel.sendInput(text)` — stdin for a program that is reading (prompts, REPLs).
 - `kernel.kill(pid, signal?, options?)` — sends a signal to a process. Pass `{ all: true }` as the third argument to kill every virtual process (the shell, pid 1, is never killed — use `stop()`/`destroy()` for that).
 
@@ -187,7 +189,7 @@ await kernel.writeFile('index.html', '<h1 id="app">booting</h1><script type="mod
 await kernel.writeFile('src/main.js', "document.querySelector('#app').textContent = 'ready';\n");
 
 await kernel.run('npm install');                 // streamed from registry.npmjs.org
-kernel.run('npm run dev').catch(() => {});       // resolves when vite is up; vite keeps running
+kernel.run('npm run dev').catch(() => {});       // not awaited: may stay pending while vite watches
 const response = await kernel.waitForServer(5173);
 // response.body is the served HTML — render it in your own preview pane,
 // rewrite asset URLs through kernel.http(), or just show the status.
@@ -206,8 +208,10 @@ of the IDE is not included.
 Stated as code, not as prose — each of these throws a **named error**, so your
 UI can catch and explain it:
 
-- **No raw TCP/UDP.** `net.Socket`, `dgram`, `tls` are not implemented as real
-  sockets; they throw `ERR_VIRTUAL_OS`-family errors. Inside programs, network
+- **No external raw TCP/UDP.** `net`, `tls`, `http2` and `dgram` work between
+  programs inside the kernel (virtual loopback: servers, clients, TLS with SNI
+  and ALPN, UDP). A socket to any outside host fails with `ENOTSUP` ("Raw
+  outbound TCP is unavailable in browser-only mode"). Inside programs, network
   access is limited by the kernel's own policy to `https://registry.npmjs.org`
   (npm installs) plus any private registries you configure; other hosts are
   blocked by that CSP, not by reachability.
@@ -219,9 +223,13 @@ UI can catch and explain it:
 - **No unknown binaries.** `python`, `git`, `make` are not present:
   `run('python …')` exits non-zero with `Unknown command: python` on stderr;
   spawning them from Node code fails with `ENOENT: No browser executable named …`.
-- **No TLS as a server, no X.509 certificate parsing, no RSA-PSS.** RSA key
-  pairs come from `crypto.subtle`; `generateKeyPairSync` throws with the
-  reason. See `README.md → Node compatibility` for the measured crypto matrix.
+- **Crypto gaps are explicit.** TLS servers (`https.createServer`,
+  `tls.createServer`) work on the virtual loopback, `X509Certificate` parses
+  PEM/DER, RSA-PSS signatures work and `generateKeyPairSync` creates
+  `rsa`/`ec`/`ed25519`/`x25519` keys. Not provided: synchronous `rsa-pss`/DSA
+  key generation and encrypted PEM, which throw `ERR_CRYPTO_OPERATION_FAILED`
+  or `ERR_OSSL_UNSUPPORTED` rather than returning wrong bytes. The measured
+  matrix is in [NODE_COMPATIBILITY_REPORT.md](NODE_COMPATIBILITY_REPORT.md).
 - **Process limit: 8** including the shell. The ninth spawn fails with
   `EAGAIN: Virtual process limit reached`.
 - **Virtual request bodies ≤ 1 MiB, responses ≤ 8 MiB** between your page and
@@ -266,9 +274,12 @@ default, override with the `limits` option). Exceeding them fails with `ENOSPC`
   (a plain `<script src>`), or inline it — the bundle contains no raw
   `</script`, `<`, `>` or `&`, so it is safe to paste inside a `<script>`
   element.
-- **Cross-origin isolation is not required.** COOP/COEP headers only unlock
-  the IDE's WASIX profile; the embed boots and runs without them (that is how
-  the E2E below is tested).
+- **Cross-origin isolation is not required, but recommended.** The embed boots
+  and runs without COOP/COEP (that is how the E2E below is tested). With them
+  the page gets `SharedArrayBuffer`, so `worker_threads` share real memory and
+  synchronous `child_process` calls (`execSync`, `spawnSync`, `execFileSync`)
+  work; without them those calls fail with `ERR_NOT_SUPPORTED` and shared
+  memory is emulated. See [DEPLOYMENT.md](DEPLOYMENT.md) for the headers.
 - `file://` works for the kernel itself, but npm installs need
   `https://registry.npmjs.org` reachable from the visitor's browser, or a
   private registry configured with the `registries` option.

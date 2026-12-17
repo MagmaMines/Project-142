@@ -17,22 +17,73 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 - The `crypto.subtle` AES-GCM fallback is real AES-GCM (IV, AAD, tag checks);
   ECDH rejects public keys that are not on the curve.
 - Hosted responses send `frame-ancestors 'self'`, `X-Frame-Options` and HSTS.
+- Release candidates ship a CycloneDX 1.5 SBOM (`webnoder.cdx.json`,
+  `npm run sbom`) and get Sigstore-signed SLSA build-provenance and SBOM
+  attestations; verify with `gh attestation verify` (see DEPLOYMENT.md).
+- Security reports go through GitHub private vulnerability reporting; the
+  deployed site publishes `/.well-known/security.txt` (RFC 9116).
+- **Breaking (IDE, loopback only):** the same-origin service-worker preview
+  (native ES modules and browser HMR) is now an opt-in in Editor settings,
+  stored per browser. By default every host uses the sandboxed preview, and the
+  IDE answers `/__webnoder_preview__/` requests with 403 unless the opt-in is on.
+  Upgrade note: on `localhost`, tick "Same-origin preview with HMR" to get the
+  previous behaviour.
 
 ### SDK
 
 - **Breaking (default):** `bootTimeoutMs` defaults to 2 minutes instead of 10.
+- **Breaking (default):** `waitForServer` gives up after 3 minutes instead of
+  10 (pass `timeoutMs` for slower servers); the bundled-asset decompressor
+  times out after 2 minutes.
 - `import { create } from 'webnoder/kernel'` and `require('webnoder/kernel')`
   return the named API.
 - `createWorkspaceBackup`, `restoreWorkspace` and `WorkspaceStore` accept
   workspaces up to 384 MiB (256 MiB per file, 40 000 entries).
   `createBackup`/`validateBackup` accept `{ limits }`.
 
+### IDE
+
+- A Next.js production build (direct or through a package script) prints a
+  warning first: it needs about 3.5 GB of tab memory.
+- README states tested framework versions (Nuxt 4.4.x, Astro 5.x) and the
+  Next.js build memory requirement.
+
+### Documentation
+
+- Corrected claims that did not match the code: the built-in module count
+  (`node:sqlite`/`node:sea` are not provided), a nonexistent `webnoder build`
+  command, `kernel.exec` (it is `run`), the workspace-restore boot path
+  (`verified.files`), what a foreground `run('node server.js')` does, the
+  networking/crypto/COOP-COEP statements in EMBEDDING.md, the GUIDE's
+  networking, `wasi` and `cluster` table, and the native browser-WASM profile
+  (experimental, not working yet).
+- Report timestamps follow `SOURCE_DATE_EPOCH` when it is set.
+
 ### Runtime
+
+- **Breaking (matches Node):** package `exports` are authoritative. A subpath
+  a package does not export (or maps to `null`) now throws
+  `ERR_PACKAGE_PATH_NOT_EXPORTED` instead of loading the file from disk;
+  `..`/`node_modules` segments throw `ERR_INVALID_MODULE_SPECIFIER`. Conditions
+  follow the `exports` key order and the most specific pattern wins, as in Node.
+- `.mts` files are ES modules and `.cts` files CommonJS; TypeScript imported
+  from an ES module entry, or living in a `"type": "module"` package, now
+  compiles and loads.
+- A failed `net.connect` (external host, refused port, missing Unix socket)
+  emits `'error'` once instead of twice.
 
 - `process.version` is `v22.22.3+webnoder`; semver ranges such as `>=18` now
   match.
 - Streams decode each `setEncoding` stream separately (base64/hex carry).
 - Large outputs are delivered in full (rate-limited) instead of truncated.
+- `AsyncLocalStorage` propagates like Node: concurrent `run()` contexts stay
+  isolated across `await`, promises, timers, `setImmediate`, `nextTick`,
+  `queueMicrotask`, fs callbacks, `for await` and catch/finally after a
+  rejected `await`. `AsyncResource.bind`, `AsyncLocalStorage.bind`/`snapshot`
+  and `disable` follow Node. The module loader rewrites `await` for this (stack
+  columns are mapped back to the file); code built with `eval`/`new Function`/
+  `vm` is not rewritten.
+- `util.promisify(setTimeout)` and `util.promisify(setImmediate)` work.
 - Shell: POSIX field splitting and `"$@"`, tilde expansion, parameter
   operators (`${V:-x}`, `${V%.*}`, `${#V}` …), full `$(( ))` arithmetic,
   comments, `let`, `NAME+=`, `trap … EXIT`, `test`/`[`/`[[` with `-a -o ( )`.

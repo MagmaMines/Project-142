@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
-const { launchBrowser } = require('../test/browser/helpers/launch.cjs');
+const { launchBrowser, browserChannel } = require('../test/browser/helpers/launch.cjs');
 export const root = fileURLToPath(new URL('../', import.meta.url));
 export const suites = [
   { id: 'loading', group: 'loading-lifecycle', file: 'loading-e2e.cjs', args: [] },
@@ -93,7 +93,8 @@ export async function runMatrix({ browsers, report }) {
   };
   const save = () => { fs.mkdirSync(path.dirname(report), { recursive: true }); fs.writeFileSync(report, JSON.stringify(result, null, 2) + '\n'); };
   for (const name of browsers) {
-    const entry = { name, version: null, status: 'blocked', verifiedGroups: [], tests: [] };
+    const channel = name === 'chromium' ? browserChannel(process.env, name) : '';
+    const entry = { name, ...(channel ? { channel } : {}), version: null, status: 'blocked', verifiedGroups: [], tests: [] };
     result.browsers.push(entry);
     const previous = process.env.WEBNODER_BROWSER;
     try {

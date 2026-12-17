@@ -2,9 +2,16 @@
 
 ## Reporting a vulnerability
 
-Report security issues privately to the Beyoneer XYZ team through
-<https://beyoneer.xyz> with the subject "Security report". Do not open a public
+Report security issues privately through GitHub's private vulnerability
+reporting: <https://github.com/MagmaMines/Project-142/security/advisories/new>
+("Report a vulnerability" on the repository's Security tab). The report and the
+discussion stay visible only to you and the maintainers until an advisory is
+published. If you cannot use GitHub, contact the Beyoneer XYZ team through
+<https://beyoneer.xyz> and ask for a private channel. Do not open a public
 issue, pull request or discussion for a suspected vulnerability.
+
+The deployed IDE publishes the same contacts in
+[`/.well-known/security.txt`](https://www.rfc-editor.org/rfc/rfc9116) (RFC 9116).
 
 Please include the WebNoder version (`WebNoderKernel.version`), the browser
 and version, whether the page was cross-origin isolated, and the smallest
@@ -34,6 +41,14 @@ disclosure, and credit reporters who want to be credited.
   [PRIVATE_REGISTRIES_AND_SSO.md](PRIVATE_REGISTRIES_AND_SSO.md).
 - **Service worker.** Control messages are accepted only from the IDE's own
   window clients, and it caches only in-scope static assets and navigations.
+- **Previews are sandboxed by default.** The app preview is an opaque-origin
+  sandboxed frame. **Exception, off by default:** on a loopback host
+  (`localhost`, `127.0.0.1`, `::1`) a developer can enable *Same-origin preview
+  with HMR* in Editor settings. That setting is stored per browser (never in a
+  workspace) and makes preview pages run on the IDE's origin, so code from the
+  project being previewed can read every workspace stored in that browser and
+  control the IDE. Enable it only for projects and packages you trust. Without
+  it, the IDE refuses to serve project output on its own origin.
 
 ## Limits you should plan for
 

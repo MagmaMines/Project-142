@@ -77,7 +77,10 @@ guides under `/docs/`. It still excludes repository metadata and private files.
 `npm run release:candidate` additionally builds a complete private local SDK
 package at `dist/webnoder-candidate/sdk`, preserving adapter asset paths, type
 exports, examples and documentation. `SHA256SUMS` covers every packaged file
-except the checksum manifest itself. This does not publish an npm release or
+except the checksum manifest itself, and `webnoder.cdx.json` is a CycloneDX 1.5
+SBOM (every embedded third-party component with version, SPDX license, package
+URL and pinned WebAssembly hashes, bound to the SHA-256 of each packaged file;
+`npm run sbom` prints it for the working tree). This does not publish an npm release or
 clear the remaining commercial release gates (third-party notices and
 browser sign-off). Deploying WebNoder needs a signed license that covers the
 deployment ([LICENSING.md](LICENSING.md)).
@@ -111,8 +114,27 @@ The document carries a `<script id="webnoder-build-manifest">` block listing
 every embedded source and native asset with its sha256, the anchors, and the
 three references it cannot embed (`coi-sw.js`, `/native-kernel.mjs`,
 `/node_modules/@wasmer/sdk/`). Builds are byte-for-byte reproducible.
-`npm run release:candidate` writes the artifact, the SDK package and a
-`SHA256SUMS` file under `dist/webnoder-candidate`.
+`npm run release:candidate` writes the artifact, the SDK package, a
+`SHA256SUMS` file and the `webnoder.cdx.json` SBOM under `dist/webnoder-candidate`.
+
+### Verifying a release candidate
+
+Candidates built by the **Release candidate** workflow
+(`.github/workflows/release-candidate.yml`) carry two Sigstore-signed
+attestations for every file in `SHA256SUMS`: SLSA build provenance (which
+repository, commit and workflow run built it) and the CycloneDX SBOM. To check a
+downloaded candidate:
+
+```sh
+sha256sum --check --strict SHA256SUMS
+gh attestation verify webnoder-standalone.html --repo MagmaMines/Project-142
+gh attestation verify webnoder-kernel.js --repo MagmaMines/Project-142 \
+  --predicate-type https://cyclonedx.org/bom
+```
+
+The first `gh attestation verify` checks the build provenance; the second
+checks the SBOM attestation. A file that was rebuilt elsewhere or altered
+after the run fails verification.
 
 ## Building from source
 

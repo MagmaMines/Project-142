@@ -128,3 +128,46 @@ jobs:
           name: browser-${{ matrix.browser }}-results
           path: WebNoder/.cache/browser-${{ matrix.browser }}.json
           if-no-files-found: warn
+
+  # Branded browsers and a non-Linux engine (NTF-061): stable Google Chrome and
+  # Microsoft Edge, and WebKit on macOS (Apple's graphics, font and storage
+  # stack; still Playwright WebKit, not Safari). Their reports are published as
+  # annotations and artifacts, separate from BROWSER_TEST_RESULTS.json.
+  branded-browsers:
+    name: Runtime acceptance (${{ matrix.id }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    # Evidence-gathering until each entry has passed once; then remove this so
+    # the branded browsers gate merges like the Linux engines do.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: chrome, os: ubuntu-latest, browser: chromium, channel: chrome, install: chrome }
+          - { id: msedge, os: ubuntu-latest, browser: chromium, channel: msedge, install: msedge }
+          - { id: webkit-macos, os: macos-latest, browser: webkit, channel: '', install: webkit }
+    env:
+      WEBNODER_BROWSER_CHANNEL: ${{ matrix.channel }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: WebNoder/package-lock.json
+      - run: npm ci
+      - name: Install the browser and its system libraries
+        run: npx playwright-core install --with-deps ${{ matrix.install }}
+      - name: Run all runtime acceptance suites
+        run: npm run e2e:browser-matrix -- --browser ${{ matrix.browser }} --report .cache/browser-${{ matrix.id }}.json
+      - name: Publish browser results as an annotation
+        if: always()
+        run: node -e "const fs=require('fs');const f='.cache/browser-${{ matrix.id }}.json';if(!fs.existsSync(f))process.exit(0);const one=JSON.stringify(JSON.parse(fs.readFileSync(f,'utf8')));console.log('::notice title=browser evidence (${{ matrix.id }})::'+one.replace(/%/g,'%25').replace(/\r/g,'%0D').replace(/\n/g,'%0A'))"
+      - name: Save actual browser results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-${{ matrix.id }}-results
+          path: WebNoder/.cache/browser-${{ matrix.id }}.json
+          if-no-files-found: warn

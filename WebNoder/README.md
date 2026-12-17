@@ -15,15 +15,19 @@ Made by the **Beyoneer XYZ team** · <https://beyoneer.xyz>
 
 ## What it does
 
-- **Runs Node.js programs in a Web Worker.** All 55 Node.js built-in modules,
-  with 137/137 behaviour checks and 86/86 output-fidelity checks identical to
+- **Runs Node.js programs in a Web Worker.** Every module in Node 22's
+  `builtinModules` list plus `node:test` (55 scored; not `node:sqlite` or
+  `node:sea`), with 137/137 behaviour checks and 86/86 output-fidelity checks identical to
   Node.js 22.22.3.
 - **Installs from real npm registries** (npm, pnpm, yarn and bun commands) with
   SHA-512 integrity checks, honours `package-lock.json`, streams large
   packages, and supports private registries and single sign-on.
 - **Serves previews.** Virtual HTTP servers and WebSockets on an in-page
   loopback, shown in a sandboxed preview with hot reload. Vite, React,
-  Express, Nuxt, Next.js builds and 43 framework templates are tested.
+  Express, Nuxt (4.4.x), Astro (5.x), Next.js builds and 43 framework templates
+  are tested; the built-in Nuxt template pins 4.4.8. Nuxt 4.5+ and Astro 6
+  do not run yet (`@latest` installs them), and a Next.js production build
+  needs about 3.5 GB of tab memory (see [FRAMEWORK_COMPATIBILITY_REPORT.md](FRAMEWORK_COMPATIBILITY_REPORT.md)).
 - **Includes a POSIX-style shell**, a virtual filesystem with checkpoints and
   backups, and typed SDK adapters for Vite, Next.js and Node.js servers.
 - **Keeps code on the user's device.** Project code runs in a sandboxed,

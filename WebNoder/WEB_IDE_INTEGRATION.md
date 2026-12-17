@@ -28,8 +28,9 @@ WebNoder implements the Node.js 22 APIs in JavaScript and WebAssembly. It is
 **not** the Node.js executable compiled into the page, and it is not every
 Node.js behaviour. What that means in practice:
 
-- **Measured:** all 55 Node.js built-in modules are present (100% of 1,336
-  exports, [NODE_COMPATIBILITY_REPORT.md](NODE_COMPATIBILITY_REPORT.md));
+- **Measured:** every module in Node 22's `builtinModules` plus `node:test`
+  is present (55 scored, 100% of 1,336 exports; `node:sqlite` and `node:sea`
+  are not provided — [NODE_COMPATIBILITY_REPORT.md](NODE_COMPATIBILITY_REPORT.md));
   137/137 behaviour checks and 86/86 output-fidelity checks match Node.js
   22.22.3 exactly; Vite, React, Express, Nuxt, Next.js builds and 43 framework
   templates run ([FRAMEWORK_COMPATIBILITY_REPORT.md](FRAMEWORK_COMPATIBILITY_REPORT.md)).

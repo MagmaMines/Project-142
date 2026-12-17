@@ -10,17 +10,20 @@ Node.js® is a registered trademark of the OpenJS Foundation. WebNoder is an
 independent Node.js-compatible runtime and is not affiliated with or endorsed
 by the OpenJS Foundation ([LEGAL.md](LEGAL.md)).
 
-## Two runtimes
+## Two runtime profiles (one of them works today)
 
-| | Limited compatibility engine | Native browser-WASM profile |
+| | Compatibility engine (**what ships**) | Native browser-WASM profile (**experimental, not working yet**) |
 |---|---|---|
+| Status | used for every result, test and report in this guide | blocked: its runtime package acquisition fails in the audited browsers ([FRAMEWORK_COMPATIBILITY_REPORT.md](FRAMEWORK_COMPATIBILITY_REPORT.md)) |
 | Where | worker inside the page | isolated origin (`PORT+1`) |
-| Node API | curated shim (`fs`, `net` loopback, `http`, `crypto`, `zlib`, `child_process` over workers, …) | portable Node build in WASM |
-| npm | streamed installer in the worker | real npm/pnpm inside the VM |
-| Needs | nothing | COOP/COEP, SharedArrayBuffer, JSPI |
+| Node API | Node-compatible runtime (`fs`, loopback `net`/`http`/`tls`, `crypto`, `zlib`, `child_process` and `worker_threads` over workers, …) | intended: a portable Node build in WASM |
+| npm | streamed installer in the worker | intended: real npm/pnpm inside the VM |
+| Needs | nothing (cross-origin isolation adds shared memory and synchronous child processes) | COOP/COEP, SharedArrayBuffer, JSPI |
 
-The limited engine is always available. The native profile activates when the
-page is cross-origin isolated and the host serves the runtime origin.
+Everything this guide describes is the compatibility engine unless a sentence
+says "native". Do not plan on the native profile until an acceptance run in a
+real browser passes; the IDE's **Install** and **Build** buttons run
+`npm install` and `npm run build` in the compatibility engine.
 
 ## Installing big packages ("packets")
 
@@ -69,11 +72,15 @@ Guide: [PRIVATE_REGISTRIES_AND_SSO.md](PRIVATE_REGISTRIES_AND_SSO.md).
 
 ## Preview: native modules where it is safe, a rewriting loader everywhere else
 
-Two preview paths exist and the IDE chooses between them per page load.
+Two preview paths exist and the IDE chooses between them per page load. The
+sandboxed path is the default everywhere; the same-origin path is an explicit,
+loopback-only developer opt-in.
 
-**Same-origin service worker (default on loopback).** When the page is served
-from `localhost` / `127.0.0.1` / `::1` *and* a service worker is controlling the
-page, `o/site/coi-sw.js` turns the IDE origin into a proxy for the project's
+**Same-origin service worker (opt-in, loopback only).** When the page is served
+from `localhost` / `127.0.0.1` / `::1`, a service worker is controlling the
+page, *and* the developer has ticked "Same-origin preview with HMR" in Editor
+settings (stored per browser in the IDE origin's `localStorage`, never in a
+workspace, so an imported project cannot turn it on), `o/site/coi-sw.js` turns the IDE origin into a proxy for the project's
 virtual dev ports. The preview frame is loaded from
 `/__webnoder_preview__/<port>/<path>`; the worker forwards each request to the
 open IDE tab, which answers it from the worker runtime's virtual loopback. Once
@@ -85,10 +92,15 @@ injects a small WebSocket shim that bridges `ws://` to the IDE tab over a
 `BroadcastChannel`; the tab feeds those frames into the same kernel upgrade path
 the srcdoc preview uses. The result is framework HMR — a Vite update reaching a
 real `import.meta.hot` handler and touching the DOM — without a reload or a
-rewritten transport.
+rewritten transport. The price is isolation: the preview document runs on the
+IDE's origin, so project code (including any npm package it loads) can read
+every workspace in that browser and drive the IDE — see
+[SECURITY.md](SECURITY.md). Without the opt-in, the IDE answers
+`/__webnoder_preview__/` requests with 403, so a link or typed URL cannot run
+project output on the IDE origin either.
 
-**Sandboxed `srcdoc` (deployed and non-loopback).** Everywhere else — every
-hosted deployment of the IDE, and any browser where the worker is not
+**Sandboxed `srcdoc` (default).** Everywhere else — every hosted deployment of
+the IDE, loopback without the opt-in, and any browser where the worker is not
 registered — the preview stays an opaque-origin `srcdoc` iframe and modules go
 through the rewriting loader (`o/runtime/preview-bridge.js`), with the same
 live-reload behaviour as before. The same worker is served from a static host,
@@ -99,14 +111,15 @@ Why the split is deliberate: the service-worker path gives the project's code
 same-origin privileges on the IDE origin. That is fine for a developer running
 their own project on their own machine, and it is exactly what Nodepod-style
 previews do. It is not something to hand to a hosted multi-tenant IDE without a
-separate origin, so the gate is loopback-only and the deployed path keeps the
-sandboxed frame.
+separate origin, so it is off by default, loopback-only and an explicit opt-in,
+and the deployed path keeps the sandboxed frame.
 
 Under either path the IDE's own live reload still runs for projects without a
 framework dev server:
 
 - every save marks the file changed; live reload waits for the write to settle
-  (500 ms web / 1500 ms native) and refreshes the preview;
+  (500 ms; 1500 ms is reserved for the experimental native profile) and
+  refreshes the preview;
 - the preview bridge captures scroll position, typed form values and focus
   before the reload and restores them afterwards;
 - `node_modules`, `.webnoder`, build output and VCS directories are ignored so a
@@ -114,8 +127,8 @@ framework dev server:
 - the toggle in the preview header disables it, and the state chip shows
   `Live` / `Manual`.
 
-Native browser-WASM dev servers keep their own framework HMR; the IDE does not
-interfere with it.
+If the experimental native profile becomes available, its dev servers keep
+their own framework HMR and the IDE will not interfere with it.
 
 ## Storage, quotas and the "quota exceeded" error
 
@@ -306,7 +319,7 @@ package from the registry before it was fixed:
   report also counts own property names on both sides now, so an existing but
   non-enumerable member (`process.pid`) is no longer scored as absent.
 
-What the remaining behavioural boundaries actually are (export surface is 100.0% across all 55 Node modules):
+What the remaining behavioural boundaries actually are (export surface is 100.0% across the 55 scored Node modules; `node:sqlite` and `node:sea` are not provided). [NODE_COMPATIBILITY_REPORT.md](NODE_COMPATIBILITY_REPORT.md) is the authoritative per-module status:
 
 | Area | Status |
 |---|---|
@@ -314,13 +327,15 @@ What the remaining behavioural boundaries actually are (export surface is 100.0%
 | `events`, `stream`, `assert`, `buffer`, `module`, `worker_threads`, `net`, `fs/promises`, `child_process`, `fs`, `http`, `https` | 100% export surface; `fs` stores in virtual FS, `http`/`https` over virtual loopback, `worker_threads` runs real sibling workers with `SharedArrayBuffer` SPSC rings, and `child_process` supports both async (`spawn`/`exec`/`execFile`/`fork`) and COI sync (`spawnSync`/`execSync`/`execFileSync`) |
 | `crypto` | 100% export surface: hashing, HMAC, PBKDF2, HKDF, **scrypt**, random, in-house AES (CBC/CTR/CFB/OFB/GCM), RSA (PKCS#1 v1.5, PSS, OAEP), ECDSA, Ed25519, **ECDH** on P-256/384/521, key-pair generation for rsa/ec/ed25519/x25519, **`X509Certificate`** (PEM/DER), and **`Certificate`** (SPKAC); the rest (sync rsa-pss/DSA key generation, encrypted PEM) throws `ERR_CRYPTO_OPERATION_FAILED` / `ERR_OSSL_UNSUPPORTED` rather than returning wrong bytes |
 | `zlib` | 100% export surface: gzip/deflate/inflate round-trip through pako, Brotli (sync, async, streams) through embedded `brotli-wasm`; Zstd throws `ERR_ZLIB_UNAVAILABLE` |
-| `wasi` | Preview 1 WASI host (`args`, `environ`, `clock`, `random`, virtual-FS `fd_*`/`path_*`, `poll_oneoff` clocks & fds, `runChild`, SAB-backed memories); socket syscalls return `ENOSYS` |
-| `dns`, `tls`, `http2` | honest stubs with stable codes (`ENOTSUP` / DNS-over-HTTPS for `dns`); the browser cannot open raw sockets. Real networking needs the native browser-WASM profile or the host relay |
-| `inspector`, `domain`, `cluster` | minimal compatibility hosts: there is no debugger agent or multi-process cluster in a worker |
+| `wasi` | Preview 1 WASI host (`args`, `environ`, `clock`, `random`, virtual-FS `fd_*`/`path_*`, `poll_oneoff` clocks & fds, `runChild`, SAB-backed memories) and virtual-loopback `sock_accept`/`sock_recv`/`sock_send`/`sock_shutdown`; `proc_raise` returns `ENOSYS` |
+| `tls`, `http2`, `dgram`, `dns` | virtual loopback: `tls` servers/clients with SNI, ALPN and `X509Certificate` checks, `http2` sessions and streams (also across workers), `dgram` loopback UDP; `dns` resolves loopback/IP literals offline and other names over DNS-over-HTTPS when CSP allows. External raw TCP/UDP/TLS is impossible from a browser and fails with stable codes; outbound HTTP(S) goes through `fetch` or the host relay |
+| `cluster` | real: `fork()` starts a `VirtualNodeWorker` with its own module cache, `cluster.workers`, `fork`/`online`/`message`/`exit` events and two-way IPC. There is no OS process or shared listening socket |
+| `inspector`, `domain` | `inspector` has a real `Session` (command routing, `Network`, console routing) but no DevTools debugger agent; `domain` is a minimal compatibility host |
 
 Compatibility with **frameworks** is therefore bounded by three things, in order
-of impact: native addons (SWC/lightningcss/oxide, Turbopack), raw sockets, and
-real threads. Everything else — module resolution, ESM/CJS interop, bundler
+of impact: native addons (SWC/lightningcss/oxide, Turbopack), external raw
+sockets, and memory (one browser tab's heap; threads are real Web Workers, but
+without cross-origin isolation they cannot share memory). Everything else — module resolution, ESM/CJS interop, bundler
 transforms, HTTP servers on loopback — is implemented.
 
 ## HTTP over the virtual loopback
@@ -412,7 +427,7 @@ Known limits, measured rather than hidden:
   limited; arbitrary CLI options, plugins, optimizeDeps and large projects are
   not established. Unsupported options fail explicitly instead of being ignored.
   Browser DOM HMR has been verified for one fixture (Vite 6, one CSS+SVG module
-  graph, loopback service-worker preview): an edit reaches `import.meta.hot` and
+  graph, opt-in loopback service-worker preview): an edit reaches `import.meta.hot` and
   updates the DOM with no reload. Plugin fast-refresh (React/Vue), multi-module
   update graphs and other frameworks' HMR clients remain unverified.
 - **`http` upgrade / WebSocket handshakes work on the virtual loopback, not
@@ -424,7 +439,7 @@ Known limits, measured rather than hidden:
   synthesized, backpressure and half-close are approximated, and a library that
   needs the real descriptor will notice.
 - unmapped native addons (lightningcss native binaries, Turbopack, Rolldown WASI
-  thread pools) cannot run in the single-threaded worker runtime. Packages
+  thread pools) cannot run in the worker runtime. Packages
   checking the Node version see `v22.22.3+webnoder`: the `+webnoder` part is
   semver build metadata, so version ranges such as `>=18` still match.
 - **Blocking `Atomics.wait` in an in-realm worker thread fails fast.** Without
@@ -609,8 +624,9 @@ host the IDE itself on a hostname whose first label looks like `p3000` or
 The worker runtime aims at "modules load and common code paths work", not
 byte-for-byte Node:
 
-- `async_hooks` (`AsyncLocalStorage` scoped to the synchronous run, because a
-  worker has no async hooks to propagate through timers or awaits),
+- `async_hooks` (`AsyncLocalStorage` propagates across `await`, promises,
+  timers, `process.nextTick`, fs callbacks and `for await`; the module loader
+  rewrites `await` because a worker has no V8 promise hooks),
   `AsyncResource`, `util.parseArgs`,
   `util.isDeepStrictEqual`, `util.types`, `util.styleText`, `buffer.isUtf8`,
   `buffer.atob/btoa`, `module.createRequire`/`builtinModules`/`isBuiltin`,

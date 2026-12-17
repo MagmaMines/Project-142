@@ -71,7 +71,7 @@ app.listen(8080);
 const kernel = WebNoderKernel.create({
   registries: { default: '/__webnoder__/registry/', lock: true },
 });
-await kernel.exec('npm install @acme/design-system react');
+await kernel.run('npm install @acme/design-system react');
 ```
 
 `lock: true` stops workspace files from pointing installs anywhere else, which

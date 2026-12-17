@@ -392,12 +392,12 @@ self.addEventListener('message', event => {
  * tab that owns the virtual servers. The worker forwards the request to that tab over a
  * MessageChannel; the tab routes it through the same kernel path the in-page preview uses.
  *
- * Same-origin preview mode (loopback builds only, chosen by the IDE shell): the preview
- * document is served from this origin so ES modules, assets and HMR WebSockets load
- * natively — no srcdoc rewriting. Trade-off vs the srcdoc sandbox: the preview runs with
- * same-origin privileges. That is acceptable on a developer's machine for their own
- * project, and deliberately not what the deployed IDE uses for untrusted code. The IDE
- * decides which mode to use; this worker just serves both faithfully. */
+ * Same-origin preview mode (loopback hosts, developer opt-in in Editor settings): the
+ * preview document is served from this origin so ES modules, assets and HMR WebSockets
+ * load natively — no srcdoc rewriting. Trade-off vs the srcdoc sandbox: the preview runs
+ * with same-origin privileges, so it is off by default (NTF-034) and the IDE tab answers
+ * these requests with 403 unless the developer enabled it. This worker serves whatever
+ * the IDE answers. */
 const PREVIEW_TIMEOUT_MS = 600000;
 const swCookieJars = new Map();
 /* Browsers stop an idle worker after about 30 seconds, which would silently log

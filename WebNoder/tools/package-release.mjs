@@ -7,6 +7,7 @@ import { build as buildEmbed } from './build-embed.mjs';
 import { sdkFiles, integrationDocs, browserEvidenceFiles, exampleFiles } from './sdk-files.mjs';
 import { root, verifyArtifact, ARTIFACT_NAME } from './build-standalone.mjs';
 import { run as auditNotices } from './third-party-notices.mjs';
+import { buildSbom, validateSbom, timestampFromEnv, SBOM_FILE } from './sbom.mjs';
 
 const outDir = path.resolve(process.argv[2] || path.join(root, 'dist', 'webnoder-candidate'));
 const artifactPath = path.join(root, ARTIFACT_NAME);
@@ -84,10 +85,19 @@ fs.writeFileSync(path.join(outDir, 'CANDIDATE-STATUS.txt'), [
   `Package metadata declares private=${Boolean(pkg.private)} and license=${pkg.license || 'UNSET'} (proprietary — see LICENSE, (c) Beyoneer XYZ team).`,
   'Product licensing is declared: proprietary under the WebNoder Proprietary License (LICENSE).',
   `Third-party notices: THIRD_PARTY_NOTICES.md (${notices.components} components, verbatim upstream license texts, wasm binaries pinned to upstream sha256; audited by tools/third-party-notices.mjs --check). Not yet reviewed by counsel; the Rust crates inside the two wasm binaries are inventoried, not reproduced.`,
+  `Software bill of materials: ${SBOM_FILE} (CycloneDX 1.5, generated from third_party/components.json and bound to the SHA-256 of every file listed in SHA256SUMS).`,
+  'Provenance: candidates built by .github/workflows/release-candidate.yml carry a Sigstore-signed SLSA build provenance attestation and an SBOM attestation for every file; verify with: gh attestation verify <file> --repo MagmaMines/Project-142',
   'Remaining release gates: legal review of THIRD_PARTY_NOTICES.md and real-device browser sign-off (branded Chrome/Edge, macOS/iOS Safari). Automated evidence covers headless Chromium, Firefox and WebKit on Linux only (BROWSER_TEST_RESULTS.json).',
   'This package proves artifact integrity only; it is not a security certification or a claim of full Node.js compatibility.'
 ].join('\n') + '\n');
 checksumFiles.push('CANDIDATE-STATUS.txt');
+/* CycloneDX SBOM bound to the SHA-256 of every file in the candidate; the
+ * release workflow attests it together with the build provenance. */
+const sbom = buildSbom({ timestamp: timestampFromEnv(), files: checksumFiles.map(file => ({ name: file.split(path.sep).join('/'), bytes: fs.readFileSync(path.join(outDir, file)) })) });
+const sbomProblems = validateSbom(sbom);
+if (sbomProblems.length) throw new Error('SBOM is invalid:\n' + sbomProblems.map(x => ' - ' + x).join('\n'));
+fs.writeFileSync(path.join(outDir, SBOM_FILE), JSON.stringify(sbom, null, 2) + '\n');
+checksumFiles.push(SBOM_FILE);
 fs.writeFileSync(path.join(outDir, 'SHA256SUMS'), checksumFiles.map(file => crypto.createHash('sha256').update(fs.readFileSync(path.join(outDir, file))).digest('hex') + '  ' + file.split(path.sep).join('/')).join('\n') + '\n');
 console.log(`verified candidate bundle: ${outDir}`);
 console.log(`version ${pkg.version}; sha256 ${digest}`);

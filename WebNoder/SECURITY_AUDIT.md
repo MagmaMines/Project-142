@@ -9,8 +9,8 @@ that exist in the code, not a third-party penetration test.
 
 | Boundary | Mechanism | Where |
 | --- | --- | --- |
-| IDE page → preview (default, deployed) | sandboxed iframe, `allow-scripts` only for the untrusted surface | `<iframe id="preview" sandbox="allow-scripts">` |
-| IDE page → preview (loopback service worker) | **not** an isolation boundary: the preview document is same-origin with `allow-scripts allow-same-origin` so native modules and framework HMR can run. Gate: host is `localhost`/`127.0.0.1`/`::1` and a service worker controls the page | `swPreviewEnabled()` in `o/site/index.html`; `o/site/coi-sw.js` |
+| IDE page → preview (default, every host) | opaque-origin sandboxed iframe (no `allow-same-origin`): `allow-scripts allow-forms` | `<iframe id="preview" sandbox="allow-scripts allow-forms">` |
+| IDE page → preview (loopback service worker) | **not** an isolation boundary: the preview document is same-origin with `allow-scripts allow-same-origin` so native modules and framework HMR can run. Off by default: it requires the developer's per-browser opt-in in Editor settings (`webnoder-same-origin-preview` in the IDE origin's localStorage, never in workspace settings), a loopback host (`localhost`/`127.0.0.1`/`::1`) and a controlling service worker. Without it the IDE refuses to serve project output to `/__webnoder_preview__/` (403) | `swPreviewEnabled()` in `o/site/index.html`; `o/site/coi-sw.js` |
 | IDE page → virtual runtime | separate iframe with its own CSP, message-passing only | `runtime-frame`, `srcdoc` policy |
 | Storage | IndexedDB workspaces & dependency checkpoints, quota governor | `WebNoderArchive`, runtime quota code |
 
@@ -39,11 +39,13 @@ that exist in the code, not a third-party penetration test.
 2. **A worker is not a sandbox boundary against resource exhaustion.** Project
    code can allocate memory until the tab is killed. The quota governor limits
    *storage*, not heap.
-3. **The loopback preview path deliberately gives project code same-origin
-   privileges.** When the IDE is served from loopback and the service worker is
-   active, the preview frame is the IDE origin, proxied to the project's virtual
-   port, so that ES modules and framework HMR work the way they do in a desktop
-   editor. Every non-loopback host keeps the opaque-origin `srcdoc` frame.
+3. **The opt-in loopback preview path gives project code same-origin
+   privileges.** Only when a developer enables "Same-origin preview with HMR" in
+   Editor settings (per browser, loopback hosts only) is the preview frame the
+   IDE origin, proxied to the project's virtual port, so that ES modules and
+   framework HMR work the way they do in a desktop editor. It is off by default,
+   and the IDE answers service-worker preview requests with 403 unless it is on.
+   Every other configuration keeps the opaque-origin `srcdoc` frame.
 4. **No external execution backend.** Everything runs inside the user's browser;
    there is no server-side execution surface to compromise.
 
