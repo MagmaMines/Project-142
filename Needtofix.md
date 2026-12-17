@@ -58,12 +58,29 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
 | --- | --- | --- |
 | 1 | Repository root, CI, deployment config; all top-level docs; examples (code and in-browser walkthrough) | **done**: 52 files, NTF-001–134. The in-browser walkthrough was blocked (no browser in the sandbox) and moves to session 5 |
 | 2 | SDK: `o/embed/*` (kernel API template, ESM entry, types, adapters, SSO, workspace store), service worker `o/site/coi-sw.js` | **done**: 20 files, NTF-135–172 (first three S1). Browser confirmation of NTF-135, 137, 141 and 145 moves to session 5 |
-| 3 | Runtime part 1: `o/runtime/worker-runtime.js` lines 1–13,000 | not started |
+| 3 | Runtime part 1: `o/runtime/worker-runtime.js` lines 1–13,000 | **done**: NTF-173–199 (2 S2). Lines 1–2,922 and the security-relevant blocks read line by line; the rest mapped by section and checked with about 300 Node-vs-runtime probes. Browser confirmation of NTF-173 and 178 moves to session 5 |
 | 4 | Runtime part 2: `worker-runtime.js` 13,000–end; `frame-kernel.js`, `preview-bridge.js`, `stream-kit.js`, installer, other runtime files | not started |
-| 5 | IDE: `o/site/index.html` (the hand-written UI around the embedded runtime) used in browsers, plus the examples walkthrough carried over from session 1 and browser confirmation of NTF-129, 135, 137, 141 and 145; `o/compat/*`, fixtures, templates; `tools/*` | not started |
+| 5 | IDE: `o/site/index.html` (the hand-written UI around the embedded runtime) used in browsers, plus the examples walkthrough carried over from session 1 and browser confirmation of NTF-129, 135, 137, 141, 145, 173 and 178; `o/compat/*`, fixtures, templates; `tools/*` | not started |
 | 6 | Tests (`test/**`), third-party and licensing material, a competitor review (WebContainers, NodePod), final consolidation and ranking | not started |
 
 ## Summary (updated each session)
+
+### After session 3: 199 findings (S1 3 · S2 27 · S3 93 · S4 76)
+
+Session 3 added 27 findings, NTF-173 to NTF-199 (S2 2 · S3 12 · S4 13). It covered `o/runtime/worker-runtime.js` lines 1–13,000. The core modules up to line 2,922 and the security-relevant blocks were read line by line. The rest was mapped by section and checked with about 300 differential probes that compare real Node 22.22.3 with the runtime. The tracker marks the file as partly read until session 4 finishes lines 13,000 to the end; the count stays at 72 of 391 files fully read.
+
+**New S2 findings:**
+- without native WebCrypto, the runtime installs a fake AES-GCM as the global `crypto.subtle`. It ignores the IV, so different IVs give identical ciphertext, and it can't decrypt its own output (NTF-173);
+- `readable.setEncoding()` decodes every stream through one shared UTF-8 decoder. Hex, base64 and latin1 come out wrong, and concurrent streams corrupt each other's multi-byte characters (NTF-174).
+
+**Themes in the S3 and S4 findings:**
+- **network policy:** project code can widen the embedder's allowlist through `process.env` (NTF-175), plain-http requests to any host go to local servers (NTF-179), DNS goes to Cloudflare without disclosure (NTF-194);
+- **fs:** `flag`/`mode` are ignored, including `wx` for lock files (NTF-176), and chunked I/O is quadratic (NTF-177);
+- **HTTP:** responses are buffered, with an 8 MiB cap even on loopback, and SSE is cut off after 25 ms (NTF-178);
+- **silent wrong results:** the wasm compile cache returns the wrong module (NTF-184), Buffer encoding differences (NTF-185), stale or Promise output from the `typescript` fallback (NTF-186);
+- **crashes and hangs:** a stream that fails during `for await` crashes the program (NTF-180), stdout write callbacks never fire (NTF-181), a vm `timeout` is ignored and freezes the worker (NTF-183).
+
+**Needs browser confirmation in session 5:** NTF-173 in a real insecure context (plain-http LAN origin); NTF-178 SSE through the preview bridge.
 
 ### After session 2: 172 findings (S1 3 · S2 25 · S3 81 · S4 63)
 
@@ -290,7 +307,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 | `WebNoder/o/runtime/present.js` | ⬜ not read |  |
 | `WebNoder/o/runtime/preview-bridge.js` | ⬜ not read |  |
 | `WebNoder/o/runtime/stream-kit.js` | ⬜ not read |  |
-| `WebNoder/o/runtime/worker-runtime.js` | ⬜ not read |  |
+| `WebNoder/o/runtime/worker-runtime.js` | 🟡 lines 1–13,000 read (S3) | Lines 1–2,922, 2,922–3,309, 4,300–4,450, 6,616–6,770, 8,133–8,566 and 8,921–9,010 read line by line; the rest of 1–13,000 by section map and differential probes; lines 13,000–end in session 4 |
 
 ### WebNoder/o/site/ (3 files)
 
@@ -2177,3 +2194,297 @@ Method: every line of the files below was read. The behaviour was checked in Nod
   - The responses are `private, no-store`, so shared caches shouldn't store a poisoned copy. A misconfigured CDN or proxy that ignores that would still serve links to an attacker's host.
   - Line 24 uses the deprecated `escape`/`unescape` for base64url.
 - **Why it matters:** This is defence in depth: `publicOrigin` should be required, or at least recommended in the docs, whenever `trustProxy` is set.
+
+### Session 3 — Runtime part 1 (worker-runtime.js 1–13,000)
+
+Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, workspace quota, process, HTTP server registry), the HTTP client (2,922–3,309), the crypto hash core (4,300–4,450), the worker_threads ring buffer (6,616–6,770), the shell/transpiler block and `CORE` table (8,316–8,566), the vm/domain/test stubs (8,133–8,316) and the DNS-over-HTTPS block (8,921–9,010) were read line by line. The rest of the range was mapped by its section headers and comments, and checked by behaviour, not read line by line: the util/inspect and assert ports, zlib, net, the compatibility passes 2–4, the shims and the fs/stream/crypto fills. The embedded data blobs (semver, hashes, path, querystring, WASI, brotli, constants tables) were spot-checked only. The behaviour checks used about 300 differential probes: each probe script was run under real Node 22.22.3 and inside the runtime (`test/helpers/runtime.mjs` `loadRuntime()`, then `node <script>` in the runtime shell), and the outputs were compared line by line. The probes cover Buffer, events, streams, fs, process, http, url, crypto, util, zlib, assert, vm, net, timers, worker_threads, readline, v8, module and node:test. Because the probes run the finished runtime, the later compatibility passes that patch earlier code are already applied in what they measure. Findings that need a browser (insecure context, real CSP) are marked for confirmation in session 5.
+
+#### NTF-173 · Without native WebCrypto, `crypto.subtle` AES-GCM ignores the IV and isn't AES-GCM at all
+- **Severity:** S2 · **Category:** SEC
+- **Where:** `o/runtime/worker-runtime.js:435-635` (the pure-JS AES-GCM), `:637` (`browserSubtle`), `:643` (installed as the global `crypto.subtle`)
+- **What:**
+  - When `crypto.subtle` is missing (an insecure context, which is the "degraded HTTP" mode the GUIDE describes, or a worker without it), the runtime builds a fallback `SubtleCrypto`. Line 643 then **installs it as the global `crypto.subtle`**, so application code and libraries (jose, Next's Server Actions key, anything that encrypts) use it without knowing.
+  - Its AES-GCM:
+    - takes the counter from the data, not from `algorithm.iv`;
+    - on decrypt, uses the last 16 bytes of the ciphertext as the counter;
+    - pads GHASH input with `0x80` instead of zeros and ignores `additionalData`;
+    - builds the tag by encrypting zeros instead of the real ciphertext;
+    - uses a key schedule (`nKeys = keyLen*4`) and S-box that aren't standard AES.
+- **Evidence:**
+  - A fallback with no `subtle` was booted (`loadRuntime({ globals: { crypto: { getRandomValues, randomUUID } } })`). `encrypt({ name: 'AES-GCM', iv: 0x07×12 })` and `encrypt({ …, iv: 0x09×12 })` of the same plaintext gave **byte-identical ciphertext**.
+  - Decrypting the fallback's own output failed with `AES-GCM: authentication tag mismatch`.
+  - The fallback functions extracted on their own and run against Node's `aes-128-gcm` with the same key, IV and plaintext produced different ciphertext and tag.
+- **Why it matters:** The IV is what keeps GCM safe. If different IVs give the same keystream, two messages encrypted under one key reveal their XOR, so the plaintext can be recovered. Data encrypted in this mode also can't be decrypted by any real AES-GCM, and the runtime can't even decrypt its own output. It would be safer to throw `NotSupportedError` than to provide a broken cipher under the standard name.
+
+#### NTF-174 · `readable.setEncoding()` decodes every stream through one shared UTF-8 decoder: wrong encodings, and streams corrupt each other's text
+- **Severity:** S2 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:12` (`const … td = new TextDecoder()`), `:1412` (`ch=td.decode(ch,{stream:true})` in `Readable.push`), `:1455` (`setEncoding` only stores the name)
+- **What:**
+  - `setEncoding(enc)` records `enc`, but `push()` decodes every chunk with the module-wide UTF-8 `TextDecoder` in streaming mode. As a result:
+    1. `hex`, `base64`, `latin1` and `utf16le` are decoded as UTF-8;
+    2. one decoder holds partial-character state for **every** stream at once, so a split multi-byte character in stream A is finished with bytes from stream B;
+    3. a trailing partial sequence is never flushed at end of stream.
+- **Evidence** (Node 22 vs runtime, same script):
+
+  | Probe | Node | Runtime |
+  | --- | --- | --- |
+  | `fs.createReadStream(f, { encoding: 'hex' })` on `de ad be ef` | `deadbeef` | `�ޭ�` |
+  | `setEncoding('base64')`, push `ab`, `cd` | `YWJjZA==` | `abcd` |
+  | two utf8 streams, `€` and `¥` each split and interleaved | `"€"` `"¥"` | `"�"` `"��"` |
+  | `setEncoding('latin1')`, push `0xe9` | `"é"` | `""` |
+
+- **Why it matters:** This silently corrupts data in the most common stream idiom (`res.setEncoding('utf8')`, `createReadStream(p, 'utf8')`) as soon as two streams are active together, for example parallel HTTP responses or a build that reads files concurrently. Any non-UTF-8 encoding is always wrong. The node-parity tests cover only one stream at a time.
+
+#### NTF-175 · Project code can widen the host's fetch allowlist and turn on the host relay through `process.env`
+- **Severity:** S3 · **Category:** SEC
+- **Where:** `o/runtime/worker-runtime.js:292-304` (`configuredFetchPolicy`), `:399` (relay trigger); `o/embed/webnoder-kernel.js:2015-2030` (host side)
+- **What:**
+  - The allowlist is meant to be the embedder's control (`setNetworkConfig`). But `configuredFetchPolicy()` also reads `WEBNODER_ALLOWED_FETCH_DOMAINS` and `WEBNODER_CORS_PROXY` from `envStore`, which is the project's own `process.env`. Any script, `.env` loader or dependency can set them.
+  - A relative `WEBNODER_CORS_PROXY` such as `/` makes the worker send `host-fetch` relays even when the host left `useHostProxy` off. The host refuses those unless it also has a relative proxy.
+  - On the host side the relay allows **any** https host when `allowedFetchDomains` is empty, and it has no private-name check. Only the worker applies `isPrivateOrUnsafeHost`, and the worker's list is the one project code can extend.
+- **Evidence:** In the runtime, `fetch('https://example.org/')` failed with `ENOTCAPABLE Network restricted …`. After `process.env.WEBNODER_ALLOWED_FETCH_DOMAINS = 'example.org'`, the same call passed the policy and reached the native fetch (the test stub's `offline test` error).
+- **Why it matters:** An embedder that allows only `api.mycompany.com` expects workspace code to be held to that. A malicious package can add its own exfiltration domain where the page CSP permits it. With `useHostProxy: true` and an empty host list, it can also make the host page fetch intranet hostnames from the user's network. Environment overrides should be ignored unless the host opts in.
+
+#### NTF-176 · `fs` ignores open flags and modes on whole-file writes, plus a set of smaller divergences
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:2471-2498` (`writeFileSync`), `:2557` (`appendFileSync`), `:2540` (`rmdirSync`), `:2107-2111` (`openSync`/`writeSync`/`fdEntry`); final behaviour measured after the fills at `:12162+`
+- **What** (Node 22 vs runtime, measured):
+
+  | Call | Node | Runtime |
+  | --- | --- | --- |
+  | `writeFileSync(existing, 'y', { flag: 'wx' })` | `EEXIST` | overwrites |
+  | `writeFileSync(f, 'y', { flag: 'a' })` after `'x'` | `xy` | `y` |
+  | `appendFileSync(f, '68690a', 'hex')` | `hi\n` | `68690a` |
+  | `appendFileSync(f, 'y', { flag: 'w' })` | `y` | `xy` |
+  | `writeFileSync(p, 'x', { mode: 0o600 })` | mode `600` | `644` |
+  | `rmdirSync(dir, { recursive: true })` | removes | `ENOTEMPTY` |
+  | `readFileSync(missing, { flag: 'a+' })` | `''` (creates) | `ENOENT` |
+  | fd opened with `'a'`, file grown, then `writeSync` | appends (`abcdefZ`) | overwrites at the old offset (`abcZef`) |
+  | `readSync(999, …)` | `EBADF`, `syscall: 'read'`, `errno: -9` | no `syscall`/`errno` |
+  | `existsSync('')` | `false` | `true` (resolves to cwd) |
+  | `writeFileSync('file.txt/', …)` | error | writes `file.txt` |
+  | `linkSync(a, b)`, then write `a` | `b` sees the change | `b` keeps the old copy |
+  | `statSync(file).ino === statSync(dir).ino` | `false` | `true` |
+
+- **Why it matters:** `flag: 'wx'` is how lock files and "create only if new" writes work (proper-lockfile, npm and many CLIs). Ignoring it removes the mutual exclusion and silently overwrites files. Ignoring `mode: 0o600` means a "private" key or token file is written with ordinary permissions. Code that relies on `existsSync('')` being false, or on `rmdirSync(…, { recursive })`, takes the wrong branch.
+
+#### NTF-177 · `readSync`, `writeSync` and `appendFileSync` copy the whole file on every call, so chunked I/O is quadratic
+- **Severity:** S3 · **Category:** PERF
+- **Where:** `o/runtime/worker-runtime.js:2110` (`readSync` calls `readFileSync(x.path)`), `:2111` (`writeSync` reads, reallocates and rewrites the file), `:2557` (`appendFileSync` reads, concatenates and rewrites)
+- **Evidence:** 64 KiB chunks through `openSync`/`writeSync`, then `readSync`:
+
+  | Size | write | read |
+  | --- | --- | --- |
+  | 1 MiB | 11 ms | 6 ms |
+  | 4 MiB | 71 ms | 32 ms |
+  | 16 MiB | 1,222 ms | 498 ms |
+
+  Four times the data costs about 17 times the time. A 64 MiB file extrapolates to about 20 s, and every `writeSync` also triggers quota accounting, `mark()` and a sync.
+- **Why it matters:** Tar extraction, log appenders, `fs.createWriteStream` users and wasm tools that write with `fd_write` all do many small writes. They become multi-second stalls on the single worker thread long before the 256 MiB per-file limit.
+
+#### NTF-178 · In-runtime HTTP responses are fully buffered: no streaming, an 8 MiB cap even on loopback, and SSE cut off after 25 ms
+- **Severity:** S3 · **Category:** BUG / COMP
+- **Where:** `o/runtime/worker-runtime.js:2782-2787` (`ServerResponse.write`), `:2794-2798` (`end`)
+- **What:**
+  - `res.write()` appends to an array, and nothing is delivered until `end()`.
+  - Over 8 MiB, `write()` **throws** inside the handler.
+  - For `text/event-stream`, a 25 ms timer injects `retry: 15000` and calls `end()`. Events written later go nowhere.
+- **Evidence** (loopback `http.get` from the same program):
+
+  | Probe | Node | Runtime |
+  | --- | --- | --- |
+  | 10 × 1 MiB writes with `drain` handling | `200`, 10,485,760 bytes | `500`, 551 bytes (the error text) |
+  | `write('first;')`, then `end('second')` 300 ms later | first chunk arrives at once | arrives only at the end |
+  | SSE: `data: 1`, then `data: 2` 200 ms later | both events | `data: 1` + `retry: 15000`; `data: 2` lost |
+
+- **Why it matters:** `EMBEDDING.md:227` documents the 8 MiB limit only for the page↔embed bridge. Here it also applies inside the runtime, for example a dev server calling its own API or a proxy middleware. Server-sent-event apps (live reload, chat demos, LLM streaming UIs) lose every event after the first 25 ms, then reconnect every 15 s. The SSE behaviour isn't documented anywhere.
+
+#### NTF-179 · `http.request` to `http://any-host:PORT` is answered by the local virtual server on that port, with `Host` rewritten
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:3197-3198` (`_dispatch`: only `https:` to a non-loopback host goes remote), `:3255-3258` (`_dispatchLoopback` forces `host: 'localhost:' + port`)
+- **Evidence:** With a local `http.createServer` on 3999, `http.get('http://example.com:3999/')` returned `LOCAL server saw host=localhost:3999`. Node goes to the network.
+- **Why it matters:** Any plain-http URL is silently routed to a local virtual server on the same port, or fails with a misleading `ECONNREFUSED 127.0.0.1:<port>`. A project that calls a partner's `http://` API while its own dev server listens on that port gets its own responses back. Virtual-host routing that depends on `Host` (multi-tenant demos, proxies) also breaks, because the original host is replaced. It should fail with `ENOTCAPABLE`, like `fetch` does.
+
+#### NTF-180 · A stream that fails during `for await` raises a second, uncaught error that crashes the program
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:1476-1500` (`Readable[Symbol.asyncIterator]`), `:1303-1320` (`streamDestroy` emits `'error'` on a microtask); `:25862-25886` (`kernelUnhandled`)
+- **What:** When `_read()` calls `this.destroy(err)`, the iterator sees `destroyed`, throws to the loop and removes its `'error'` listener in `finally`. Then the deferred `'error'` emit runs with no listener and throws.
+- **Evidence:** In `new Readable({ read() { this.destroy(new Error('boom')) } })`, the `for await` with `try/catch` printed `caught boom` in both Node and the runtime. The runtime then also raised an uncaught `boom` from the emitter. In the browser, `self.onerror` → `kernelUnhandled` turns that into a crash report and exit code 1.
+- **Why it matters:** Correct error handling (`try { for await … } catch`) still crashes the program. Any stream that fails while being iterated hits this, including HTTP bodies, file reads and parsers.
+
+#### NTF-181 · `process.stdout` and `process.stderr` aren't streams: write callbacks never run, and `once`/`removeListener` are missing
+- **Severity:** S3 · **Category:** COMP
+- **Where:** `o/runtime/worker-runtime.js:2636-2640` (`stdout:{ write:(s)=>{ out(s); return true; }, … on(){}, end(){} }`, and the same for `stderr`)
+- **Evidence** (Node vs runtime): `process.stdout.write('', cb)` calls `cb` in Node and never in the runtime. The runtime also reports:
+  - `typeof process.stdout.once`, `typeof process.stdout.removeListener`: `undefined`;
+  - `process.stdout.writable`: `undefined` (Node: `true`);
+  - `process.stdout.fd`, `process.stdin.fd`: `undefined` (Node: `1`, `0`);
+  - `process.stdout instanceof stream.Writable`: `false`;
+  - `process.memoryUsage.rss`: missing.
+- **Why it matters:** CLIs commonly flush before exiting with `process.stdout.write(data, () => process.exit(code))`. Here that program never exits and the shell line never settles. `stdout.once('drain', …)` (pino, the npm logger, many progress bars) throws `TypeError: once is not a function`. `on()` silently drops `'error'` and `'drain'` listeners.
+
+#### NTF-182 · `process.nextTick` runs after promise callbacks that were already queued
+- **Severity:** S3 · **Category:** COMP
+- **Where:** `o/runtime/worker-runtime.js:2634` (`nextTick:(f,...a)=>queueMicrotask(()=>f(...a))`)
+- **Evidence:** `Promise.resolve().then(A); process.nextTick(B)` runs `B,A` in Node and `A,B` in the runtime.
+- **Why it matters:** Node drains the nextTick queue before the promise microtask queue. Libraries rely on that order: stream state machines, `EventEmitter`-based clients that emit `'error'` on the next tick after a rejected promise, and test runners' ordering assertions. The difference produces rare, hard-to-reproduce ordering bugs, and it isn't documented next to the ALS limitation in `GUIDE.md:606-612`.
+
+#### NTF-183 · `vm` contexts aren't isolated and `timeout` is ignored, yet the GUIDE says vm behaviour is implemented
+- **Severity:** S3 · **Category:** COMP / DOC
+- **Where:** `o/runtime/worker-runtime.js:8133-8147` (`vmRunInNewContext` is a `(0, eval)` function wrapper in the main realm), `:8538-8554`; the later context evaluator from `:9908` still runs in the same realm; `GUIDE.md:313` ("`vm` … complete export surface, behaviour implemented")
+- **Evidence:**
+  - `vm.runInNewContext('typeof process + typeof require + typeof globalThis.fetch')` returns `undefinedundefinedundefined` in Node and `objectfunctionfunction` in the runtime.
+  - `vm.runInNewContext('while(true){}', {}, { timeout: 50 })` throws `ERR_SCRIPT_EXECUTION_TIMEOUT` in Node. In the runtime it never returns; the probe had to be killed by the outer 120 s timeout.
+- **Why it matters:** Template engines, sandboxes for config evaluation, REPL tools and test runners use `vm` contexts and `timeout` to contain user expressions. Here those expressions see and can change the real `process`, `require` and network. A runaway expression freezes the whole worker, which takes down the terminal, servers and autosave, with no way to recover except a reload. Node's vm isn't a security boundary either, but its `timeout` and the separate global are real, and the GUIDE's "behaviour implemented" claim is wrong.
+
+#### NTF-184 · The WebAssembly compile cache can return the wrong module for a same-length binary
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:160-170` (`__wasmCacheKey`), `:229-244` (`__cachedWasmCompile`)
+- **What:** The key is the length, two 32-bit hashes over **at most about 4,096 sampled bytes** (step `floor(len/4096)`), and the first and last bytes. Any change in the bytes that aren't sampled keeps the key.
+- **Evidence:** The key function was extracted and run on its own. On a 100,000-byte buffer (step 24), changing bytes 1 and 50,001 produced the **same key** (`true`).
+- **Why it matters:** When a developer rebuilds their own wasm (Rust, AssemblyScript, Emscripten) and the size doesn't change, for example after editing a constant, the runtime keeps instantiating the old compiled module until the tab reloads. Two different packages' modules of the same size can also swap. The result is silently wrong program behaviour that is very hard to diagnose. A full hash such as SHA-256 of the bytes, or keying by file path and mtime, is cheap compared with compilation.
+
+#### NTF-185 · Buffer encoding and argument handling differ from Node in ways that corrupt data
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:797-804` (`Buffer.from` encodings), `:818-824` (`alloc` fill), `:827` (`concat`), `:848-849` (`equals`/`compare`), `:854` (`write`), `:931-952` (`indexOf`/`lastIndexOf`)
+- **Evidence** (Node 22 vs runtime, same script):
+
+  | Expression | Node | Runtime |
+  | --- | --- | --- |
+  | `Buffer.alloc(4, Buffer.from([0xff, 1]))` | `ff01ff01` | `efbfbd01` (stringified, then UTF-8 encoded) |
+  | `Buffer.alloc(2, true)` | `0101` | `7472` (`"tr"`) |
+  | `Buffer.from('é', 'ascii')[0]` | `233` | `105` (masked to 7 bits) |
+  | `Buffer.from('abzzcd', 'hex')` | `ab` (stops at the first bad pair) | `abcd` (skips the bad characters) |
+  | `Buffer.from('aGVsbG8*!', 'base64')` | `hello` | throws `InvalidCharacterError` |
+  | `Buffer.from('x', 'foo')` | `ERR_UNKNOWN_ENCODING` | silently UTF-8 |
+  | `buf.write('zz11', 'hex')` | `0` | `null` |
+  | `Buffer.from('abcabc').indexOf('a', -3)` | `3` | `0` |
+  | `Buffer.from('abcabc').lastIndexOf('b', -2)` | `4` | `-1` |
+  | `a.compare(b, 1, 3, 1, 3)` | `0` | `-1` (range arguments ignored) |
+  | `Buffer.from('a').equals('a')` | `ERR_INVALID_ARG_TYPE` | `true` |
+  | `Buffer.concat(['ab'])` | `ERR_INVALID_ARG_TYPE` | `ab` |
+  | `Buffer.poolSize` | `8192` | `undefined` |
+
+- **Why it matters:** `Buffer.alloc(n, pattern)` and `'ascii'` writes are used by binary protocol code (padding, masks, legacy formats), and here they produce different bytes, not an error. The hex and base64 differences change what input validators accept. Negative offsets for `indexOf` are used by parsers that search from the end. Each of these is silent wrong output, not a missing API.
+
+#### NTF-186 · The built-in `typescript` fallback caches by length and two characters, never finds `tsconfig.json`, and sometimes returns a Promise
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:8378-8386` (`__tsCacheKey`), `:8388-8410` (`__readTsconfig`), `:8415-8421` (`typescriptTranspile`), `:8565` (`version: '5.0.0'`); used when no `typescript` package is installed (`:17212`, `:17247`)
+- **What:**
+  - **Cache key:** the length, the option strings and `charCodeAt(0)` + `charCodeAt(last)`. Two different sources with the same length and the same first and last characters share an entry, so editing `count + 1` to `count + 2` in a `.tsx` file returns the previous output. Seen by reading the code; esbuild isn't available in the test harness, so this wasn't reproduced.
+  - **tsconfig lookup:** paths are built as `dir + 'tsconfig.json'` with no `/`, for example `/project/srctsconfig.json` and `/projecttsconfig.json`. Only `/tsconfig.json` can ever match, so `jsx`, `jsxFactory` and `jsxImportSource` from the project are ignored.
+  - **Promise return:** the JSX test `/<[A-Za-z_$][\w$.\-]*[\s/>]/` also matches TypeScript generics. `ts.transpile('let a: Array<number> = []')` returned a **Promise** in the runtime (measured: `typeof` was `object`, `then` present), while code without `<…>` returns a string.
+  - When esbuild fails, the JSX is returned untransformed with no error.
+- **Why it matters:** Tools that `require('typescript')` without installing it (a plugin's own transpile call, a ts-node-like loader) get stale code, the wrong JSX runtime, or `[object Promise]` written to a file. `version: '5.0.0'` also misleads version checks into using APIs the shim doesn't have (`createProgram` is `undefined`).
+
+#### NTF-187 · Non-Node "builtins" (`dws`, `test_module`, bare `test`) hide npm packages of the same name
+- **Severity:** S4 · **Category:** COMP
+- **Where:** `o/runtime/worker-runtime.js:8562-8564` (`test`, `test_module`, `dws` in `CORE`), `:15296-15297` (`builtinModules` and `isBuiltin` derived from every `CORE` key), `:17213` (`CORE` is checked before `node_modules`)
+- **Evidence:** In the runtime, `builtinModules.includes('dws')` and `builtinModules.includes('test_module')` are `true`, and `require('dws')` and `require('test_module')` succeed with no package installed. `isBuiltin('test')` is `true`; Node returns `false`, because `test` is only builtin with the `node:` prefix.
+- **Why it matters:** The npm packages `test` and `dws` (and any future `test_module`) can't be required. Tools that use `builtinModules` to decide what to bundle or externalise (esbuild, rollup and webpack plugins, `is-builtin-module`) treat the npm package `test` as a Node builtin and leave it out of bundles.
+
+#### NTF-188 · Warnings are never shown: no MaxListeners warning, and `emitWarning` drops the type, code and detail
+- **Severity:** S4 · **Category:** COMP
+- **Where:** `o/runtime/worker-runtime.js:1098-1104` (`eeAdd` never checks `getMaxListeners()`), `:2643` (`emitWarning(w)` uses only the first argument and forces `name = 'Warning'`)
+- **Evidence:**
+  - After adding 11 listeners, Node emits one `MaxListenersExceededWarning`; the runtime emits none. The string `MaxListenersExceeded` doesn't appear anywhere in the runtime.
+  - `emitWarning('msg', 'DeprecationWarning', 'DEP0999')` gives `DeprecationWarning|DEP0999` in Node and `Warning|undefined` in the runtime.
+  - The options form (`{ type, code, detail }`) loses all three fields.
+- **Why it matters:** The listener-leak warning is how developers find emitters that leak listeners in long-running dev servers. Deprecation tooling (`--throw-deprecation`-style handlers, `process.on('warning')` filters by `name`/`code`) can't recognise the warnings.
+
+#### NTF-189 · `url.resolve` throws on a relative base, and `fileURLToPath` accepts a remote host
+- **Severity:** S4 · **Category:** COMP
+- **Where:** `o/runtime/worker-runtime.js:4302` (`resolve:(a,b)=>new URL(String(b), String(a)).href`), `:11874-11898` (final `fileURLToPath`)
+- **Evidence:**
+  - `url.resolve('/one/two', 'three')` gives `/one/three` in Node; the runtime throws `ERR_INVALID_URL`.
+  - `url.fileURLToPath('file://evil/etc/passwd')` throws `ERR_INVALID_FILE_URL_HOST` in Node; the runtime returns `//evil/etc/passwd`.
+- **Why it matters:** Legacy `url.resolve` with path-only bases is common in older routers, static servers and sitemap tools, and here they crash. Accepting a host in a file URL turns a UNC-style URL into a path, which code that validates URLs by calling `fileURLToPath` doesn't expect.
+
+#### NTF-190 · Smaller Node divergences found by the probes
+- **Severity:** S4 · **Category:** COMP
+- **Where:** as listed
+- **What** (Node 22 vs runtime, measured):
+
+  | Area | Node | Runtime |
+  | --- | --- | --- |
+  | `new StringDecoder('base64').write(Buffer.from('ab'))` | `''` (waits for a whole 3-byte group) | `'YWI='` (padding in mid-stream, so concatenated writes are invalid base64) |
+  | `setTimeout(…).refresh` | function | `undefined` |
+  | `require('./bom.json')` (UTF-8 BOM) | parses | `SyntaxError` |
+  | `objectMode` readable: `push()` returns `false` after 16 objects | 3 of 18 calls `false` | always `true` (no backpressure) |
+  | `net.isIPv6('fe80::1%eth0')` | `true` | `false` |
+  | `crypto.createCipheriv('chacha20-poly1305', …)` | works | `Unknown cipher` |
+  | `crypto.randomBytes(20 MiB)` | works | `RangeError` (16 MiB cap) |
+  | `domain.run(() => setTimeout(() => { throw … }))` | domain `'error'` | uncaught crash (`Domain` at `:8235-8268` has no async tracking) |
+  | `net.connect(port, 'example.com')` failure | `'error'` once | `'error'` emitted twice (`ENOTSUP`) |
+  | `util.inspect(proxy, { showProxy: true })` | `Proxy [ { a: 1 }, {} ]` | `{ a: 1 }` |
+  | `new EventEmitter().emit('error', 'boom')` message | `Unhandled error. ('boom')` | `Unhandled error. (boom)` |
+
+- **Why it matters:** Each of these is minor on its own. Together they are the small differences that make a few packages fail, or pass when they shouldn't. They belong in `NODE_COMPATIBILITY_REPORT.md` or a parity test.
+
+#### NTF-191 · The worker_threads SharedArrayBuffer ring uses 32-bit counters with a capacity that isn't a power of two
+- **Severity:** S4 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:6649-6760` (`SAB_RING_HDR = 32`, `cap = byteLength - 32` = 65,504; `(pos >>> 0) % cap`; positions kept in an `Int32Array` with `| 0`)
+- **What:**
+  - `2^32` isn't a multiple of 65,504. When the write counter wraps after 4 GiB of cumulative traffic on one channel, the physical index jumps backwards by `2^32 mod 65,504` bytes. The next record can then overwrite unread data, while the `used = (w - r) >>> 0` check still says there is room.
+  - Sequence numbers are compared as `seq <= consumed` with no wrap handling, so after `2^32` messages every new message is treated as already consumed and dropped.
+  - Found by reading the code; there was no browser to drive 4 GiB through a real ring.
+- **Why it matters:** Long-running worker pools (vitest or jest in watch mode, build daemons) can exceed 4 GiB over a session. The failure is silent message corruption or loss in a worker, which looks like a heisenbug. A power-of-two capacity, or 64-bit counters, would avoid it.
+
+#### NTF-192 · `crypto.randomUUID()` silently falls back to `Math.random`, against the runtime's own stated rule
+- **Severity:** S4 · **Category:** SEC
+- **Where:** `o/runtime/worker-runtime.js:348-352` (comment: "never a silent Math.random"), `:644-653` (`runtimeUUID`); exposed as `crypto.randomUUID` (`CRYPTO.randomUUID: runtimeUUID`, `:4447`)
+- **What:** When there is no CSPRNG, user calls to `crypto.randomUUID()` get a UUID made from `Date.now()` and a `Math.random()`-seeded LCG. The low byte of an LCG modulo `2^32` repeats every 256 steps. The comment calls these "session identifiers, not secrets", but the same function backs the public API.
+- **Why it matters:** Applications use `randomUUID()` for session IDs, CSRF tokens and password-reset links. `randomBytes` correctly throws `ENOTSUP` in this environment, and `randomUUID` should do the same, as the comment at line 352 promises.
+
+#### NTF-193 · The worker's private-address check is name-based and incomplete
+- **Severity:** S4 · **Category:** SEC
+- **Where:** `o/runtime/worker-runtime.js:305-315` (`isPrivateOrUnsafeHost`)
+- **What:**
+  - It misses 198.18.0.0/15, multicast 224.0.0.0/4, 240.0.0.0/4, 255.255.255.255 and `*.localhost`.
+  - It checks the literal hostname only, so a public DNS name that resolves to 10.x passes.
+  - The host-side relay has no equivalent check (NTF-175).
+- **Why it matters:** This matters mainly together with NTF-175, but it is the runtime's only defence against workspace code probing the user's LAN through an embedder's relay. The list should at least match the IANA special-purpose registry.
+
+#### NTF-194 · `dns` sends every queried hostname to Cloudflare by default, and the docs don't say so
+- **Severity:** S4 · **Category:** PRIV / DOC
+- **Where:** `o/runtime/worker-runtime.js:8926` (`DNS_DOH_DEFAULT = 'https://cloudflare-dns.com/dns-query'`); `GUIDE.md:634-637`, `NODE_COMPATIBILITY_REPORT.md:129`
+- **What:** The GUIDE says `dns` "resolve[s] over DNS-over-HTTPS" but doesn't name the provider. `SECURITY.md` and the legal pages don't list Cloudflare as a recipient of data. On the hosted site the CSP blocks the request; for embedders with a wider CSP, every `dns.resolve*`, `reverse` or `Resolver` call sends the hostname to a third party.
+- **Why it matters:** Enterprise embedders, which are the audience of `ENTERPRISE_READINESS.md`, need to know about outbound data flows to third parties. The default should be disclosed, and embedders should be able to configure it or turn it off.
+
+#### NTF-195 · The `encodeInto` patch encodes the whole string a second time on every call
+- **Severity:** S4 · **Category:** PERF
+- **Where:** `o/runtime/worker-runtime.js:64-86`
+- **What:**
+  - Each call runs the native `encodeInto`, then `this.encode(arg)` on the full string only to compare lengths. When the target is too small, it runs a binary search that encodes every prefix again.
+  - The prefix slices can also split a surrogate pair, so the reported `read` can stop between two halves of a character.
+- **Why it matters:** wasm-bindgen and other string marshalling code call `encodeInto` on every string passed to wasm, for example esbuild-wasm, rolldown and oxc, so every one of those calls does double the work. The check is only needed when `written` equals `view.length`.
+
+#### NTF-196 · An async request handler's rejection is answered with a 500 that contains the full stack trace
+- **Severity:** S4 · **Category:** SEC
+- **Where:** `o/runtime/worker-runtime.js:2873` (`value.catch(e=>{ … res.end(String(e?.stack||e)); })`)
+- **Evidence:** A handler that returns `Promise.reject(new Error('secret-internal-detail'))`: Node exits with an unhandled rejection; the runtime answers `500` with the stack and message in the body.
+- **Why it matters:** Error messages and file paths are sent to whatever client is connected, including a shared preview tab. This also hides the crash that Node would show, so a developer can ship a handler that relies on a behaviour real Node doesn't have.
+
+#### NTF-197 · Workspace-quota comment and code disagree, and the entry limit has gaps
+- **Severity:** S4 · **Category:** DOC / BUG
+- **Where:** `o/runtime/worker-runtime.js:2380` (comment `budget = clamp(origin quota / 2, 64 MiB, 20 GiB)`), `:2396` (`floorBytes: 512 MiB`), `:2407-2412` (no lower clamp when a quota is reported), `:2487-2488` (`count>LIMITS.entries` checked before the new entry is added), `:2340` (`mkdirp` never checks the entry limit)
+- **What:**
+  - The comment says the floor is 64 MiB; the code uses a 512 MiB floor, and only when **no** quota is reported. A small reported quota (Safari private mode) gives a budget below either figure.
+  - The entry check runs before the new file is counted, so one extra entry is always allowed.
+  - Directories created by `mkdirp` and `mkdirSync({ recursive })` are never limited.
+- **Why it matters:** The comment claims to be the "one authority" that the page shell mirrors (`:2387-2389`). Anyone checking the rule against it gets the wrong numbers, and a loop that creates directories can exceed the 40,000-entry limit that protects IndexedDB.
+
+#### NTF-198 · A text file that starts with `__WEBNODER_WASM64__:` is read back as decoded base64
+- **Severity:** S4 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:2115` (`unpackFileData`), used by `readFileSync` (`:2367`, `:2371`)
+- **What:** The storage marker for binary files is checked on the **content**, not on a separate flag. A user file whose text begins with that prefix (a test fixture, documentation about WebNoder, or this audit file quoted in a project) is returned as the base64-decoded bytes of the rest.
+- **Why it matters:** This is a rare collision, but it silently corrupts data. Binary records should be marked out of band, for example with an `entry.b = true` field.
+
+#### NTF-199 · The WASI preopen check is lexical, so symlinks inside a preopen can reach outside it
+- **Severity:** S4 · **Category:** SEC
+- **Where:** `o/runtime/worker-runtime.js:716` (`NODE_WASI_SOURCE`, `_resolve`)
+- **What:**
+  - `_resolve` only checks that `path.resolve(dir.host, relative)` starts with the preopen path. The later `fs` calls follow virtual symlinks.
+  - A symlink created inside the preopen by project code, or one extracted from a tarball, that points to `/project/.env` or `/.webnoder/` lets the wasm guest read or write outside its sandbox.
+  - `path_symlink` itself refuses targets that escape, so only links that already exist are a problem.
+- **Why it matters:** Node documents that its WASI isn't a sandbox. The WebNoder WASI comment, though, presents preopens and loopback-only sockets as restrictions, and an embedder running untrusted wasm tools against a preopened subdirectory would expect them to hold.
