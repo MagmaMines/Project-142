@@ -59,11 +59,28 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
 | 1 | Repository root, CI, deployment config; all top-level docs; examples (code and in-browser walkthrough) | **done**: 52 files, NTF-001–134. The in-browser walkthrough was blocked (no browser in the sandbox) and moves to session 5 |
 | 2 | SDK: `o/embed/*` (kernel API template, ESM entry, types, adapters, SSO, workspace store), service worker `o/site/coi-sw.js` | **done**: 20 files, NTF-135–172 (first three S1). Browser confirmation of NTF-135, 137, 141 and 145 moves to session 5 |
 | 3 | Runtime part 1: `o/runtime/worker-runtime.js` lines 1–13,000 | **done**: NTF-173–199 (2 S2). Lines 1–2,922 and the security-relevant blocks read line by line; the rest mapped by section and checked with about 300 Node-vs-runtime probes. Browser confirmation of NTF-173 and 178 moves to session 5 |
-| 4 | Runtime part 2: `worker-runtime.js` 13,000–end; `frame-kernel.js`, `preview-bridge.js`, `stream-kit.js`, installer, other runtime files | not started |
-| 5 | IDE: `o/site/index.html` (the hand-written UI around the embedded runtime) used in browsers, plus the examples walkthrough carried over from session 1 and browser confirmation of NTF-129, 135, 137, 141, 145, 173 and 178; `o/compat/*`, fixtures, templates; `tools/*` | not started |
+| 4 | Runtime part 2: `worker-runtime.js` 13,000–end; `frame-kernel.js`, `preview-bridge.js`, `stream-kit.js`, installer, other runtime files | **done**: NTF-200–222 (3 S2). `preview-bridge.js`, `api.js`, compat data, `o/netlify.toml` read in full; the rest by security-relevant reading, section map and about 400 probes. The ranges still to read line by line are listed in the session-4 method note and move to session 5, with browser confirmation of NTF-213 and 215 |
+| 5 | IDE: `o/site/index.html` (the hand-written UI around the embedded runtime) used in browsers, plus the examples walkthrough carried over from session 1 and browser confirmation of NTF-129, 135, 137, 141, 145, 173, 178, 213 and 215; the `worker-runtime.js` ranges and partly read runtime files left by session 4; `o/compat/*`, fixtures, templates; `tools/*` | not started |
 | 6 | Tests (`test/**`), third-party and licensing material, a competitor review (WebContainers, NodePod), final consolidation and ranking | not started |
 
 ## Summary (updated each session)
+
+### After session 4: 222 findings (S1 3 · S2 30 · S3 105 · S4 84)
+
+Session 4 added 23 findings, NTF-200 to NTF-222 (S2 3 · S3 12 · S4 8). It covered the second half of `o/runtime/worker-runtime.js` by section map, line-by-line reading of its security-relevant parts and differential probes (crypto, ESM, package resolution, console, and about 180 shell lines against GNU bash). It also covered the preview bridge and runtime API in full and the security-relevant parts of the frame kernel, stream kit and boot screen, plus the compat data files, fixtures configuration and `o/netlify.toml`. Files fully read: 83 of 391 (5 more partly read).
+
+**New S2 findings:**
+- ECDH `computeSecret` accepts public keys that are not on the curve, which allows the invalid-curve private-key attack (NTF-200);
+- output is silently truncated to 32 KiB per write, and child processes with piped stdout lose data to the 128 KiB/s and 256-messages-per-second limits (NTF-201);
+- `find` ignores `-name`/`-type`/`-maxdepth`, so `find . -name '*.tmp' | xargs rm` deleted every file in the probe directory (NTF-202).
+
+**Themes in the S3 and S4 findings:**
+- **shell fidelity:** POSIX parameter expansion stays literal (NTF-203); `env VAR=x cmd`, `tail -n +N`, `xargs -I` and unknown flags give wrong results with exit 0 (NTF-204); comments, field splitting, arithmetic and `trap` gaps (NTF-205);
+- **modules and packages:** `exports` resolution differs from Node in four ways (NTF-206); `npm uninstall` leaves the package installed (NTF-210); npmjs.com tokens are never sent (NTF-218); installed text files are re-encoded (NTF-219);
+- **preview:** live reload restores stale CSRF fields (NTF-213), forms drop uploaded files (NTF-214), HMR sessions run into a cumulative module budget (NTF-215), console forwarding stops after 2,000 messages (NTF-216), browser shim differences (NTF-217), boot overlay waits for `load` (NTF-221);
+- **APIs:** the runtime API's `npm.uninstall` splits the name into letters and `spawn` causes unhandled rejections (NTF-211); that API is undocumented and unreachable from the host (NTF-212); named DH groups are unusable (NTF-207); `console.table` is broken (NTF-222).
+
+**Carried to session 5:** line-by-line reading of the `worker-runtime.js` ranges listed in the session-4 method note, the remaining parts of `frame-kernel.js`, `stream-kit.js`, `boot-screen.js` and `present.js`, the vendored compat code, the fixture sources and lockfiles; browser confirmation of NTF-213 and NTF-215 in addition to the earlier list.
 
 ### After session 3: 199 findings (S1 3 · S2 27 · S3 93 · S4 76)
 
@@ -237,14 +254,14 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 | `WebNoder/o/compat/brotli/LICENSE` | ⬜ not read |  |
 | `WebNoder/o/compat/brotli/brotli.js` | ⬜ not read |  |
 | `WebNoder/o/compat/brotli/brotli_wasm_bg.wasm` | ⬜ not read | binary or lockfile: check provenance |
-| `WebNoder/o/compat/framework-matrix.json` | ⬜ not read |  |
-| `WebNoder/o/compat/node-compat.json` | ⬜ not read |  |
+| `WebNoder/o/compat/framework-matrix.json` | ✅ read (S4) | 43 results, all passed, generated 2026-12-04 |
+| `WebNoder/o/compat/node-compat.json` | ✅ read (S4) | 1,336/1,336 exports; existence-based (see NTF-207) |
 | `WebNoder/o/compat/node-path/path.js` | ⬜ not read |  |
 | `WebNoder/o/compat/node-path/prelude.js` | ⬜ not read |  |
 | `WebNoder/o/compat/node-querystring/internal-querystring.js` | ⬜ not read |  |
 | `WebNoder/o/compat/node-querystring/prelude.js` | ⬜ not read |  |
 | `WebNoder/o/compat/node-querystring/querystring.js` | ⬜ not read |  |
-| `WebNoder/o/compat/rollup-wasm/native.js` | ⬜ not read |  |
+| `WebNoder/o/compat/rollup-wasm/native.js` | ✅ read (S4) |  |
 | `WebNoder/o/compat/rollup-wasm/wasm-node/bindings_wasm.js` | ⬜ not read |  |
 | `WebNoder/o/compat/rollup-wasm/wasm-node/bindings_wasm_bg.wasm` | ⬜ not read | binary or lockfile: check provenance |
 | `WebNoder/o/compat/tailwind/lightningcss.cjs` | ⬜ not read |  |
@@ -280,34 +297,34 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 | --- | --- | --- |
 | `WebNoder/o/fixtures/nuxt-starter/app/app.vue` | ⬜ not read |  |
 | `WebNoder/o/fixtures/nuxt-starter/app/style.css` | ⬜ not read |  |
-| `WebNoder/o/fixtures/nuxt-starter/nuxt.config.ts` | ⬜ not read |  |
+| `WebNoder/o/fixtures/nuxt-starter/nuxt.config.ts` | ✅ read (S4) |  |
 | `WebNoder/o/fixtures/nuxt-starter/package-lock.json` | ⬜ not read | binary or lockfile: check provenance |
-| `WebNoder/o/fixtures/nuxt-starter/package.json` | ⬜ not read |  |
-| `WebNoder/o/fixtures/vite-starter/index.html` | ⬜ not read |  |
+| `WebNoder/o/fixtures/nuxt-starter/package.json` | ✅ read (S4) | pins `@emnapi/*` 2.0.0-beta.2 prereleases |
+| `WebNoder/o/fixtures/vite-starter/index.html` | ✅ read (S4) |  |
 | `WebNoder/o/fixtures/vite-starter/package-lock.json` | ⬜ not read | binary or lockfile: check provenance |
-| `WebNoder/o/fixtures/vite-starter/package.json` | ⬜ not read |  |
+| `WebNoder/o/fixtures/vite-starter/package.json` | ✅ read (S4) |  |
 | `WebNoder/o/fixtures/vite-starter/src/main.js` | ⬜ not read |  |
 | `WebNoder/o/fixtures/vite-starter/src/message.js` | ⬜ not read |  |
 | `WebNoder/o/fixtures/vite-starter/src/style.css` | ⬜ not read |  |
-| `WebNoder/o/fixtures/vite-starter/vite.config.mjs` | ⬜ not read |  |
+| `WebNoder/o/fixtures/vite-starter/vite.config.mjs` | ✅ read (S4) |  |
 
 ### WebNoder/o/ (1 files)
 
 | File | Status | Notes |
 | --- | --- | --- |
-| `WebNoder/o/netlify.toml` | ⬜ not read |  |
+| `WebNoder/o/netlify.toml` | ✅ read (S4) |  |
 
 ### WebNoder/o/runtime/ (7 files)
 
 | File | Status | Notes |
 | --- | --- | --- |
-| `WebNoder/o/runtime/api.js` | ⬜ not read |  |
-| `WebNoder/o/runtime/boot-screen.js` | ⬜ not read |  |
-| `WebNoder/o/runtime/frame-kernel.js` | ⬜ not read |  |
-| `WebNoder/o/runtime/present.js` | ⬜ not read |  |
-| `WebNoder/o/runtime/preview-bridge.js` | ⬜ not read |  |
-| `WebNoder/o/runtime/stream-kit.js` | ⬜ not read |  |
-| `WebNoder/o/runtime/worker-runtime.js` | 🟡 lines 1–13,000 read (S3) | Lines 1–2,922, 2,922–3,309, 4,300–4,450, 6,616–6,770, 8,133–8,566 and 8,921–9,010 read line by line; the rest of 1–13,000 by section map and differential probes; lines 13,000–end in session 4 |
+| `WebNoder/o/runtime/api.js` | ✅ read (S4) | NTF-211, 212 |
+| `WebNoder/o/runtime/boot-screen.js` | 🟡 lines 60–193 read (S4) | NTF-221; lines 1–59 (styles and canvas drawing) in session 5 |
+| `WebNoder/o/runtime/frame-kernel.js` | 🟡 partly read (S4) | Lines 1–140, 420–500, 630–700, 1,080–1,368 read (NTF-201); the rest in session 5 |
+| `WebNoder/o/runtime/present.js` | 🟡 lines 1–60 read (S4) | No `innerHTML`; the rest in session 5 |
+| `WebNoder/o/runtime/preview-bridge.js` | ✅ read (S4) | NTF-213–217 |
+| `WebNoder/o/runtime/stream-kit.js` | 🟡 lines 470–837 read (S4) | Download, range and integrity path; integrity failures are rolled back by `installTransaction`; lines 1–469 (tar parser, SHA-512) in session 5 |
+| `WebNoder/o/runtime/worker-runtime.js` | 🟡 1–13,000 (S3) and 13,000–end (S4) by section | Line by line so far: 1–3,309, 4,300–4,450, 6,616–6,770, 8,133–8,566, 8,921–9,010 (S3); crypto 12,843–12,863, 13,318–13,520, 14,395–14,410, resolver 18,037–18,165, runtime API 18,611–18,716, registries 20,032–20,276, extraction 20,524–20,775, checkpoint 21,428–21,560, installTransaction, shell core 21,739–21,830 and 22,333–22,386, `find`, npm config/login/uninstall/run (S4). Still to read line by line: transforms 15,376–16,489, distribution workers 16,733–17,059, console 18,716–20,032, install planner 20,859–21,229, help 24,955–25,095 and the remaining shell and npm command bodies (session 5) |
 
 ### WebNoder/o/site/ (3 files)
 
@@ -2488,3 +2505,238 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
   - A symlink created inside the preopen by project code, or one extracted from a tarball, that points to `/project/.env` or `/.webnoder/` lets the wasm guest read or write outside its sandbox.
   - `path_symlink` itself refuses targets that escape, so only links that already exist are a problem.
 - **Why it matters:** Node documents that its WASI isn't a sandbox. The WebNoder WASI comment, though, presents preopens and loopback-only sockets as restrictions, and an embedder running untrusted wasm tools against a preopened subdirectory would expect them to hold.
+
+### Session 4 — Runtime part 2 (worker-runtime.js 13,000–end, frame-kernel, preview bridge, stream kit, runtime API, boot screen, presentation kit), compat data, fixtures
+
+**Method.** The remaining sections of `worker-runtime.js` were mapped by their section headers (crypto tail, transforms, `require`, ESM loader, package resolution, runtime API, registries and `.npmrc`, installer, tar extraction, dependency checkpoint, shell, npm commands). The security-relevant parts were read line by line: ECDH point decoding, RSA verify, package `exports`/`imports` resolution, registry credentials, tar extraction, the dependency-checkpoint reader, `npm config/login/logout`, `npm uninstall` and `npm run`. Behaviour was then checked with differential probes: crypto, ESM and package-resolution probes ran under real Node 22.22.3 and under the runtime (`/tmp/s3/diff.mjs`, now seeding nested `node_modules`), about 180 shell lines ran under GNU bash 5 and under the runtime shell (a bash-vs-runtime harness built on `test/helpers/runtime.mjs`), and console formatting was compared the same way. `preview-bridge.js` and `api.js` were read in full. `frame-kernel.js` (lines 1–140, 420–500, 630–700, 1,080–1,368), `stream-kit.js` (470–837), `boot-screen.js` (60–193) and `present.js` (1–60) were read in the security-relevant parts; the rest of those files and these ranges of `worker-runtime.js` are still to be read line by line in session 5: transforms 15,376–16,489, distribution workers 16,733–17,059, console 18,716–20,032, the install planner 20,859–21,229, help 24,955–25,095 and npm commands outside config/login/uninstall/run. The browser-only parts (the preview frame, the kernel frame) were reviewed from code; the items marked below need a real browser in session 5.
+
+#### NTF-200 · ECDH accepts public keys that are not on the curve (invalid-curve attack)
+- **Severity:** S2 · **Category:** SEC
+- **Where:** `o/runtime/worker-runtime.js:13467-13469` (`_decodePoint`), used by `computeSecret` (`:13503`)
+- **What:**
+  - Only compressed points (`02`/`03`) are checked. Uncompressed (`04`) and hybrid (`06`/`07`) points are decoded and used without checking that they lie on the curve, and the hybrid parity bit is never checked.
+  - The point at infinity gives `ERR_CRYPTO_INVALID_KEYTYPE`, where Node gives `ERR_CRYPTO_OPERATION_FAILED`.
+- **Evidence:** `crypto.createECDH('prime256v1').computeSecret(Buffer.concat([Buffer.from([4]), Buffer.alloc(32, 1), Buffer.alloc(32, 2)]))`: Node throws `ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY`. The runtime returns a 32-byte secret (`d55ec9cb…`).
+- **Why it matters:** This is the classic invalid-curve attack. A peer that sends crafted off-curve points to a long-lived ECDH key learns the private key a few bits at a time, from the shared secrets the victim derives. Any protocol code ported to the runtime (custom handshakes, `node-forge`-style libraries that call `crypto.createECDH`, test servers) inherits it.
+
+#### NTF-201 · Program output is silently cut: 32 KiB per write, and child-process pipes lose data
+- **Severity:** S2 · **Category:** BUG
+- **Where:**
+  - worker: `o/runtime/worker-runtime.js:421` (`emitOutput`: `String(value).slice(0,32768)`, then a 128 KiB-per-second budget);
+  - kernel: `o/runtime/frame-kernel.js:680-700` (`emitOutput(actor, …)`: `slice(0, 32768)` again, and `if (++actor.outputMessages > 256) return;`).
+- **What:**
+  - Each write is truncated to 32,768 characters with no marker. The 128 KiB/s throttle warning only appears when the per-second total is exceeded, so one large write loses data silently.
+  - The kernel drops every message after the 256th per second per process, with no warning at all.
+  - Both limits also apply to child processes whose stdout/stderr is a pipe (`exec`, `spawn` with `stdio: 'pipe'`, `execFile`): the parent receives a truncated stream through `childEvent`. The worker's throttle notice is then injected into the child's stderr as if the child had written it.
+  - Only `| cmd`, `> file` and `$(…)` in the shell (shell capture) and `execSync` (sync session) avoid the limits.
+- **Evidence:** In the test harness `node big.js`, which writes `'x'.repeat(300000)` and then 2,000 short lines, printed 49,658 characters: the 300,000-character write became 32,768, and no throttle message appeared. The kernel-side drop is visible in the code.
+- **Why it matters:** Code that captures a child's output — build scripts reading `exec('node gen.js')`, test runners collecting worker output, `npm ls --json`-style tools — gets corrupted JSON or missing lines with no error. A developer reading the terminal sees part of a log and can't tell anything is missing.
+
+#### NTF-202 · `find` ignores `-name`, `-type` and `-maxdepth`, so `find … | xargs rm` deletes everything
+- **Severity:** S2 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:23562-23583` (`case 'find'`), `:22334` (`parseFlags`); `USAGE.find` at `:22370` documents the three options.
+- **What:**
+  - `parseFlags` treats a single-dash word as a cluster of one-letter flags, so `-name` becomes `-n -a -m -e`. `values.name`, `values.type` and `values.maxdepth` are never set, and the pattern argument is ignored.
+  - `find` then prints every file and directory under the start path, as absolute paths (GNU `find .` prints `./…`).
+  - Only the double-dash spellings `--name`/`--type` work, which no real `find` accepts.
+- **Evidence:**
+  - `touch keep.js junk.tmp; find . -name '*.tmp' | xargs rm; ls` in a directory without subdirectories: bash leaves `keep.js` and the other files. The runtime deleted **every** file (`keep.js`, `g.txt`), leaving an empty directory.
+  - `find . -maxdepth 1 -type d` listed files and nested directories.
+- **Why it matters:** `find -name … -delete`/`| xargs rm` is one of the most common clean-up idioms in package scripts (`clean`, `prebuild`). In the runtime it destroys the project's own files. Checkpoints may help recovery, but the user has no warning that anything went wrong.
+
+#### NTF-203 · POSIX parameter expansion (`${VAR:-default}`, `${VAR%.ext}`, `${#VAR}`, `${VAR:?msg}`) is left as literal text
+- **Severity:** S3 · **Category:** BUG / DOCS
+- **Where:** `o/runtime/worker-runtime.js:21756-21770` (`expandVariables` only matches `${NAME}`, `${1}`, `${#}`, `${@}`, `${*}`); header comment `:21740` ("Supports quoting, parameter expansion, …"); `GUIDE.md:157`.
+- **What:**
+  - Any `${…}` with an operator is passed through unchanged: `X=; echo "${X:-def}"` prints `${X:-def}` (bash: `def`).
+  - `${UNSET_VAR:=assigned}` doesn't assign; `${V%.gz}`, `${V#*.}`, `${V%%.*}`, `${V##*.}` and `${#X}` are printed literally.
+  - `${UNSET:?missing}` doesn't stop the script; the next command runs.
+  - These are POSIX `sh` features, not bash-only syntax. The GUIDE lists what is unsupported (arrays, `(( ))`, brace expansion, `$'…'`) and doesn't mention them.
+- **Why it matters:** `"dev": "vite --port ${PORT:-5173}"`, `${NODE_ENV:-development}` and `${1:?usage}` are common in package scripts and shell scripts. The runtime passes the literal text to the tool (`--port ${PORT:-5173}`), or skips a guard that was meant to stop the script, with no error.
+
+#### NTF-204 · Shell commands silently do the wrong thing: `env VAR=x cmd` doesn't run `cmd`, `tail -n +N`, `xargs -I`, and unknown flags are accepted
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:23863` (`case 'env'` prints the environment and ignores its arguments), `:23271` (`head`/`tail`), `:23826` (`xargs`), `:22334` (`parseFlags` accepts any flag).
+- **What:** Every case below ran in bash and in the runtime shell. Each exits 0 or gives plausible output instead of an error:
+
+| Command | bash | runtime |
+| --- | --- | --- |
+| `env NODE_ENV=production node -e 'console.log(process.env.NODE_ENV)'` | `production` | prints the environment; `node` never runs; exit 0 |
+| `tail -n +2 f.txt` (from line 2) | lines 2–4 | the **last** 2 lines |
+| `head -n -2` | all but the last 2 | error "expects a line count of 0 or more" |
+| `echo 'a b' \| xargs -I{} echo "<{}>"` | `<a b>` | `<{}> a b` |
+| `echo abc \| grep -o b` | `b` | `abc` (`-o` ignored) |
+| `grep -A1 b f.txt` | match plus next line | match only |
+| `sort -t, -k2` | sorted by field 2 | unsorted (`-t`/`-k` ignored) |
+| `cp --unknown-flag a b; echo $?` | `1` | `0` |
+| `printf 'no newline' \| wc -l` | `0` | `1` |
+| `ls nonexist; echo $?` | `2` | `1` |
+| `ls -1 \| sort` | `d` | `d/` (type suffix added when piped) |
+
+- **Why it matters:** `env VAR=value cmd` is a standard portable way to set a variable in a script (`"build": "env NODE_ENV=production node build.js"`). In the runtime the build step "succeeds" without running. The other rows produce wrong data without an error. The shell should refuse flags it doesn't implement, as it already does for `sed` (`This shell only supports sed s/…/…/`) and `cut -c` (usage error).
+
+#### NTF-205 · Shell syntax gaps beyond the documented list: trailing comments, field splitting, arithmetic, `trap`
+- **Severity:** S3 · **Category:** BUG / DOCS
+- **Where:** `o/runtime/worker-runtime.js:21772` (`splitArgs`), `:22837` (`shellScriptText` strips only whole-line comments), `:22876` (`evaluateArithmetic`); `GUIDE.md:155-195`.
+- **What:**
+  - **Comments:** `echo ok # trailing comment` prints `ok # trailing comment`, and `echo a; # c ; echo b` fails with `Unknown command: #`. The GUIDE says comments are supported.
+  - **Field splitting:** unquoted `$X` isn't split outside `for`. `X="a b"; printf '[%s]\n' $X` gives `[a b]` (bash: `[a]` and `[b]`).
+  - **Arithmetic:** `$(( 1 ? 5 : 6 ))`, `$((0x10))` and `$((010))` fail with "syntax error". POSIX requires the conditional operator and hex/octal constants. `**` is bash-only. The failing `$((…))` also drops the rest of that `echo`.
+  - **Missing builtins/commands that scripts expect:** `trap` (POSIX; cleanup handlers), `let`, `alias`, `pushd`/`popd`, `readlink`, `paste`, `tac`, `rev`, `od`, `yes`, `awk`; `stat -c` treats `-c` as a file name; `date +%s` prints nothing; `source /dev/null` gives `ENOENT`.
+  - **Variables:** `$RANDOM` and `$SHELL` are empty, and `x+=1` runs a command named `x+=1`.
+- **Why it matters:** The first three are POSIX behaviour, which the GUIDE implies is covered ("POSIX-style shell"; only bash-only features are listed as missing). Scripts copied from projects fail in confusing ways (an `Unknown command: #` error, or one argument where two were expected), and the documentation doesn't warn about them.
+
+#### NTF-206 · Package `exports` resolution differs from Node: condition order, `import` for `require()`, `null` patterns, `..` subpaths, `.mts`
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:18047-18071` (`activeConditions`), `:18072` (`resolveConditional`), `:18078-18130` (`packageExportsTarget`), `:18150-18162` (`moduleFormat`).
+- **What:**
+
+| Package `exports` | Call | Node 22 | Runtime |
+| --- | --- | --- | --- |
+| `{"default":"./d.js","node":"./n.js"}` | `require('ord')` | `d.js` (object key order decides) | `n.js` (the runtime's own condition list decides) |
+| `{"import":"./e.mjs"}` | `require('imp')` | `ERR_PACKAGE_PATH_NOT_EXPORTED` | loads the ESM file (`import` and `browser` are in the `require` list) |
+| `{"./*":"./*.js","./internal/*":null}` | `require('pat/internal/x')` | `ERR_PACKAGE_PATH_NOT_EXPORTED` | loads `internal/x.js` (first `*` key wins, not the most specific) |
+| `{"./*":"./dist/*"}` | `require('trav/../secret.js')` | `ERR_INVALID_MODULE_SPECIFIER` | loads `trav/secret.js`, outside `dist/` |
+
+  - `moduleFormat` doesn't know `.mts` (always ESM in Node) and treats it by the nearest `package.json` `type`, so in a CommonJS package it is loaded as CommonJS.
+- **Evidence:** All four rows come from the r01 probe (packages in a nested `node_modules`) under Node 22.22.3 and the runtime.
+- **Why it matters:** Packages use condition order and `null` patterns to choose the right build and to hide internals. A project can depend on a private path, or on an ESM-only package through `require()`, and work in WebNoder but fail under real Node, or pick a different build than production does.
+
+#### NTF-207 · `crypto.getDiffieHellman('modp14')` can't generate keys or compute a secret
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:12843-12863` (`DiffieHellmanGroup`: `generateKeys` and `computeSecret` throw at `:12862-12863`)
+- **What:** `getDiffieHellman('modp14').generateKeys()` and `.computeSecret(…)` throw `ERR_CRYPTO_INVALID_STATE`. Node supports both for all `modp1`–`modp18` groups. `createDiffieHellman(512)` works, so only the named groups are broken.
+- **Why it matters:** The named groups are the documented way to do classic DH in Node (SSH and IKE libraries, test vectors). `NODE_COMPATIBILITY_REPORT.md` scores `crypto` at 100% because `getDiffieHellman` exists, though it can't be used.
+
+#### NTF-208 · GCM `setAuthTag()` accepts a 1-byte tag; the error only comes from `final()`
+- **Severity:** S4 · **Category:** BUG / SEC
+- **Where:** `o/runtime/worker-runtime.js:13351` (`setAuthTag`)
+- **What:** Node rejects tags that aren't 4, 8 or 12–16 bytes at `setAuthTag()` with `ERR_CRYPTO_INVALID_AUTH_TAG` (unless `authTagLength` is given). The runtime accepts any length and fails later at `final()` with `ERR_OSSL_BAD_DECRYPT`.
+- **Why it matters:** Code that validates tag length by catching the `setAuthTag` error never sees it, and short tags are a known GCM forgery risk. The final check still fails, so no forged data is accepted, but the error and its timing differ from Node.
+
+#### NTF-209 · ES module namespace objects differ from Node: key order, escaped export names, writes, top-level `this`
+- **Severity:** S4 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:17345-17720` (ESM transform and live bindings, `transformEsm` at `:17719`)
+- **What:**
+  - `Object.keys(ns)` is in declaration order (`bump,live,a,default`). Node sorts the keys (`a,ab,bump,default,live`).
+  - An export named with a unicode escape (`export const \u0061b = 1`) is missing from the namespace.
+  - `ns.a = 2` is silently ignored. In Node it throws `TypeError` (module code is strict).
+  - Top-level `this` in an `.mjs` file is `Object [Module] {}`. In Node it is `undefined`.
+- **Evidence:** The e01 probe. Live bindings, aliases, `import.meta`, dynamic `import()` identity, JSON imports, `export * as`, string export names and cycles all matched Node.
+- **Why it matters:** These are edge cases, but snapshot tests of `Object.keys(await import(…))` and code that uses `this === undefined` to detect ESM behave differently.
+
+#### NTF-210 · `npm uninstall` removes the dependency from package.json but leaves the package in node_modules
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:25295-25303` (uninstall edits `package.json`, then runs `npmInstall([])`); the installer has no prune step (no `prune`/extraneous removal anywhere; `npm ls` only *reports* extraneous trees at `:25084-25090`).
+- **Evidence:** With `lodash` declared and installed, `npm uninstall lodash; ls node_modules` still listed `lodash/`, and `node_modules/lodash/package.json` was still in the file system. Real npm deletes the folder and its now-unused dependencies.
+- **Why it matters:** `require('lodash')` keeps working after the uninstall, so a missing dependency is hidden until the project runs somewhere else (CI, production). Removed packages also keep counting against the workspace quota and the dependency checkpoint.
+
+#### NTF-211 · Runtime API (`api.js`): `npm.uninstall('pkg')` splits the name into letters, and `spawn()` causes an unhandled rejection
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:18661` (`uninstall: names => runNpm(['uninstall', ...names])`), `o/runtime/api.js:127-139` (`spawn` creates the `done` promise eagerly), `:261-266` (`exists`), `:287-292` (`watch`), `:307-312` (`serve`).
+- **What:**
+  - The public method is `npm.uninstall(name)` (one string). The implementation spreads it, so `uninstall('lodash')` runs `npm uninstall l o d a s h`. In the probe, lodash stayed in `package.json` and on disk.
+  - `api.spawn()` attaches a `done` promise that rejects on the child's `error` event. A caller who uses the documented Node-style `child.on('error', …)` and never touches `done` still gets an unhandled rejection. In the probe, the error listener fired and then the host reported `[HOST UNHANDLED] Unknown command: nonexistent-cmd`.
+  - The contract says "every failure is a WebNoderAPIError with a stable string code". But `exists`, `watch`, `serve` and a synchronous `spawn` failure pass raw errors through.
+- **Why it matters:** An editor built on this API can't remove a package, and starting a process that fails can crash or log as an unhandled rejection even when the error is handled.
+
+#### NTF-212 · The runtime API advertised as "the stable public contract" is undocumented and can't be reached from the host page
+- **Severity:** S4 · **Category:** DOCS / OPS
+- **Where:** `o/runtime/api.js:1-30`; `o/runtime/worker-runtime.js:18697-18713` (`handleApiMessage`), `:21643` (`m.type==='api'`); `o/runtime/frame-kernel.js:1361-1362` (the kernel forwards only `cmd`, `ping` and `stdin` to the worker).
+- **What:**
+  - The header says third-party editors can drive the runtime through this API. No document mentions `WebNoderAPI`/`webnoderAPI`.
+  - Nothing on the host side sends `{ type: 'api' }`, and the frame kernel wouldn't forward it anyway. The message handler is dead code, and its `api[method]` lookup couldn't reach the nested `npm.*`, `fs.*` or `http.*` methods even if it were wired up.
+- **Why it matters:** It is a second, unmaintained API surface next to the documented SDK. It looks supported, has the bugs above, and gives readers and integrators a false picture of what is available.
+
+#### NTF-213 · Preview live reload restores stale hidden inputs (CSRF tokens), and any frame can trigger a restore
+- **Severity:** S3 · **Category:** BUG / SEC
+- **Where:** `o/runtime/preview-bridge.js:427-475` (`controlNodes()` selects every `input,textarea,select`; the `webnoder-preview-capture` and `webnoder-preview-restore` branches have no `event.source` check); `:432-434` (the inspect token check is skipped when the message has no token).
+- **What:**
+  - Capture skips only `password` and `file` inputs. `type="hidden"` fields are saved and written back into the newly rendered document.
+  - A server-rendered form gets a fresh CSRF token or nonce on every load. After a live reload, the old value replaces the new one.
+  - Capture and restore accept messages from any window. A third-party iframe inside the preview (an ad or an embed) can fill the app's form fields, focus them and scroll the page.
+  - `webnoder-inspect-request` checks the token only when one is sent; omitting it passes.
+- **Why it matters:** Forms that worked fail with "CSRF token mismatch" after a save, which is very hard to trace to the IDE. The missing source checks are minor today, since only the preview's own frames can reach it, but they contradict the token design next to them. Needs browser confirmation in session 5.
+
+#### NTF-214 · Preview forms lose file uploads and the clicked button; link handling ignores modifier keys, `target` and `download`
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/preview-bridge.js:496-517`
+- **What:**
+  - **Forms:**
+    - Every submit becomes `application/x-www-form-urlencoded`, whatever `enctype` says.
+    - Each `File` is sent as its **file name** only (`value.name`).
+    - `new FormData(form)` is built without the submitter, so `<button name="action" value="delete">` is missing.
+    - `method="dialog"` is sent as a navigation.
+  - **Links:** every non-`#` link click is turned into a preview navigation, including Ctrl/Cmd-click, middle-click, `target="_blank"` and `<a download>`. A `mailto:` or `javascript:` link is blocked with "External navigation blocked".
+- **Why it matters:** An upload form "works" but the server receives a file name instead of the file, and multi-button forms take the wrong action. These are silent data problems in exactly the apps (CRUD back-ends, admin panels) people build in the preview.
+
+#### NTF-215 · Preview module budgets add up across HMR updates until the page fails; blob URLs are never freed
+- **Severity:** S3 · **Category:** BUG / BROWSER
+- **Where:** `o/runtime/preview-bridge.js:644-646` (8 MiB per module, 48 MiB "session budget"), `:984` and `:1133` (`totalModuleBytes +=` on every fetch), `:1116-1119` (2,048-module graph cap), `:1182` (`URL.createObjectURL` per module, never revoked on success).
+- **What:**
+  - Vite re-imports a changed module as `path?t=<timestamp>`, a new key. Each update adds the module's full size to `totalModuleBytes` and adds a node to `nativeGraphNodes`, and nothing is ever subtracted.
+  - In a long HMR session (a 300 KB component saved 160 times, or about 1,700 saves in any app), the preview starts failing with "Module graph exceeds the 48 MiB session budget" or "Preview module graph exceeds 2048 modules". Only a full reload recovers.
+  - Every version's blob URL and source stay in memory.
+- **Why it matters:** The failure appears after an hour of normal work, looks like an app bug, and the cause isn't documented. Memory also grows steadily in the IDE tab. Needs browser confirmation in session 5.
+
+#### NTF-216 · Preview console forwarding stops for good after 2,000 messages; inspector references are never released
+- **Severity:** S4 · **Category:** BUG / UX
+- **Where:** `o/runtime/preview-bridge.js:188-196` (`if (++logCount < 2000) send(…)`; `logCount` is never reset), `:213-219` (`inspectRefs` is a `Map` that keeps every element it has ever referenced)
+- **What:**
+  - After 2,000 `console.*` calls in one preview document, nothing more reaches the IDE console, and no notice is printed.
+  - The inspect API's element references keep detached DOM nodes alive for the life of the document.
+- **Why it matters:** A chatty app or a polling loop hides every later log line, including the error the user is looking for. A rate limit with a visible "N messages suppressed" line would protect the IDE without hiding data.
+
+#### NTF-217 · Preview browser shims differ from the real APIs: XHR, WebSocket, fetch(Request) and cookie paths
+- **Severity:** S4 · **Category:** BUG / BROWSER
+- **Where:** `o/runtime/preview-bridge.js:141-170` (fetch), `:47-58` (cookies), `:518-540` (`VirtualXHR`), `:560-634` (`VirtualWebSocket`, `window.WebSocket`).
+- **What:**
+  - **XHR:**
+    - there is no `upload` object, so `xhr.upload.onprogress = …` throws `TypeError` (axios with `onUploadProgress`);
+    - no `progress` events, no `readyState` 3, no `responseURL`, no `overrideMimeType`;
+    - `responseText` is always decoded, even for binary responses.
+  - **WebSocket:**
+    - `window.WebSocket` is a plain function, so `ws instanceof WebSocket` is false for virtual and native sockets alike, and `WebSocket.prototype` is the function's own empty prototype;
+    - `send()` while closing throws, where browsers discard silently.
+  - **fetch:** a `Request` object's `signal`, `credentials`, `mode` and `cache` are dropped when no `init` overrides them.
+  - **Cookies:** the jar matches a cookie's `Path` against the **page's** first path, not the request URL, so a `Path=/api` cookie isn't sent to `/api/…` from a page at `/`. `Domain`, `Secure` and `SameSite` are ignored.
+- **Why it matters:** Libraries that feature-detect or depend on these details (upload progress bars, socket reconnect logic, path-scoped auth cookies) behave differently in the preview than in a real browser, which is the one thing a preview must not do.
+
+#### NTF-218 · `.npmrc` tokens for registry.npmjs.org are never sent, so private npm packages can't be installed
+- **Severity:** S3 · **Category:** BUG / DOCS
+- **Where:** `o/runtime/worker-runtime.js:20252` (`const auth = publicRegistry ? null : registryAuthHeader(url, config)`); `PRIVATE_REGISTRIES_AND_SSO.md:132-136` ("Tokens … are sent only to URLs under the registry they belong to").
+- **What:**
+  - For the public registry the runtime never attaches credentials, even when `//registry.npmjs.org/:_authToken` is configured.
+  - `npm login --registry=https://registry.npmjs.org/ --auth-token=…` saves the token, `npm config list` shows it as "(protected)", and every install of an `@org` private package from npmjs.com still gets 404/401.
+- **Why it matters:** Private packages on npmjs.com (paid organisations) are the most common private-registry setup. The docs suggest the token will be used, the UI confirms it was saved, and the install fails with an error that points at credentials.
+
+#### NTF-219 · Installed text files are re-encoded as UTF-8, so non-UTF-8 bytes are replaced
+- **Severity:** S4 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js:20544` (`TEXT_FILE` regex), `:20731` (`TEXT_FILE.test(rel) ? td.decode(file.data) : …`), `createPackageSink` `:20592-20630` (`TextDecoder('utf-8')` for the same extensions plus `LICENSE`/`README`/`CHANGELOG`).
+- **What:** Any `.js`, `.json`, `.md`, `.txt`, `.map`, `.css`, `.html`, `.svg`, `.yml`, `.scss` or `.less` file is decoded with the default replacing `TextDecoder`. Latin-1 or Windows-1252 bytes (old READMEs, test fixtures, some `.txt` data files) become U+FFFD, and a UTF-8 BOM is dropped.
+- **Why it matters:** The installed file is no longer the file the integrity hash covered. Tools that read those files as bytes (fixture-based tests, hash checks, font or data packages that use `.txt`) see different content than under npm.
+
+#### NTF-220 · Dependency-checkpoint reader is quadratic for large files, and its size budget counts characters
+- **Severity:** S4 · **Category:** BUG / OPS
+- **Where:** `o/runtime/worker-runtime.js:21540-21545` (`push`: `Buffer.concat([pending, bytes])` for every 64 KiB chunk while a large file is pending), `:21447` (`size = entry.c.length`, UTF-16 code units for text files).
+- **What:**
+  - Restoring a 10 MiB file (TypeScript's `typescript.js`, an esbuild wasm) copies the growing buffer about 160 times.
+  - The 320 MiB budget counts characters, not bytes, so multi-byte text is under-counted against a limit that is meant to protect IndexedDB.
+- **Why it matters:** Boot time after a reload grows with the square of the largest dependency file, and the budget can be exceeded in bytes without being detected.
+
+#### NTF-221 · The boot overlay stays over the app until the window `load` event
+- **Severity:** S4 · **Category:** UX
+- **Where:** `o/runtime/boot-screen.js:113-121` (`decoratePreview`: `addEventListener("load",()=>previewLoading.destroy())`), `:128-130` (fixed, `z-index:2147483000`)
+- **What:** Every app document gets a full-screen loading overlay that is removed only when `load` fires. An image or iframe that never finishes, or a slow third-party asset, keeps the whole app hidden behind "Loading app document…", although the DOM is ready and interactive.
+- **Why it matters:** The app looks hung when it has rendered. `DOMContentLoaded` plus a short timeout, or removing the overlay on first paint, would match what a browser shows.
+
+#### NTF-222 · `console.table` draws a broken table and ignores the `properties` argument; resolved promises print as `<pending>`
+- **Severity:** S3 · **Category:** BUG
+- **Where:** `o/runtime/worker-runtime.js` console section (`:18716` onwards)
+- **What:**
+  - `console.table([{ a: 1, b: 'x' }, { a: 2, c: true }])` has no `(index)` column. Every cell is followed by a doubled border (`│ a ││ b ││ c    ││`), and strings aren't quoted (`x` instead of `'x'`).
+  - `console.table({ r1: { c: 1 }, r2: { c: 2 } }, ['c'])` prints a `key`/`value` table with `[object Object]` cells and ignores the column list.
+  - `console.log(Promise.resolve(4))` prints `Promise { <pending> }` (Node: `Promise { 4 }`).
+- **Evidence:** The k01 probe under Node 22.22.3 and the runtime. Groups, counters, `console.dir` depth, format specifiers (`%s %d %i %f %j %o %O %c`), Map/Set/Symbol/class/sparse arrays, circular references and getters all matched.
+- **Why it matters:** `console.table` is a common way to inspect data in a teaching or prototyping IDE, and the output is visibly broken. The promise state is misleading when debugging async code.
+
