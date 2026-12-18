@@ -128,6 +128,7 @@ function profilerEnd(token, extra) {
   if (token.metadata || extra) span.metadata = Object.assign({}, token.metadata || {}, extra || {});
   PROFILER.spans.push(span);
 }
+/* Boot checkpoint: the kernel shows the last one reached if a boot stalls (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'eval-1' }); } catch {}
 function profilerTakeSpans() {
   if (!PROFILER.spans.length) return [];
   return PROFILER.spans.splice(0, PROFILER.spans.length);
@@ -4001,6 +4002,7 @@ function inspectFormatArray(ctx, value, recurseTimes) {
   if (remaining > 0) output.push(inspectRemaining(remaining));
   return output;
 }
+/* Boot checkpoint: the kernel shows the last one reached if a boot stalls (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'eval-2' }); } catch {}
 function inspectFormatExtraProperty(ctx, value, recurseTimes, key, typedArray) {
   ctx.indentationLvl += 2;
   const str = inspectFormatValue(ctx, value[key], recurseTimes, typedArray);
@@ -8008,6 +8010,7 @@ const HTTP2 = Object.assign({}, HTTP, {
 });
 
 /* vm helpers: run code in this context, a new context, or an existing context. */
+/* Boot checkpoint: the kernel shows the last one reached if a boot stalls (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'eval-3' }); } catch {}
 function vmRunInThisContext(code, options = {}) {
   const wrapped = '(function(){' + String(code) + '\n})()';
   return (0, eval)(wrapped);
@@ -15333,6 +15336,7 @@ b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e15619395
 
 
 /* ---------- transforms: JSX + TS-lite + ESM -> CJS ---------- */
+/* Boot checkpoint: the kernel shows the last one reached if a boot stalls (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'eval-4' }); } catch {}
 function stripTypes(src){
   /* Comprehensive TypeScript -> JavaScript transpiler.
    * Tokenizes and erases every type-level construct, transpiling runtime
@@ -16118,6 +16122,7 @@ function stripTypes(src){
 }
 
 // Fix parameter properties in transpiled output by checking the original source.
+/* Boot checkpoint: the kernel shows the last one reached if a boot stalls (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'eval-5' }); } catch {}
 function fixParameterProperties(js, original) {
   // Find all constructor declarations in the original source and extract
   // parameter properties (params with public/private/protected/readonly).
@@ -20351,6 +20356,7 @@ const REG = 'https://registry.npmjs.org';
  * configured for (npm's "nerf dart" prefix match), never to tarball mirrors. */
 const REGISTRY_SCOPE = /^@[a-z0-9][a-z0-9._~-]*$/;
 let registryOverride = null;           // one command's --registry
+/* Boot checkpoint: the kernel shows the last one reached if a boot stalls (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'eval-6' }); } catch {}
 function registryEnv() {
   const env = typeof processObj === 'object' && processObj && processObj.env ? processObj.env : (typeof envStore === 'object' && envStore ? envStore : {});
   return env || {};
@@ -25849,6 +25855,7 @@ async function runCommand(line, id) {
   }
 }
 async function runCommandInline(line) { return executeLine(line); }
+/* Boot checkpoint: the kernel shows the last one reached if a boot stalls (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'eval-7' }); } catch {}
 function printTree(path, prefix, depth = 0) {
   if (depth > 20) return;
   const entries = readdirSync(path, { withFileTypes: true }).filter(e => e.name !== 'node_modules');
@@ -27168,6 +27175,7 @@ async function getEsbuildApi(){
  if(!esbuildApiPromise)esbuildApiPromise=(async()=>{ const api=loadFile('/.webnoder/runtime/esbuild.js'); if(!globalThis.__webnoderEsbuildInit){ globalThis.__webnoderEsbuildInit=(async()=>{ installEsbuildGoFs(); const wasmModule=await WebAssembly.compile(readFileSync('/.webnoder/runtime/esbuild.wasm')); await api.initialize({wasmModule,worker:false}); globalThis.__webnoderEsbuildApi=api; installEsbuildGoFs(); return api; })().catch(error=>{ globalThis.__webnoderEsbuildInit=null; throw error; }); } return globalThis.__webnoderEsbuildInit.then(resolved=>(globalThis.__webnoderEsbuildApi=resolved||globalThis.__webnoderEsbuildApi||api)); })();
  return esbuildApiPromise;
 }
+/* Boot checkpoint: the kernel shows the last one reached if a boot stalls (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'eval-8' }); } catch {}
 function compileVueSfc(file,source){
   let c;try{c=makeRequire(file)('@vue/compiler-sfc');}catch(e){throw new Error('Compiling .vue files needs @vue/compiler-sfc. Install it (or @vitejs/plugin-vue) in the project. '+e.message);}
   const parsed=c.parse(source,{filename:file});if(parsed.errors&&parsed.errors.length)throw parsed.errors[0];const d=parsed.descriptor,id=hash(file),scoped=d.styles.some(x=>x.scoped);let script='const __sfc__ = {};',bindings={};
@@ -28176,6 +28184,7 @@ self.onmessage = async event => {
   const message = event.data; if (!message || typeof message !== 'object') return;
   try {
     if (message.type === 'init') {
+      try { postMessage({ type: 'boot-phase', phase: 'init-dispatched' }); } catch {}
       runtimeInitialised = true;
       kernelInfo = message.kernel || kernelInfo; CWD = kernelInfo.cwd || '/project';
       if (kernelInfo && 'syncRelay' in kernelInfo) { const relayPort = kernelInfo.syncRelay; delete kernelInfo.syncRelay; setupSyncRelay(relayPort); }
@@ -28332,3 +28341,4 @@ self.onmessage = async event => {
 };
 self.onerror = (message, source, line, column, failure) => { kernelUnhandled(failure || new Error(String(message))); return true; };
 self.onunhandledrejection = event => { event.preventDefault(); kernelUnhandled(event.reason); };
+/* Boot checkpoint: the whole runtime evaluated; message handlers are installed (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'evaluated' }); } catch {}
