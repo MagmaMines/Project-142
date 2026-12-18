@@ -57,7 +57,18 @@
     };
     const pendingCollect = new Map();
     const MAX_PROCESSES = 8, MAX_THREADS = 32, utf8 = new TextEncoder();
-    const WORKER_ALIVE_PING = "typeof postMessage==='function'&&postMessage({type:'worker-alive'});", WORKER_ALIVE_MS = 45000;
+    /* Prepended to the runtime (one line, so its line numbers stay unchanged):
+     * 'worker-alive' proves the blob worker started, and an uncaught error
+     * thrown while the runtime evaluates is reported with its line instead of
+     * ending the worker silently (NTF-225). */
+    const WORKER_ALIVE_PING = "typeof postMessage==='function'&&(postMessage({type:'worker-alive'}),self.addEventListener('error',function(e){try{postMessage({type:'boot-error',message:String(e&&e.message).slice(0,160),line:e&&e.lineno|0})}catch(_){}}));", WORKER_ALIVE_MS = 45000;
+    /* Startup watchdog (NTF-225). The runtime reports checkpoints while it
+     * evaluates and receives init; a worker that makes no progress for
+     * WORKER_STALL_MS after it came alive is replaced by a fresh one, at most
+     * WORKER_RESTARTS times. Normal checkpoints arrive milliseconds apart; on
+     * WebKit a blob worker occasionally stopped mid-evaluation for good. */
+    const WORKER_STALL_MS = 10000, WORKER_RESTARTS = 2;
+    let runtimeCheckpoints = false;
     const WORKER_BLOCKED_MESSAGE = 'The browser did not start the WebNoder runtime worker within ' + (WORKER_ALIVE_MS / 1000) + ' s: the blob: Worker inside the sandboxed kernel frame sent no message and no error event, so the browser blocked it silently. This can happen on pages served with Cross-Origin-Embedder-Policy: require-corp in engines that do not pass that policy on to workers created by sandboxed frames. Serve the page without COOP/COEP, or use a Chromium-based browser.';
     // Shared memory only when this frame is really cross-origin isolated. A
     // SharedArrayBuffer constructor alone is not enough: WebKit exposes it in
@@ -743,7 +754,7 @@ self.onmessage = async ev => {
     }
     function finish(process, code = 0, signal = null, failure) {
       if (!processes.has(process.pid)) return;
-      clearTimeout(process.bootTimeout); clearTimeout(process.killTimeout); clearTimeout(process.aliveTimer); process.worker.terminate();
+      clearTimeout(process.bootTimeout); clearTimeout(process.killTimeout); clearTimeout(process.aliveTimer); clearTimeout(process.stallTimer); process.worker.terminate();
       detachSyncRelay(process);
       releaseNetActor(process.actorKey);
       processes.delete(process.pid);
@@ -832,13 +843,11 @@ self.onmessage = async ev => {
     function startWorker(pid, ppid, spec = {}) {
       if (processes.size >= MAX_PROCESSES) throw error('EAGAIN', 'Virtual process limit reached (' + MAX_PROCESSES + ' including the IDE shell).');
       const worker = new Worker(sourceURL, { name: 'WebNoder process ' + pid });
-      const process = { actorKey: 'p:' + pid, isThread: false, pid, ppid, threadId: 0, worker, state: 'booting', command: spec.command || 'webnoder shell', args: spec.args || [], cwd: spec.cwd || '/project', env: spec.env || {}, stdio: spec.stdio || ['inherit', 'inherit', 'inherit'], ipc: !!spec.ipc, prepared: spec.prepared || [], syncSession: spec.syncSession || null, startedAt: Date.now(), bootPerfStart: profilerState.enabled ? performance.now() : 0, outputWindow: performance.now(), outputMessages: 0, fsError: null };
+      const process = { restarts: 0, bootReplay: [], bootLast: 'worker-created', actorKey: 'p:' + pid, isThread: false, pid, ppid, threadId: 0, worker, state: 'booting', command: spec.command || 'webnoder shell', args: spec.args || [], cwd: spec.cwd || '/project', env: spec.env || {}, stdio: spec.stdio || ['inherit', 'inherit', 'inherit'], ipc: !!spec.ipc, prepared: spec.prepared || [], syncSession: spec.syncSession || null, startedAt: Date.now(), bootPerfStart: profilerState.enabled ? performance.now() : 0, outputWindow: performance.now(), outputMessages: 0, fsError: null };
       processes.set(pid, process);
       actors.set(process.actorKey, process);
       syncActiveCount();
-      worker.onmessage = event => handleActorMessage(process, event.data);
-      worker.onerror = event => { event.preventDefault(); finish(process, 1, null, error('ERR_WORKER', event.message || 'Virtual worker crashed.')); };
-      worker.onmessageerror = () => finish(process, 1, null, error('ERR_IPC', 'Could not decode worker message.'));
+      wireProcessWorker(process, worker);
       process.bootTimeout = setTimeout(() => finish(process, 1, null, error('ETIMEDOUT', 'Virtual process startup timed out.')), 600000);
       /* Some engines block a blob: Worker without an error event, which used to
        * look like a 600 s boot hang. The runtime's first statement posts
@@ -849,6 +858,62 @@ self.onmessage = async ev => {
       }, WORKER_ALIVE_MS);
       if (assets) initializeProcess(process);
       publishTable(); return process;
+    }
+    function wireProcessWorker(process, worker) {
+      /* Messages from a worker the watchdog already replaced are ignored. */
+      worker.onmessage = event => { if (process.worker === worker) handleActorMessage(process, event.data); };
+      worker.onerror = event => {
+        event.preventDefault(); if (process.worker !== worker) return;
+        const failure = error('ERR_WORKER', event.message || 'Virtual worker crashed.');
+        if (process.pid === 1 && !process.ready) sendHost({ type: 'boot-phase', phase: 'runtime-crashed: ' + String(event.message || 'no message').slice(0, 40) });
+        finish(process, 1, null, failure);
+      };
+      worker.onmessageerror = () => { if (process.worker === worker) finish(process, 1, null, error('ERR_IPC', 'Could not decode worker message.')); };
+    }
+    function noteBootProgress(process, phase) {
+      if (process.isThread || process.bootDone) return;
+      process.bootLast = phase;
+      if (phase === 'init-received') { process.bootDone = true; process.bootReplay = []; clearTimeout(process.stallTimer); return; }
+      armStallWatch(process);
+    }
+    function armStallWatch(process) {
+      clearTimeout(process.stallTimer);
+      if (!runtimeCheckpoints || process.isThread || process.bootDone || !process.alive) return;
+      /* An evaluated runtime waits for init, which for the first process waits
+       * for the host's asset download and decompression: not a stall. Once
+       * init is posted, decoding a large file snapshot gets a longer budget. */
+      const waitingForInit = process.bootLast === 'evaluated' || process.bootLast === 'init-dispatched';
+      if (waitingForInit && !process.initialized) return;
+      process.stallTimer = setTimeout(() => restartStalledProcess(process), waitingForInit ? 2 * WORKER_STALL_MS : WORKER_STALL_MS);
+    }
+    /* Messages a parent sends to a child that is still starting; a restarted
+     * worker receives them again after its init. */
+    function postToProcess(target, message) {
+      if (runtimeCheckpoints && !target.isThread && !target.bootDone) target.bootReplay.push(message);
+      target.worker.postMessage(message);
+    }
+    function restartStalledProcess(process) {
+      if (stopped || !processes.has(process.pid) || process.bootDone) return;
+      const stalledAt = process.bootLast;
+      if (process.restarts >= WORKER_RESTARTS) {
+        finish(process, 1, null, error('ERR_WORKER_STALLED', 'Virtual process ' + process.pid + ' stopped during startup (last step: ' + stalledAt + ') and did not recover after ' + WORKER_RESTARTS + ' restarts.'));
+        return;
+      }
+      process.restarts++;
+      console.warn('[webnoder] worker watchdog: process ' + process.pid + ' (' + process.command + ') made no startup progress for ' + (WORKER_STALL_MS / 1000) + ' s after ' + stalledAt + '; restarting it (' + process.restarts + '/' + WORKER_RESTARTS + ').');
+      if (process.pid === 1) sendHost({ type: 'boot-phase', phase: 'runtime-restarted@' + String(stalledAt).slice(0, 40) });
+      try { process.worker.terminate(); } catch {}
+      detachSyncRelay(process);
+      const worker = new Worker(sourceURL, { name: 'WebNoder process ' + process.pid });
+      process.worker = worker; process.alive = false; process.bootLast = 'worker-restarted';
+      wireProcessWorker(process, worker);
+      if (process.pid === 1) process.aliveTimer = setTimeout(() => {
+        if (!process.alive) finish(process, 1, null, error('ERR_WORKER_BLOCKED', WORKER_BLOCKED_MESSAGE));
+      }, WORKER_ALIVE_MS);
+      if (assets) {
+        process.initialized = false; initializeProcess(process);
+        for (const message of process.bootReplay) worker.postMessage(message);
+      }
     }
     function initializeProcess(process) {
       if (process.initialized) return; process.initialized = true;
@@ -861,6 +926,7 @@ self.onmessage = async ev => {
       const profilerCfg = profilerState.enabled ? { enabled: true, maxSpans: profilerState.maxSpans, reset: true } : null;
       if (process.pid === 1) sendHost({ type: 'boot-phase', phase: 'runtime-init-posted' + (relayPort ? '-relay' : '') });
       process.worker.postMessage({ type: 'init', files, versions, embeddedEsbuildWasm: wasm, embeddedEsbuildBrowser: assets.browser, embeddedPako: assets.pako, deps, network: networkConfig, profiler: profilerCfg, kernel: { pid: process.pid, ppid: process.ppid, isThread: false, threads: true, threadId: 0, cwd: process.cwd, env: process.env, ipc: process.ipc, stdio: process.stdio, prepared: process.prepared, hasSyncInput: !!process.syncSession, syncInput, ctrlSab, syncRelay: relayPort, envData: serializeEnvData(), epoch, network: networkConfig, profiler: profilerCfg } }, transfer);
+      armStallWatch(process);
     }
     function spawnSyncProcess(actor, message) {
       const session = {
@@ -1046,18 +1112,18 @@ self.onmessage = async ev => {
           if (!target || !actor.ipc && data.direction === 'parent' || data.direction !== 'parent' && (!target.ipc || target.ppid !== actor.pid)) throw error('ERR_IPC_CHANNEL_CLOSED', 'The virtual IPC channel is closed.');
           if (JSON.stringify(data.message).length > 1024 * 1024) throw error('EFBIG', 'IPC messages are limited to JSON-compatible data up to 1 MiB.');
           if (data.direction === 'parent') childEvent(actor, { event: 'message', message: data.message });
-          else target.worker.postMessage({ type: 'kernel-ipc', message: data.message });
+          else postToProcess(target, { type: 'kernel-ipc', message: data.message });
           return true;
         }
         case 'disconnect': {
           const target = data.pid ? processes.get(Number(data.pid)) : actor;
           if (!target || data.pid && target.ppid !== actor.pid) throw error('ERR_IPC_CHANNEL_CLOSED', 'IPC channel is not owned by this process.');
-          target.ipc = false; target.worker.postMessage({ type: 'kernel-disconnect' }); childEvent(target, { event: 'disconnect' }); return true;
+          target.ipc = false; postToProcess(target, { type: 'kernel-disconnect' }); childEvent(target, { event: 'disconnect' }); return true;
         }
         case 'stdin': {
           const target = processes.get(Number(data.pid)); if (!target || target.ppid !== actor.pid) throw error('EPIPE', 'Child input is not writable.');
           if ((data.bytes?.byteLength || 0) > 1024 * 1024) throw error('EFBIG', 'Stdin chunk exceeds 1 MiB.');
-          target.worker.postMessage({ type: 'kernel-stdin', bytes: data.bytes || null, end: !!data.end }); return true;
+          postToProcess(target, { type: 'kernel-stdin', bytes: data.bytes || null, end: !!data.end }); return true;
         }
         case 'thread-message': {
           const targetId = Number(data.targetThreadId);
@@ -1157,8 +1223,21 @@ self.onmessage = async ev => {
     }
     function handleActorMessage(actor, message) {
       if (stopped || !actors.has(actor.actorKey) || !message || typeof message !== 'object') return;
-      if (!actor.alive) { actor.alive = true; clearTimeout(actor.aliveTimer); if (actor.pid === 1 && !actor.isThread) sendHost({ type: 'boot-phase', phase: 'runtime-worker-alive' }); }
-      if (message.type === 'boot-phase') { if (actor.pid === 1 && !actor.isThread && !actor.ready && typeof message.phase === 'string') sendHost({ type: 'boot-phase', phase: 'runtime-' + message.phase.slice(0, 48) }); return; }
+      if (!actor.alive) { actor.alive = true; clearTimeout(actor.aliveTimer); if (actor.pid === 1 && !actor.isThread) sendHost({ type: 'boot-phase', phase: 'runtime-worker-alive' }); noteBootProgress(actor, 'worker-alive'); }
+      if (message.type === 'boot-phase') {
+        if (typeof message.phase !== 'string') return;
+        noteBootProgress(actor, message.phase.slice(0, 48));
+        if (actor.pid === 1 && !actor.isThread && !actor.ready) sendHost({ type: 'boot-phase', phase: 'runtime-' + message.phase.slice(0, 48) });
+        return;
+      }
+      if (message.type === 'boot-error') {
+        /* Uncaught error while the runtime evaluated (reported by the alive
+         * ping's listener); the worker's error event then ends the process. */
+        const text = 'line ' + (Number(message.line) | 0) + ': ' + String(message.message || '').slice(0, 160);
+        if (!actor.isThread && !actor.bootDone) console.error('[webnoder] process ' + actor.pid + ' failed while the runtime started, ' + text);
+        if (actor.pid === 1 && !actor.isThread && !actor.ready) sendHost({ type: 'boot-phase', phase: 'runtime-error ' + text.slice(0, 50) });
+        return;
+      }
       if (message.type === 'worker-alive') return;
       if (message.type === 'worker-message-error') {
         /* The browser could not deliver a kernel message to this worker. For
@@ -1269,7 +1348,7 @@ self.onmessage = async ev => {
     function shutdown() {
       if (stopped) return; stopped = true;
       for (const session of [...syncSessions]) completeSyncSession(session, null, 'SIGTERM', error('ECONNRESET', 'Virtual OS stopped.'));
-      for (const process of processes.values()) { clearTimeout(process.bootTimeout); clearTimeout(process.killTimeout); clearTimeout(process.aliveTimer); process.worker.terminate(); }
+      for (const process of processes.values()) { clearTimeout(process.bootTimeout); clearTimeout(process.killTimeout); clearTimeout(process.aliveTimer); clearTimeout(process.stallTimer); process.worker.terminate(); }
       for (const entry of threads.values()) { clearTimeout(entry.bootTimeout); entry.worker.terminate(); }
       if (syncRelay) { syncRelay.terminate(); syncRelay = null; }
       if (syncRelayURL) { URL.revokeObjectURL(syncRelayURL); syncRelayURL = null; }
@@ -1280,6 +1359,7 @@ self.onmessage = async ev => {
     }
     try {
       /* No newline after the ping, so runtime line numbers stay unchanged. */
+      runtimeCheckpoints = typeof event.data.source === 'string' && event.data.source.includes("phase: 'evaluated'");
       sourceURL = URL.createObjectURL(new Blob([WORKER_ALIVE_PING, event.data.source], { type: 'text/javascript' })); startWorker(1, 0);
       host.onmessage = async event => {
         const message = event.data; if (!message || typeof message !== 'object' || stopped) return;

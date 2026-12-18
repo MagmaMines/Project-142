@@ -64,13 +64,19 @@ async function runSuite(suite, browser) {
     const annotate = Boolean(process.env.GITHUB_ACTIONS);
     const child = spawn(process.execPath, [path.join(root, 'test/browser', suite.file), ...suite.args], { cwd: root, env: { ...process.env, WEBNODER_BROWSER: browser }, stdio: annotate ? ['ignore', 'pipe', 'pipe'] : 'inherit' });
     const tail = [];
+    /* Startup-watchdog restarts (NTF-225) are recovered, so the suite can pass;
+     * they are still reported, also on a passing suite. */
+    const watchdog = [];
     if (annotate) for (const [stream, sink] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
       let partial = '';
       stream.on('data', chunk => {
         sink.write(chunk);
         const lines = (partial + chunk).split('\n');
         partial = lines.pop();
-        for (const line of lines) { tail.push(line); if (tail.length > ANNOTATION_LINES) tail.shift(); }
+        for (const line of lines) {
+          tail.push(line); if (tail.length > ANNOTATION_LINES) tail.shift();
+          if (/worker watchdog|failed while the runtime started/.test(line) && watchdog.length < 20) watchdog.push(line);
+        }
       });
     }
     let timedOut = false;
@@ -78,7 +84,8 @@ async function runSuite(suite, browser) {
     const finish = (code, error) => {
       clearTimeout(timeout);
       const outcome = { id: suite.id, group: suite.group, status: code === 0 && !timedOut && !error ? 'passed' : 'failed', exitCode: code, elapsedMs: Math.round(performance.now() - start), ...(timedOut ? { reason: 'Suite exceeded 15-minute safety deadline.' } : {}) };
-      if (annotate) githubAnnotation(outcome.status === 'passed' ? 'notice' : 'error', browser + ' / ' + suite.id + ': ' + outcome.status + ' (exit ' + code + ', ' + Math.round(outcome.elapsedMs / 1000) + 's)', outcome.status === 'passed' ? 'passed' : tail.join('\n'));
+      if (annotate) githubAnnotation(outcome.status === 'passed' ? 'notice' : 'error', browser + ' / ' + suite.id + ': ' + outcome.status + ' (exit ' + code + ', ' + Math.round(outcome.elapsedMs / 1000) + 's)', outcome.status === 'passed' ? 'passed' + (watchdog.length ? '\n' + watchdog.join('\n') : '') : tail.join('\n'));
+      if (watchdog.length) outcome.watchdogRestarts = watchdog.length;
       resolve(outcome);
     };
     child.once('error', () => finish(null, true));

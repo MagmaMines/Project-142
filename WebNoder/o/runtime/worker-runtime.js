@@ -449,6 +449,9 @@ function emitOutput(type, value){
   if(outputQueued>=OUTPUT_CHUNK||nowMs-outputLastFlush>16){outputLastFlush=nowMs;pumpOutput(false);}
   else if(!outputMicrotask){outputMicrotask=true;queueMicrotask(()=>{outputMicrotask=false;outputLastFlush=performance.now();pumpOutput(false);});}
 }
+/* A thread about to block in Atomics.wait (execSync, the relay probe) cannot
+ * run the microtask or timer that drains paced output, so it drains it first. */
+function flushOutputBeforeBlocking(){ if(outputQueue.length)pumpOutput(true); }
 /* Messages that end a command, or that the host shows in line with output,
  * must not overtake output still waiting in the queue. */
 const OUTPUT_ORDERED = new Set(['done', 'ready', 'question', 'questionend', 'clear', 'kernel-exit', 'fatal', 'close', 'thread-exit', 'api-reply', 'exit']);
@@ -27802,6 +27805,7 @@ function setupSyncRelay(port) {
 function syncRelayReady(waitMs = 3000) {
   if (!syncRelayPort || !syncRelayProbe) return false;
   if (Atomics.load(syncRelayProbe, 0) !== 1 && waitMs > 0) {
+    flushOutputBeforeBlocking();
     try { Atomics.wait(syncRelayProbe, 0, 0, waitMs); } catch { return false; }
   }
   return Atomics.load(syncRelayProbe, 0) === 1;
@@ -27859,6 +27863,9 @@ function runSyncProcess(command, args, options = {}, { throwOnError = false } = 
   const u8 = new Uint8Array(syncSab);
   const transfer = depsBuf ? [depsBuf] : undefined;
   const relayId = viaRelay ? kernelInfo.pid + ':' + (kernelInfo.threadId || 0) + ':' + (++syncRelayCounter) : undefined;
+  /* Output this process already wrote must reach the terminal before the
+   * child's: the paced output queue cannot drain while this thread blocks. */
+  flushOutputBeforeBlocking();
   if (viaRelay) syncRelayPort.postMessage({ type: 'sync-sab', id: relayId, sab: syncSab });
   post({
     type: 'spawn-sync',

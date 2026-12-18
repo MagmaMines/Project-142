@@ -9,7 +9,13 @@
  *   stalled-gunzip  the page's DecompressionStream never settles, so the
  *                host must fall back to the bundled pako;
  *   timeout      every init is dropped: the boot fails with
- *                ERR_KERNEL_BOOT_TIMEOUT naming the last step reached.
+ *                ERR_KERNEL_BOOT_TIMEOUT naming the last step reached;
+ *   stalled-runtime  the first runtime worker stops for good in the middle of
+ *                evaluating (as WebKit workers did on CI): the kernel's startup
+ *                watchdog replaces it and the kernel boots;
+ *   lost-child-init  a child process never receives its init while its parent
+ *                already writes to its stdin: the watchdog restarts the child
+ *                and replays the input.
  *
  * node test/browser/boot-handshake-e2e.cjs
  * WEBNODER_BROWSER=chromium|firefox|webkit
@@ -51,6 +57,36 @@ const dropInits = limit => inKernelFrame(`(() => {
 const DROP_FIRST_INIT = dropInits(1);
 const DROP_ALL_INITS = dropInits('Infinity');
 
+/* Kernel frame: the first runtime worker of process 1 runs a copy of the
+ * runtime that loops forever right after its third evaluation checkpoint. */
+const STALL_FIRST_RUNTIME = inKernelFrame(`(() => {
+  const NativeBlob = Blob, NativeWorker = Worker; let runtimeParts = null, stalled = false;
+  window.Blob = function Blob(parts, options) {
+    if (Array.isArray(parts) && parts.some(part => typeof part === 'string' && part.includes("phase: 'evaluated'"))) runtimeParts = parts;
+    return new NativeBlob(parts, options);
+  };
+  window.Blob.prototype = NativeBlob.prototype;
+  window.Worker = function Worker(url, options) {
+    if (!stalled && runtimeParts && options && options.name === 'WebNoder process 1') {
+      stalled = true;
+      const marker = "phase: 'eval-3' }); } catch {}";
+      const parts = runtimeParts.map(part => typeof part === 'string' ? part.replace(marker, marker + ' for (;;) {}') : part);
+      return new NativeWorker(URL.createObjectURL(new NativeBlob(parts, { type: 'text/javascript' })), options);
+    }
+    return new NativeWorker(url, options);
+  };
+  window.Worker.prototype = NativeWorker.prototype;
+})();`);
+/* Kernel frame: the first child process's init message is never delivered. */
+const DROP_FIRST_CHILD_INIT = inKernelFrame(`(() => {
+  const post = Worker.prototype.postMessage; let dropped = false;
+  Worker.prototype.postMessage = function (message) {
+    if (!dropped && message && message.type === 'init' && message.kernel && message.kernel.pid !== 1) { dropped = true; return; }
+    return post.apply(this, arguments);
+  };
+})();`);
+const CHILD_STDIN_COMMAND = 'node -e "const c = require(\'child_process\').spawn(\'node\', [\'-e\', \'process.stdin.pipe(process.stdout)\']); c.stdout.on(\'data\', d => process.stdout.write(d)); c.stdin.end(\'replayed\')"';
+
 /* Runs in the host page: its message listeners never see the first hello. */
 const DROP_FIRST_HELLO = `(() => {
   if (window !== window.top) return;
@@ -84,25 +120,25 @@ const STALL_GUNZIP = `(() => {
   await new Promise(resolve => server.listen(0, '0.0.0.0', resolve));
   const url = 'http://127.0.0.1:' + server.address().port + '/';
   let browser;
-  const boot = async (script, { bootTimeoutMs = 60000, run = true } = {}) => {
+  const boot = async (script, { bootTimeoutMs = 60000, run = true, command = 'node -e "console.log(6 * 7)"' } = {}) => {
     const context = await browser.newContext();
     try {
       if (script) await context.addInitScript(script);
       const page = await context.newPage();
       await page.goto(url);
-      return await page.evaluate(async ({ bootTimeoutMs, run }) => {
+      return await page.evaluate(async ({ bootTimeoutMs, run, command }) => {
         const kernel = WebNoderKernel.create({ bootTimeoutMs });
         const started = performance.now();
         try {
           await kernel.whenReady();
-          const result = run ? await kernel.run('node -e "console.log(6 * 7)"', { timeoutMs: 60000 }) : null;
+          const result = run ? await kernel.run(command, { timeoutMs: 60000 }) : null;
           const phases = kernel.diagnostics().bootPhases.map(step => step.phase);
           kernel.destroy();
           return { ok: true, ms: Math.round(performance.now() - started), phases, stdout: result && result.stdout.trim() };
         } catch (error) {
           return { ok: false, ms: Math.round(performance.now() - started), code: error.code, message: error.message, phases: (error.bootPhases || []).map(step => step.phase) };
         }
-      }, { bootTimeoutMs, run });
+      }, { bootTimeoutMs, run, command });
     } finally { await context.close().catch(() => {}); }
   };
   try {
@@ -140,6 +176,17 @@ const STALL_GUNZIP = `(() => {
     assert.match(timeout.message, /Last boot step reached: init-resent at \d+ ms/);
     assert.ok(timeout.phases.includes('frame-created') && timeout.phases.includes('kernel-hello'), 'error.bootPhases: ' + timeout.phases.join(', '));
     console.log('PASS: a boot that never connects fails with ERR_KERNEL_BOOT_TIMEOUT naming the last step (' + timeout.ms + ' ms)');
+
+    const stalledRuntime = await boot(STALL_FIRST_RUNTIME);
+    assert.ok(stalledRuntime.ok, 'boot after a stalled runtime worker: ' + JSON.stringify(stalledRuntime));
+    assert.equal(stalledRuntime.stdout, '42');
+    assert.ok(stalledRuntime.phases.includes('runtime-restarted@eval-3'), 'the watchdog replaced the stalled worker: ' + stalledRuntime.phases.join(', '));
+    console.log('PASS: a runtime worker that stops while it evaluates is replaced and the kernel boots (' + stalledRuntime.ms + ' ms)');
+
+    const lostChildInit = await boot(DROP_FIRST_CHILD_INIT, { command: CHILD_STDIN_COMMAND });
+    assert.ok(lostChildInit.ok, 'child after a lost init: ' + JSON.stringify(lostChildInit));
+    assert.equal(lostChildInit.stdout, 'replayed', 'the restarted child received the stdin written while it started');
+    console.log('PASS: a child whose init is lost is restarted and receives the input written meanwhile (' + lostChildInit.ms + ' ms)');
     console.log('[boot-handshake] ' + engine + ' ' + browser.version() + ': all cases passed');
   } finally {
     await browser?.close().catch(() => {});

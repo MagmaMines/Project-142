@@ -173,43 +173,56 @@ jobs:
           if-no-files-found: warn
 
   # TEMPORARY diagnosis for NTF-225 (remove once WebKit is green again).
-  # Run 50316169743 showed a code regression: the last green SDK (c67f90e)
-  # passed 4/4 WebKit jobs on the same runner image while this branch failed
-  # 6/6. This bisects by file: `runtime-old` is this tree with the c67f90e
-  # worker runtime, `runtime-new-on-old` is the c67f90e tree with this
-  # worker runtime (both rebuilt). Never gates.
+  # Run 50321791578: this tree with the c67f90e worker runtime passed every
+  # product suite 4/4, so the regression is in worker-runtime.js; stalls hit
+  # unchanged code, so this bisects by commit and tests runtime size:
+  #   current             this tree (startup watchdog; restarts are annotated)
+  #   rt-43b5c58/7bb13cd  this tree with that commit's worker runtime
+  #   old-plus-dead       c67f90e runtime + ~100 KB of never-called functions
+  # boot-handshake fails for the older runtimes (no checkpoints): expected.
   webkit-ab:
     name: WebKit A/B (${{ matrix.variant }} ${{ matrix.attempt }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        variant: [current, runtime-old, runtime-new-on-old]
+        variant: [current, rt-43b5c58, rt-7bb13cd, old-plus-dead]
         attempt: [1, 2]
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Swap the worker runtime and rebuild
-        if: matrix.variant != 'current'
-        working-directory: .
-        run: |
-          cp WebNoder/o/runtime/worker-runtime.js /tmp/worker-runtime.current.js
-          if [ "${{ matrix.variant }}" = runtime-old ]; then
-            git show c67f90e:WebNoder/o/runtime/worker-runtime.js > WebNoder/o/runtime/worker-runtime.js
-          else
-            git checkout c67f90e -- WebNoder
-            cp /tmp/worker-runtime.current.js WebNoder/o/runtime/worker-runtime.js
-          fi
       - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci
-      - name: Rebuild embedded runtime
+      - name: Swap the worker runtime and rebuild
         if: matrix.variant != 'current'
-        run: node tools/build-runtime.mjs
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          if [ "$VARIANT" = old-plus-dead ]; then
+            cp o/runtime/worker-runtime.js /tmp/current-runtime.js
+            git show c67f90e:WebNoder/o/runtime/worker-runtime.js > o/runtime/worker-runtime.js
+            cat > /tmp/dead-weight.cjs <<'EOF'
+          const ts = require(require.resolve('typescript', { paths: [process.cwd()] }));
+          const fs = require('fs');
+          const target = 'o/runtime/worker-runtime.js';
+          const cur = ts.createSourceFile('c.js', fs.readFileSync('/tmp/current-runtime.js', 'utf8'), 99, true, 1);
+          const size = fs.statSync('/tmp/current-runtime.js').size - fs.statSync(target).size;
+          let dead = '';
+          for (const s of cur.statements) if (ts.isFunctionDeclaration(s) && dead.length < size) dead += s.getText(cur) + '\n';
+          fs.appendFileSync(target, '\nfunction __webnoderDeadWeight() {\n' + dead + '}\n');
+          console.log('appended ' + dead.length + ' bytes of never-called functions (size gap ' + size + ')');
+          EOF
+            node /tmp/dead-weight.cjs
+          else
+            git show "${VARIANT#rt-}:WebNoder/o/runtime/worker-runtime.js" > o/runtime/worker-runtime.js
+          fi
+          node --check o/runtime/worker-runtime.js
+          node tools/build-runtime.mjs
       - run: npx playwright-core install --with-deps webkit
       - name: WebKit matrix
         continue-on-error: true
