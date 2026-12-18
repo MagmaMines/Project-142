@@ -20,23 +20,36 @@ const path = require('node:path');
 const http = require('node:http');
 const { launchBrowser, browserName } = require('./helpers/launch.cjs');
 
-/* Runs in the opaque-origin kernel frame: swallow the first init message. */
-const DROP_FIRST_INIT = `(() => {
-  if (self.origin !== 'null' || window === window.top) return;
+/* Puts a script into the kernel frame itself, deterministically: the host
+ * page's srcdoc setter adds it as the frame's first inline script, ahead of
+ * the kernel (the frame CSP allows inline scripts). Playwright init scripts
+ * are not reliably injected into sandboxed srcdoc frames. */
+const inKernelFrame = frameScript => `(() => {
+  if (window !== window.top) return;
+  const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'srcdoc');
+  Object.defineProperty(HTMLIFrameElement.prototype, 'srcdoc', {
+    configurable: true, enumerable: desc.enumerable,
+    get() { return desc.get.call(this); },
+    set(value) { desc.set.call(this, String(value).replace('<script>', '<script>' + ${JSON.stringify(frameScript)} + '<\\/script><script>')); },
+  });
+})();`;
+/* Kernel frame: message listeners never see the first `limit` init messages. */
+const dropInits = limit => inKernelFrame(`(() => {
   let dropped = 0;
   const add = EventTarget.prototype.addEventListener;
   EventTarget.prototype.addEventListener = function (type, listener, options) {
     if (this === window && type === 'message' && typeof listener === 'function') {
       const wrapped = function (event) {
-        if (event && event.data && event.data.type === 'webnoder-runtime' && dropped < (window.__dropInits || 1)) { dropped++; return; }
+        if (event && event.data && event.data.type === 'webnoder-runtime' && dropped < ${limit}) { dropped++; return; }
         return listener.call(this, event);
       };
       return add.call(this, type, wrapped, options);
     }
     return add.call(this, type, listener, options);
   };
-})();`;
-const DROP_ALL_INITS = 'window.__dropInits = Infinity;' + DROP_FIRST_INIT;
+})();`);
+const DROP_FIRST_INIT = dropInits(1);
+const DROP_ALL_INITS = dropInits('Infinity');
 
 /* Runs in the host page: its message listeners never see the first hello. */
 const DROP_FIRST_HELLO = `(() => {
