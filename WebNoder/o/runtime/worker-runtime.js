@@ -11216,6 +11216,7 @@ FsReadStream.prototype.close = function close(callback) {
  * entry point can reach it; installNodeCompatibilityShims fills in the API. */
 var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn };
 (function installNodeCompatibilityShims(){
+  try { postMessage({ type: 'boot-phase', phase: 'eval-3a' }); } catch {} // NTF-225 checkpoint
   const define = (target, key, value) => { if (target && !(key in target)) target[key] = value; };
   const unsupported = (name, code = 'ERR_NOT_IMPLEMENTED') => { const error = new Error(name + ' is not available in the browser runtime.'); error.code = code; return error; };
 
@@ -12115,10 +12116,12 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
   define(perfHooks, 'monitorEventLoopDelay', () => ({ enable() {}, disable() {}, reset() {}, percentile: () => 0 }));
   define(perfHooks, 'eventLoopUtilization', () => ({ idle: 0, active: 0, utilization: 0 }));
 })();
+try { postMessage({ type: 'boot-phase', phase: 'eval-3b' }); } catch {} // NTF-225 checkpoint
 /* ---------- file system + stream + crypto fills ----------
  * Packages touch these at import time; a missing function there is a hard
  * failure, while a wrong-but-honest answer usually keeps a build moving. */
 (function installNodePolyfills(){
+  try { postMessage({ type: 'boot-phase', phase: 'eval-3c' }); } catch {} // NTF-225 checkpoint
   const define = (target, key, value) => { if (target && target[key] === undefined) target[key] = value; };
   const notImplemented = (name, code = 'ERR_NOT_IMPLEMENTED') => { const error = new Error(name + ' is not available in the browser runtime.'); error.code = code; return error; };
 
@@ -12393,6 +12396,7 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
   define(FSMOD.promises, 'exists', async path => FSMOD.existsSync(path));
 
 
+  try { postMessage({ type: 'boot-phase', phase: 'eval-3d' }); } catch {} // NTF-225 checkpoint
   /* --- stream/web: the web streams Node re-exports --- */
   const web = {};
   const webNames = ['ReadableStream', 'WritableStream', 'TransformStream', 'ByteLengthQueuingStrategy', 'CountQueuingStrategy', 'CompressionStream', 'DecompressionStream', 'TextEncoderStream', 'TextDecoderStream', 'ReadableStreamDefaultReader', 'ReadableStreamBYOBReader', 'ReadableStreamDefaultController', 'ReadableByteStreamController', 'ReadableStreamBYOBRequest', 'TransformStreamDefaultController', 'WritableStreamDefaultController', 'WritableStreamDefaultWriter'];
@@ -12430,6 +12434,7 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
     };
   }
   define(STREAM, 'web', Object.freeze(web));
+  try { postMessage({ type: 'boot-phase', phase: 'eval-3e' }); } catch {} // NTF-225 checkpoint
   define(CORE, 'stream/web', STREAM.web);
 
   /* --- util.aborted --- */

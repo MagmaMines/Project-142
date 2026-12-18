@@ -173,13 +173,12 @@ jobs:
           if-no-files-found: warn
 
   # TEMPORARY diagnosis for NTF-225 (remove once WebKit is green again).
-  # Run 50321791578: this tree with the c67f90e worker runtime passed every
-  # product suite 4/4, so the regression is in worker-runtime.js; stalls hit
-  # unchanged code, so this bisects by commit and tests runtime size:
-  #   current             this tree (startup watchdog; restarts are annotated)
-  #   rt-43b5c58/7bb13cd  this tree with that commit's worker runtime
-  #   old-plus-dead       c67f90e runtime + ~100 KB of never-called functions
-  # boot-handshake fails for the older runtimes (no checkpoints): expected.
+  # Runs 50331353390/50331339711: c67f90e's runtime plus 106 KB of dead code
+  # is clean 4/4 (not size); the S5 runtime (43b5c58) already fails; and every
+  # watchdog restart in the current runtime stalled right after checkpoint
+  # eval-3, again after each restart. Between c67f90e and S5 the only change
+  # in that stretch is inside installNodePolyfills, so this swaps that one
+  # statement both ways; `current` adds finer checkpoints eval-3a..3e.
   webkit-ab:
     name: WebKit A/B (${{ matrix.variant }} ${{ matrix.attempt }})
     runs-on: ubuntu-latest
@@ -188,7 +187,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [current, rt-43b5c58, rt-7bb13cd, old-plus-dead]
+        variant: [current, old-with-s5-polyfills, current-with-old-polyfills]
         attempt: [1, 2]
     steps:
       - uses: actions/checkout@v7
@@ -198,28 +197,32 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - name: Swap the worker runtime and rebuild
+      - name: Swap installNodePolyfills and rebuild
         if: matrix.variant != 'current'
         env:
           VARIANT: ${{ matrix.variant }}
         run: |
-          if [ "$VARIANT" = old-plus-dead ]; then
-            cp o/runtime/worker-runtime.js /tmp/current-runtime.js
-            git show c67f90e:WebNoder/o/runtime/worker-runtime.js > o/runtime/worker-runtime.js
-            cat > /tmp/dead-weight.cjs <<'EOF'
+          cat > /tmp/swap-iife.cjs <<'EOF'
+          // node swap-iife.cjs <target> <donor> <name>: the target's top-level
+          // `(function <name>(){...})();` statement is replaced by the donor's.
           const ts = require(require.resolve('typescript', { paths: [process.cwd()] }));
           const fs = require('fs');
-          const target = 'o/runtime/worker-runtime.js';
-          const cur = ts.createSourceFile('c.js', fs.readFileSync('/tmp/current-runtime.js', 'utf8'), 99, true, 1);
-          const size = fs.statSync('/tmp/current-runtime.js').size - fs.statSync(target).size;
-          let dead = '';
-          for (const s of cur.statements) if (ts.isFunctionDeclaration(s) && dead.length < size) dead += s.getText(cur) + '\n';
-          fs.appendFileSync(target, '\nfunction __webnoderDeadWeight() {\n' + dead + '}\n');
-          console.log('appended ' + dead.length + ' bytes of never-called functions (size gap ' + size + ')');
+          const [target, donor, name] = process.argv.slice(2);
+          const find = file => { const text = fs.readFileSync(file, 'utf8'); const sf = ts.createSourceFile(file, text, 99, true, 1);
+            const st = sf.statements.find(s => s.getText(sf).startsWith('(function ' + name + '('));
+            if (!st) throw new Error(name + ' not found in ' + file);
+            return { text, start: st.getStart(sf), end: st.getEnd(), body: st.getText(sf) }; };
+          const t = find(target), d = find(donor);
+          fs.writeFileSync(target, t.text.slice(0, t.start) + d.body + t.text.slice(t.end));
+          console.log('swapped ' + name + ': ' + t.body.length + ' -> ' + d.body.length + ' chars');
           EOF
-            node /tmp/dead-weight.cjs
+          git show c67f90e:WebNoder/o/runtime/worker-runtime.js > /tmp/runtime-c67f90e.js
+          git show 43b5c58:WebNoder/o/runtime/worker-runtime.js > /tmp/runtime-43b5c58.js
+          if [ "$VARIANT" = old-with-s5-polyfills ]; then
+            cp /tmp/runtime-c67f90e.js o/runtime/worker-runtime.js
+            node /tmp/swap-iife.cjs o/runtime/worker-runtime.js /tmp/runtime-43b5c58.js installNodePolyfills
           else
-            git show "${VARIANT#rt-}:WebNoder/o/runtime/worker-runtime.js" > o/runtime/worker-runtime.js
+            node /tmp/swap-iife.cjs o/runtime/worker-runtime.js /tmp/runtime-c67f90e.js installNodePolyfills
           fi
           node --check o/runtime/worker-runtime.js
           node tools/build-runtime.mjs
