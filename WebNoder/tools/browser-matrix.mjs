@@ -26,6 +26,9 @@ export const suites = [
    * every public method/getter/event and documented error code. */
   { id: 'sdk-embed', group: 'sdk-api', file: '../embed/embed-e2e.cjs', args: [] },
   { id: 'sdk-api-contract', group: 'sdk-api', file: '../embed/api-contract-e2e.cjs', args: [] },
+  /* Boot handshake under a lost init, a lost hello and a stalled
+   * DecompressionStream (NTF-225). */
+  { id: 'boot-handshake', group: 'sdk-api', file: 'boot-handshake-e2e.cjs', args: [] },
 ];
 const engines = ['chromium', 'firefox', 'webkit'];
 export function parseArgs(args) {

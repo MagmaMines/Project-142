@@ -31,6 +31,16 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 
 ### SDK
 
+- The kernel boot handshake survives a lost message: the kernel frame repeats
+  its hello until an init arrives, the SDK re-sends a lost init on a fresh
+  channel (the first channel the kernel answers on wins), and a page
+  `DecompressionStream` that never settles falls back to the bundled pako
+  after 20 s (NTF-225).
+- `ERR_KERNEL_BOOT_TIMEOUT` names the last boot step reached and carries
+  `error.bootPhases`; `diagnostics().bootPhases` reports the same steps.
+  A `run()` timeout says when the kernel last spoke, how much output arrived
+  and which processes were alive (`error.kernelSilentMs`, `error.processes`).
+
 - **Breaking (default):** `bootTimeoutMs` defaults to 2 minutes instead of 10.
 - **Breaking (default):** `waitForServer` gives up after 3 minutes instead of
   10 (pass `timeoutMs` for slower servers); the bundled-asset decompressor
@@ -61,6 +71,8 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 
 ### Runtime
 
+- A pull-based `Readable` with `setEncoding()` no longer stalls when a chunk
+  ends inside a multi-byte character; the stream asks for more data.
 - **Breaking (matches Node):** package `exports` are authoritative. A subpath
   a package does not export (or maps to `null`) now throws
   `ERR_PACKAGE_PATH_NOT_EXPORTED` instead of loading the file from disk;

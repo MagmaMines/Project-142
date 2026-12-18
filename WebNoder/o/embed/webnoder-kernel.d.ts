@@ -85,6 +85,11 @@ export interface PreviewActionSpec {
 }
 
 /** Stable codes on every error the SDK throws or rejects with (see API_REFERENCE.md "Error codes"). */
+/** One step of the kernel boot handshake with its time since start() (NTF-225).
+ * Reported by diagnostics().bootPhases and by ERR_KERNEL_BOOT_TIMEOUT errors
+ * (error.bootPhases); phases are diagnostic labels, not a stable enum. */
+export interface KernelBootPhase { phase: string; ms: number }
+
 export type WebNoderErrorCode =
   'ERR_INVALID_ARG_TYPE' |
   'ERR_INVALID_ARG_VALUE' |
@@ -327,7 +332,7 @@ export class WebNoderKernel {
   run(command: string, options?: { timeoutMs?: number; signal?: AbortSignal; maxOutputChars?: number; onData?: (chunk: { stream: string; data: string }) => void }): Promise<WebNoderRunResult>;
   createWorkspaceBackup(options?: { paths?: string[]; includeDependencies?: boolean }): Promise<WorkspaceBackup>;
   restoreWorkspace(backup: WorkspaceBackup | string): Promise<{ files: number; checksum: string }>;
-  diagnostics(): { version: string; state: string; ports: number[]; pendingCommands: number; pendingRequests: number; capabilities: Record<string, boolean>; support: Record<string, string | boolean>; warnings: string[] };
+  diagnostics(): { version: string; state: string; ports: number[]; bootPhases: KernelBootPhase[]; pendingCommands: number; pendingRequests: number; capabilities: Record<string, boolean>; support: Record<string, string | boolean>; warnings: string[] };
   /** Writes raw stdin (no newline added). Throws ERR_KERNEL_STOPPED / ERR_KERNEL_DESTROYED when the kernel is not running. */
   sendInput(data: string): void;
   kill(pid: number, signal?: string, options?: { all?: boolean }): Promise<boolean>;

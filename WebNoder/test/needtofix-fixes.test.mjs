@@ -450,3 +450,18 @@ for (const [name, socket] of [['external', net.connect(80, 'example.com')], ['re
 setTimeout(() => { console.log(JSON.stringify(counts)); process.exit(0); }, 500);`, m: Date.now() };
   assert.deepEqual(JSON.parse((await rt.run('node /project/e224.js')).stdout), { external: ['ENOTSUP'], refused: ['ECONNREFUSED'], unix: ['ENOENT'] });
 });
+
+test('NTF-174 follow-up: a pull stream fed one byte at a time with setEncoding does not stall mid-character', async () => {
+  const rt = loadRuntime({ keep: true });
+  const { Readable } = rt.CORE.stream;
+  const bytes = Buffer.from('a€b😀');
+  let index = 0;
+  const stream = new Readable({ read() { this.push(index < bytes.length ? Buffer.from([bytes[index++]]) : null); } });
+  stream.setEncoding('utf8');
+  let text = '';
+  const result = await new Promise(resolve => {
+    const timer = setTimeout(() => resolve('stalled after ' + JSON.stringify(text)), 2000);
+    stream.on('data', chunk => { text += chunk; }).on('end', () => { clearTimeout(timer); resolve(text); });
+  });
+  assert.equal(result, 'a€b😀');
+});

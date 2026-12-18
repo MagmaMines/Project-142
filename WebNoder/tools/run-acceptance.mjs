@@ -31,6 +31,7 @@ export const acceptanceSuites = [
   { id: 'portability', file: 'host-portability-e2e.cjs' },
   { id: 'sdk-embed', file: '../embed/embed-e2e.cjs' },
   { id: 'sdk-api-contract', file: '../embed/api-contract-e2e.cjs' },
+  { id: 'boot-handshake', file: 'boot-handshake-e2e.cjs' },
 ];
 
 const TAIL_LINES = 60;

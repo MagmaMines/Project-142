@@ -42,6 +42,11 @@
    * decodes it via unpackFileData; the client mirror keeps it verbatim, so the
    * readFile/readFileBytes pair must strip it before returning content. */
   const BINARY_PREFIX = '__WEBNODER_WASM64__:';
+  /* Boot handshake hardening (NTF-225): an init is re-sent at most every
+   * INIT_RETRY_MS while the kernel keeps saying hello without answering, and
+   * the page-side DecompressionStream gets GUNZIP_STREAM_MS before the
+   * bundled pako takes over. */
+  const INIT_RETRY_MS = 3000, INIT_MAX_ATTEMPTS = 5, GUNZIP_STREAM_MS = 20000;
   const SANDBOX_POLICY = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src https://registry.npmjs.org; img-src data: blob:; style-src 'unsafe-inline'; base-uri 'none'; object-src 'none'; form-action 'none'";
 
   /* Every error the SDK throws or rejects with carries a stable `code` (listed in
@@ -464,8 +469,13 @@
         const policyText = this._network ? buildSandboxPolicy(this._network) : SANDBOX_POLICY;
         const policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"" + policyText + "\">";
         frame.srcdoc = '<!doctype html><meta charset="utf-8">' + policy + '<script>' + BUILD.kernel.replace(/<\/script/gi, '<\\/script') + '<\/script>';
+        this._bootPhases = [];
+        this._markBoot('frame-created');
         this._bootTimer = setTimeout(() => {
-          this._fail(codedError('ERR_KERNEL_BOOT_TIMEOUT', 'The kernel frame did not report back within ' + Math.round(this._bootTimeoutMs / 1000) + ' s. Sandboxed iframes or blob workers may be blocked on this page, or a strict host Content-Security-Policy blocks the kernel bootstrap: srcdoc frames inherit the host page CSP.'));
+          const last = this._bootPhases[this._bootPhases.length - 1];
+          const failure = codedError('ERR_KERNEL_BOOT_TIMEOUT', 'The kernel frame did not report back within ' + Math.round(this._bootTimeoutMs / 1000) + ' s. Sandboxed iframes or blob workers may be blocked on this page, or a strict host Content-Security-Policy blocks the kernel bootstrap: srcdoc frames inherit the host page CSP. Last boot step reached: ' + (last ? last.phase + ' at ' + last.ms + ' ms' : 'none') + ' (' + this._bootPhases.map(step => step.phase + '@' + step.ms).join(', ') + ').');
+          failure.bootPhases = this._bootPhases.slice();
+          this._fail(failure);
         }, this._bootTimeoutMs);
         /* Handshake: the kernel script announces itself with a hello as soon as
          * it runs, and the init (with the channel port) answers that message
@@ -473,16 +483,26 @@
          * lost it whenever an engine fired 'load' synchronously during
          * insertion, or for the initial about:blank before the srcdoc document
          * (WebKit): the kernel then waited silently until the boot timeout. */
-        let initSent = false;
+        /* The kernel repeats its hello until an init reaches it. If hellos
+         * keep arriving with no reply on the channel, the init (or its port)
+         * was lost: send a fresh one on a new channel. Every candidate channel
+         * stays open until the kernel speaks on one of them, and that one wins,
+         * so a slow first init can never be orphaned by a retry (NTF-225). */
+        let initSent = false, lastInitAt = 0, initAttempts = 0;
+        this._kernelConnected = false;
+        this._candidateChannels = [];
         const sendInit = () => {
-          if (initSent || this._destroyed || this._frame !== frame || !frame.contentWindow) return;
-          initSent = true;
-          window.removeEventListener('message', this._helloListener);
-          this._helloListener = null;
+          if (this._destroyed || this._frame !== frame || !frame.contentWindow || this._kernelConnected) return;
+          const now = Date.now();
+          if (initSent && (now - lastInitAt < INIT_RETRY_MS || initAttempts >= INIT_MAX_ATTEMPTS)) return;
+          this._markBoot(initSent ? 'init-resent' : 'kernel-hello');
+          initSent = true; lastInitAt = now; initAttempts++;
           const pair = new MessageChannel();
-          this._channel = pair.port1;
-          this._channel.onmessage = event => this._receive(event.data);
-          this._channel.start();
+          const port = pair.port1;
+          this._candidateChannels.push(port);
+          this._channel = port;
+          port.onmessage = event => this._receiveOn(port, event.data);
+          port.start();
           frame.contentWindow.postMessage(
             { type: 'webnoder-runtime', source: BUILD.runtime, limits: this._options.limits || {}, network: this._network },
             '*',
@@ -501,6 +521,39 @@
       return this._booted.promise;
     }
 
+    /* Boot steps with their time since start(), so a boot that stalls says
+     * where (ERR_KERNEL_BOOT_TIMEOUT message, error.bootPhases, diagnostics()). */
+    _markBoot(phase) {
+      if (!Array.isArray(this._bootPhases) || this._bootPhases.length >= 32) return;
+      const now = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+      this._bootPhases.push({ phase: String(phase).slice(0, 64), ms: Math.round(now - (this._bootPerfStart || now)) });
+    }
+
+    /* Routes a message from one of this boot's channels. Before the kernel
+     * has spoken, the first channel it uses becomes the channel; the other
+     * candidates are closed. Afterwards only that channel is heard. */
+    _receiveOn(port, message) {
+      if (!this._kernelConnected) {
+        if (!Array.isArray(this._candidateChannels) || !this._candidateChannels.includes(port)) return;
+        this._kernelConnected = true;
+        this._channel = port;
+        for (const other of this._candidateChannels) if (other !== port) { try { other.close(); } catch {} }
+        this._candidateChannels = [port];
+        if (this._helloListener) { try { window.removeEventListener('message', this._helloListener); } catch {} this._helloListener = null; }
+      } else if (port !== this._channel) return;
+      this._receive(message);
+    }
+
+    _closeChannels(terminate) {
+      const ports = new Set([...(Array.isArray(this._candidateChannels) ? this._candidateChannels : []), ...(this._channel ? [this._channel] : [])]);
+      for (const port of ports) {
+        if (terminate) { try { port.postMessage({ type: 'terminate' }); } catch {} }
+        try { port.close(); } catch {}
+      }
+      this._candidateChannels = [];
+      this._kernelConnected = false;
+    }
+
     _resolveContainer() {
       const target = this._options.container;
       if (target && typeof target === 'object' && target.appendChild) return target;
@@ -517,8 +570,7 @@
       this._bootTimer = null;
       if (this._helloListener) { try { window.removeEventListener('message', this._helloListener); } catch {} this._helloListener = null; }
       this._setState(state);
-      try { this._channel?.postMessage({ type: 'terminate' }); } catch {}
-      try { this._channel?.close(); } catch {}
+      this._closeChannels(true);
       try { this._frame?.remove(); } catch {}
       const err = codedError(state === 'destroyed' ? 'ERR_KERNEL_DESTROYED' : 'ERR_KERNEL_STOPPED', reason);
       this._rejectHostRequests(err);
@@ -620,7 +672,7 @@
       this._ready.reject(wrapped);
       /* The runtime is dead: drop the frame so it cannot keep running workers
        * or timers, and so a later start() can boot a fresh one. */
-      try { this._channel?.close(); } catch {}
+      this._closeChannels(true);
       try { this._frame?.remove(); } catch {}
       this._frame = null;
       this._channel = null;
@@ -745,7 +797,18 @@
       const id = 'cmd-' + (++this._commandSeq);
       const pending = this._deferred();
       const cancel = error => { if (!this._commands.has(id)) return; pending.reject(error); this.stop(); };
-      const timer = timeoutMs > 0 ? setTimeout(() => cancel(Object.assign(new Error('Command timed out after ' + timeoutMs + ' ms; kernel stopped.'), { code: 'ETIMEDOUT' })), timeoutMs) : null;
+      const timer = timeoutMs > 0 ? setTimeout(() => {
+        /* Say what the kernel last reported, so a hang can be told apart
+         * from a slow command (which process was still alive, and whether the
+         * kernel had gone quiet). */
+        const entry = this._commands.get(id);
+        const now = Date.now();
+        const silentMs = this._lastKernelMessageAt ? now - this._lastKernelMessageAt : null;
+        const table = Array.isArray(this._lastProcessTable) ? this._lastProcessTable : [];
+        const processes = table.map(p => p.pid + ':' + p.state + ':' + String(p.command || '').slice(0, 60)).join('; ');
+        const failure = Object.assign(new Error('Command timed out after ' + timeoutMs + ' ms; kernel stopped. Last kernel message ' + (silentMs === null ? 'never' : silentMs + ' ms ago') + '; output so far ' + ((entry?.stdout.length || 0) + (entry?.stderr.length || 0)) + ' characters; processes: ' + (processes || 'none reported') + '.'), { code: 'ETIMEDOUT', kernelSilentMs: silentMs, processes: table.slice() });
+        cancel(failure);
+      }, timeoutMs) : null;
       const onAbort = () => cancel(aborted());
       const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
       const perfStart = this._profiler.enabled && typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
@@ -1290,7 +1353,18 @@
       const compressed = decode64(BUILD.esbuildWasm);
       let wasm = null;
       if (typeof DecompressionStream === 'function') {
-        try { wasm = await gunzipStream(compressed); } catch { wasm = null; }
+        /* A DecompressionStream that never settles must not hang the boot:
+         * after GUNZIP_STREAM_MS fall back to the bundled pako (NTF-225). */
+        let watchdog = null;
+        try {
+          wasm = await Promise.race([
+            gunzipStream(compressed),
+            new Promise((_, reject) => { watchdog = setTimeout(() => reject(Object.assign(codedError('ERR_ASSET_DECOMPRESS', 'DecompressionStream did not finish within ' + (GUNZIP_STREAM_MS / 1000) + ' s'), { watchdog: true })), GUNZIP_STREAM_MS); }),
+          ]);
+        } catch (error) {
+          wasm = null;
+          if (error && error.watchdog) this._markBoot('gunzip-stream-timeout');
+        } finally { clearTimeout(watchdog); }
       }
       if (!wasm) {
         /* Engines without DecompressionStream (Firefox < 113, Safari < 16.4):
@@ -1345,6 +1419,7 @@
     diagnostics() {
       return {
         version: BUILD.version, state: this._state, ports: this.ports,
+        bootPhases: Array.isArray(this._bootPhases) ? this._bootPhases.slice() : [],
         pendingCommands: this._commands.size, pendingRequests: this._hostRequests.size,
         capabilities: api.capabilities(),
         support: { node: 'partial-js-wasm', nativeAddons: false, hostExecutables: false, externalRawSockets: false, virtualLoopback: true, cpuHeapIsolation: false, persistence: 'opt-in-indexeddb-checkpoints', preview: 'opaque-srcdoc' },
@@ -1358,6 +1433,8 @@
 
     _receive(message) {
       if (!message || typeof message !== 'object') return;
+      this._lastKernelMessageAt = Date.now();
+      if (message.type === 'kernel-processes' && Array.isArray(message.processes)) this._lastProcessTable = message.processes.slice(0, 16);
       switch (message.type) {
         case 'host-reply': {
           const pending = this._hostRequests.get(message.id);
@@ -1368,12 +1445,14 @@
           break;
         }
         case 'connected': {
+          this._markBoot('kernel-connected');
           const channel = this._channel;
           /* The wasm asset ships gzipped (as in the IDE); decompress it here
            * before handing it to the kernel. This is async, and the kernel
            * simply waits for the init message. */
           this._gunzipAssets().then(({ wasm, browser }) => {
             if (this._destroyed || this._channel !== channel) return;
+            this._markBoot('assets-decompressed');
             const init = {
               type: 'init',
               files: withParents(this._files),
@@ -1386,6 +1465,7 @@
               embeddedPako: BUILD.pako,
             };
             channel.postMessage(init, [wasm.buffer]);
+            this._markBoot('init-sent');
           }).catch(error => this._fail(error));
           break;
         }
@@ -1447,8 +1527,13 @@
           });
           break;
         }
+        case 'boot-phase': {
+          if (this._state === 'booting' && typeof message.phase === 'string') this._markBoot(message.phase);
+          break;
+        }
         case 'ready': {
           clearTimeout(this._bootTimer);
+          this._markBoot('ready');
           if (this._profiler.enabled && this._bootPerfStart) this._recordHostSpan('kernel.boot', 'boot', this._bootPerfStart);
           this._setState('ready');
           this._booted.resolve(this);

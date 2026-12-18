@@ -62,7 +62,7 @@ capability does not prove complete Node or framework support.
 | `state`, `ready`, `ports` | Current state, ready boolean, copied array of listening virtual ports |
 | `on(type, handler)` | Unsubscribe function; attach before boot to capture startup output |
 | `off(type, handler)` | Remove handler and return this kernel |
-| `diagnostics()` | Version/state/ports/pending counts/capabilities/support/warnings; no source file bodies or environment values |
+| `diagnostics()` | Version/state/ports/boot steps (`bootPhases`)/pending counts/capabilities/support/warnings; no source file bodies or environment values |
 
 Calls made while the kernel is `booting` wait for readiness. Calls that need a
 running kernel (`run`, `kill`, `http`, `httpJson`, `waitForServer`, file writes,
@@ -430,7 +430,7 @@ catch (error) {
 
 | Code | Meaning |
 | --- | --- |
-| `ERR_KERNEL_BOOT_TIMEOUT` | The kernel frame did not report back in time: blocked sandboxed iframes or blob workers, or a strict host CSP. |
+| `ERR_KERNEL_BOOT_TIMEOUT` | The kernel frame did not report back in time: blocked sandboxed iframes or blob workers, or a strict host CSP. The message names the last boot step reached and `error.bootPhases` lists every step with its time (for example `kernel-hello`, `init-sent`, `runtime-worker-alive`). |
 | `ERR_KERNEL_BOOT` | Starting the kernel failed before it was ready. |
 | `ERR_KERNEL_FAILED` | The kernel entered the `failed` state; pending commands and requests reject with it. |
 | `ERR_KERNEL_CRASHED` | The kernel's interactive process exited unexpectedly. |
@@ -447,7 +447,7 @@ catch (error) {
 | Code | Meaning |
 | --- | --- |
 | `ABORT_ERR` | Cancelled through an `AbortSignal` (`name` is `AbortError`). For `run()`, the kernel is stopped so no orphan keeps running. |
-| `ETIMEDOUT` | `run()` exceeded `timeoutMs` (the kernel is stopped). |
+| `ETIMEDOUT` | `run()` exceeded `timeoutMs` (the kernel is stopped). The message says how long ago the kernel last sent anything, how much output arrived and which processes were alive; `error.kernelSilentMs` and `error.processes` carry the same data. |
 | `EPERM` | Writing outside `/project` and `/tmp`, or removing either root. |
 | `EFBIG` | A request body or file exceeds its budget. |
 | `ENOTCAPABLE` | Blocked by the host network policy (relay disabled, blocked target, blocked domain). |

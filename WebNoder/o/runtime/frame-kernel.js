@@ -9,7 +9,18 @@
   // Announce this document to the host, which answers with the init message
   // and its channel port. Posted on a later task, so the listener below is
   // already registered when the answer arrives.
-  setTimeout(() => { try { parent.postMessage({ type: 'webnoder-kernel-hello' }, '*'); } catch {} }, 0);
+  // The hello repeats until an init arrives (every 250 ms, then every second),
+  // so one lost message cannot leave the host waiting for its boot timeout.
+  // The host answers the first hello and re-sends an init only if the kernel
+  // stays silent on the channel (NTF-225).
+  let helloCount = 0;
+  const hello = () => {
+    if (initialized || helloCount >= 600) return;
+    helloCount++;
+    try { parent.postMessage({ type: 'webnoder-kernel-hello', attempt: helloCount }, '*'); } catch {}
+    setTimeout(hello, helloCount < 20 ? 250 : 1000);
+  };
+  setTimeout(hello, 0);
   window.addEventListener('message', event => {
     if (initialized || event.source !== parent || event.data?.type !== 'webnoder-runtime' || !event.ports[0] || typeof event.data.source !== 'string') return;
     initialized = true;
@@ -832,6 +843,7 @@ self.onmessage = async ev => {
       /* Some engines block a blob: Worker without an error event, which used to
        * look like a 600 s boot hang. The runtime's first statement posts
        * 'worker-alive'; if even that never arrives, report it instead of waiting. */
+      if (pid === 1) sendHost({ type: 'boot-phase', phase: 'runtime-worker-created' });
       if (pid === 1) process.aliveTimer = setTimeout(() => {
         if (!process.alive) finish(process, 1, null, error('ERR_WORKER_BLOCKED', WORKER_BLOCKED_MESSAGE));
       }, WORKER_ALIVE_MS);
@@ -847,6 +859,7 @@ self.onmessage = async ev => {
       if (relayPort) transfer.push(relayPort);
       const syncInput = process.syncSession?.inputBytes ? new Uint8Array(process.syncSession.inputBytes) : null;
       const profilerCfg = profilerState.enabled ? { enabled: true, maxSpans: profilerState.maxSpans, reset: true } : null;
+      if (process.pid === 1) sendHost({ type: 'boot-phase', phase: 'runtime-init-posted' + (relayPort ? '-relay' : '') });
       process.worker.postMessage({ type: 'init', files, versions, embeddedEsbuildWasm: wasm, embeddedEsbuildBrowser: assets.browser, embeddedPako: assets.pako, deps, network: networkConfig, profiler: profilerCfg, kernel: { pid: process.pid, ppid: process.ppid, isThread: false, threads: true, threadId: 0, cwd: process.cwd, env: process.env, ipc: process.ipc, stdio: process.stdio, prepared: process.prepared, hasSyncInput: !!process.syncSession, syncInput, ctrlSab, syncRelay: relayPort, envData: serializeEnvData(), epoch, network: networkConfig, profiler: profilerCfg } }, transfer);
     }
     function spawnSyncProcess(actor, message) {
@@ -1144,7 +1157,8 @@ self.onmessage = async ev => {
     }
     function handleActorMessage(actor, message) {
       if (stopped || !actors.has(actor.actorKey) || !message || typeof message !== 'object') return;
-      if (!actor.alive) { actor.alive = true; clearTimeout(actor.aliveTimer); }
+      if (!actor.alive) { actor.alive = true; clearTimeout(actor.aliveTimer); if (actor.pid === 1 && !actor.isThread) sendHost({ type: 'boot-phase', phase: 'runtime-worker-alive' }); }
+      if (message.type === 'boot-phase') { if (actor.pid === 1 && !actor.isThread && !actor.ready && typeof message.phase === 'string') sendHost({ type: 'boot-phase', phase: 'runtime-' + message.phase.slice(0, 48) }); return; }
       if (message.type === 'worker-alive') return;
       if (message.type === 'worker-message-error') {
         /* The browser could not deliver a kernel message to this worker. For

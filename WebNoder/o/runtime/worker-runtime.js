@@ -1278,7 +1278,7 @@ class Readable extends Stream {
     /* Node: a zero-length chunk outside objectMode is not data (no 'data' event). */
     if(!this._objectMode&&ch!==undefined&&(typeof ch==='string'||ArrayBuffer.isView(ch))&&ch.length===0){deferStreamNotify(()=>{if(this._wantRead||this.readableFlowing===true)this._maybeRead();});return this._buf.length<this.readableHighWaterMark;}
     /* One decoder per stream, for the chosen encoding (NTF-174). */
-    if(this._encoding&&ArrayBuffer.isView(ch)){ch=(this._decoder||(this._decoder=new NodeStringDecoder(this._encoding))).write(ch);if(!ch.length)return this._buf.length<this.readableHighWaterMark;}
+    if(this._encoding&&ArrayBuffer.isView(ch)){ch=(this._decoder||(this._decoder=new NodeStringDecoder(this._encoding))).write(ch);if(!ch.length){/* Only part of a character so far: ask for more, as for an empty chunk, or a pull stream stalls. */deferStreamNotify(()=>{if(this._wantRead||this.readableFlowing===true)this._maybeRead();});return this._buf.length<this.readableHighWaterMark;}}
     if(!this._pushIsSync&&this.readableFlowing===true&&!this._paused&&!this._buf.length&&!this._destroyed&&this.listenerCount('data')>0){
       this._didRead=true;this.emit('data',ch);
       deferStreamNotify(()=>{if(this._wantRead)this._maybeRead();});
@@ -21930,6 +21930,7 @@ self.onmessage=async ev=>{
   const m=ev.data;if(!m||typeof m!=='object')return;
   try{
     if(m.type==='init'){
+      try{postMessage({type:'boot-phase',phase:'init-received'});}catch{}
       holdSync++;FS=Object.create(null);FS['/']={d:true,m:Date.now()};
       for(const [path,value] of Object.entries(m.files||{})){if(!path.startsWith('/project/')&&path!=='/project'&&!path.startsWith('/tmp/')&&path!=='/tmp')continue;FS[path]=value.d?{d:true,m:Date.now()}:{c:unpackFileData(value.c),m:Date.now()};baseRevisions[path]=m.versions?.[path]||0;}
       mkdirp('/project');mkdirp('/tmp');mkdirp('/.webnoder/runtime');
@@ -21945,6 +21946,7 @@ self.onmessage=async ev=>{
       try { FS['/.webnoder/runtime/rollup/wasm-node/bindings_wasm_bg.wasm']={c:Buffer.from(pakoApi().ungzip(Buffer.from(ROLLUP_WASM_GZ_B64,'base64'))),m:Date.now()}; } catch {}
       dirty.clear();holdSync--;invalidateWsUsage();
       if(m.limits)applyWorkspaceLimits(m.limits);
+      try{postMessage({type:'boot-phase',phase:'fs-ready'});}catch{}
       if(m.deps){const incoming=m.deps;try{await restoreDependencyCheckpoint(incoming);}catch(e){post({type:'deps-state',state:'error',message:'Dependency restore failed: '+(e?.message||e)});}}
       post({type:'ready'});
       // The quota decides what the write path enforces. Adopt the page's numbers

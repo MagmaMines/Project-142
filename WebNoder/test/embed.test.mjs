@@ -388,8 +388,8 @@ test('waitForServer ignores static fallback responses until a process actually l
 test('kernel init answers the kernel hello, not the frame load event (WebKit fires load early)', async () => {
   const vm = await import('node:vm');
   const source = fs.readFileSync(outputPath, 'utf8');
-  const windowListeners = new Map(), inits = [];
-  let frame = null;
+  const windowListeners = new Map(), inits = [], channels = [];
+  let frame = null, clock = 1000;
   const kernelWindow = { postMessage(message, origin, transfer) { if (message && message.type === 'webnoder-runtime') inits.push({ message, transfer }); } };
   const fireLoad = () => { for (const fn of frame.loadListeners) fn(); };
   const context = {
@@ -408,9 +408,10 @@ test('kernel init answers the kernel hello, not the frame load event (WebKit fir
       querySelector() { return null; },
     },
     setTimeout() { return 1; }, clearTimeout() {},
-    MessageChannel: class { constructor() { this.port1 = { start() {}, close() {}, postMessage() {} }; this.port2 = {}; } },
+    MessageChannel: class { constructor() { this.port1 = { closed: false, start() {}, close() { this.closed = true; }, postMessage() {} }; this.port2 = {}; channels.push(this.port1); } },
     Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, Promise, Error, TypeError, Object, Set, Map, URL,
     btoa: globalThis.btoa, atob: globalThis.atob,
+    Date: { now: () => clock },
   };
   context.window = context;
   context.addEventListener = (type, fn) => { if (!windowListeners.has(type)) windowListeners.set(type, new Set()); windowListeners.get(type).add(fn); };
@@ -429,9 +430,59 @@ test('kernel init answers the kernel hello, not the frame load event (WebKit fir
   dispatch({ type: 'webnoder-kernel-hello' }, kernelWindow);
   assert.equal(inits.length, 1, 'the hello from the kernel frame is answered with the init');
   assert.equal(inits[0].transfer.length, 1, 'with the channel port');
-  dispatch({ type: 'webnoder-kernel-hello' }, kernelWindow);
-  assert.equal(inits.length, 1, 'exactly one init per kernel');
-  assert.equal(windowListeners.get('message').size, 0, 'the hello listener is removed once answered');
+  /* The kernel repeats its hello until the init arrives: repeats within the
+   * retry window do not send another init (NTF-225). */
+  clock += 2999;
+  dispatch({ type: 'webnoder-kernel-hello', attempt: 2 }, kernelWindow);
+  assert.equal(inits.length, 1, 'a repeated hello inside the retry window sends no second init');
+  /* Still hello after 3 s and nothing on the channel: the init was lost. */
+  clock += 1;
+  dispatch({ type: 'webnoder-kernel-hello', attempt: 3 }, kernelWindow);
+  assert.equal(inits.length, 2, 'a hello 3 s after an unanswered init re-sends it');
+  assert.notEqual(inits[1].transfer[0], inits[0].transfer[0], 'on a fresh channel');
+  assert.equal(channels.length, 2);
+  assert.equal(channels[0].closed, false, 'the first channel stays open: a slow first init may still win');
+  /* The kernel answers on the FIRST channel: it wins, the other closes, and
+   * the hello listener is removed. */
+  channels[0].onmessage({ data: { type: 'connected' } });
+  assert.equal(channels[1].closed, true, 'the losing candidate channel is closed');
+  assert.equal(channels[0].closed, false, 'the winning channel stays open');
+  assert.equal(windowListeners.get('message').size, 0, 'the hello listener is removed once the kernel speaks');
+  clock += 10000;
+  dispatch({ type: 'webnoder-kernel-hello', attempt: 4 }, kernelWindow);
+  assert.equal(inits.length, 2, 'no init after the kernel connected');
+});
+
+test('kernel init retries are bounded and stop at teardown', async () => {
+  const vm = await import('node:vm');
+  const source = fs.readFileSync(outputPath, 'utf8');
+  const windowListeners = new Map(), inits = [], channels = [];
+  let clock = 0;
+  const kernelWindow = { postMessage(message) { if (message && message.type === 'webnoder-runtime') inits.push(message); } };
+  const context = {
+    document: {
+      createElement(tag) { return { tagName: tag.toUpperCase(), style: {}, setAttribute() {}, addEventListener() {}, remove() {}, contentWindow: kernelWindow }; },
+      body: { appendChild() {} }, querySelector() { return null; },
+    },
+    setTimeout() { return 1; }, clearTimeout() {},
+    MessageChannel: class { constructor() { this.port1 = { closed: false, posted: [], start() {}, close() { this.closed = true; }, postMessage(m) { this.posted.push(m); } }; this.port2 = {}; channels.push(this.port1); } },
+    Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, Promise, Error, TypeError, Object, Set, Map, URL,
+    btoa: globalThis.btoa, atob: globalThis.atob, Date: { now: () => clock },
+  };
+  context.window = context;
+  context.addEventListener = (type, fn) => { if (!windowListeners.has(type)) windowListeners.set(type, new Set()); windowListeners.get(type).add(fn); };
+  context.removeEventListener = (type, fn) => windowListeners.get(type)?.delete(fn);
+  context.globalThis = context;
+  const api = vm.runInNewContext(source + '\n;WebNoderKernel;', context);
+  const hello = () => { for (const fn of [...(windowListeners.get('message') || [])]) fn({ data: { type: 'webnoder-kernel-hello' }, source: kernelWindow }); };
+  const kernel = api.create({ loading: false, autostart: false });
+  kernel.start().catch(() => {});
+  for (let i = 0; i < 20; i++) { hello(); clock += 5000; }
+  assert.equal(inits.length, 5, 'at most 5 inits per boot');
+  kernel.stop();
+  assert.ok(channels.every(port => port.closed), 'every candidate channel is closed at teardown');
+  assert.ok(channels.every(port => port.posted.some(m => m && m.type === 'terminate')), 'and told to terminate');
+  assert.equal(windowListeners.get('message').size, 0, 'the hello listener is gone after stop()');
 });
 
 test('calls on a never-started, stopped or destroyed kernel reject at once instead of hanging', async () => {
