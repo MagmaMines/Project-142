@@ -11216,7 +11216,6 @@ FsReadStream.prototype.close = function close(callback) {
  * entry point can reach it; installNodeCompatibilityShims fills in the API. */
 var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn };
 (function installNodeCompatibilityShims(){
-  try { postMessage({ type: 'boot-phase', phase: 'eval-3a' }); } catch {} // NTF-225 checkpoint
   const define = (target, key, value) => { if (target && !(key in target)) target[key] = value; };
   const unsupported = (name, code = 'ERR_NOT_IMPLEMENTED') => { const error = new Error(name + ' is not available in the browser runtime.'); error.code = code; return error; };
 
@@ -12121,7 +12120,6 @@ try { postMessage({ type: 'boot-phase', phase: 'eval-3b' }); } catch {} // NTF-2
  * Packages touch these at import time; a missing function there is a hard
  * failure, while a wrong-but-honest answer usually keeps a build moving. */
 (function installNodePolyfills(){
-  try { postMessage({ type: 'boot-phase', phase: 'eval-3c' }); } catch {} // NTF-225 checkpoint
   const define = (target, key, value) => { if (target && target[key] === undefined) target[key] = value; };
   const notImplemented = (name, code = 'ERR_NOT_IMPLEMENTED') => { const error = new Error(name + ' is not available in the browser runtime.'); error.code = code; return error; };
 
@@ -12412,16 +12410,24 @@ try { postMessage({ type: 'boot-phase', phase: 'eval-3b' }); } catch {} // NTF-2
       new globalThis.ReadableStream({ start(controller) { learn('ReadableStreamDefaultController', controller.constructor); } }),
       new globalThis.ReadableStream({ type: 'bytes', start(controller) { byteController = controller; learn('ReadableByteStreamController', controller.constructor); }, pull(controller) { learn('ReadableStreamBYOBRequest', controller.byobRequest && controller.byobRequest.constructor); } }),
     ];
+    try { postMessage({ type: 'boot-phase', phase: 'probe-streams' }); } catch {} // NTF-225 checkpoint
     const byteReader = readables[1].getReader({ mode: 'byob' });
     learn('ReadableStreamBYOBReader', byteReader.constructor);
-    if (byteReader.read(new Uint8Array(1))) byteReader.cancel?.().catch?.(() => {});
+    try { postMessage({ type: 'boot-phase', phase: 'probe-byob-reader' }); } catch {} // NTF-225 checkpoint
+    const byobRead = byteReader.read(new Uint8Array(1));
+    try { postMessage({ type: 'boot-phase', phase: 'probe-byob-read' }); } catch {} // NTF-225 checkpoint
+    if (byobRead) byteReader.cancel?.().catch?.(() => {});
+    try { postMessage({ type: 'boot-phase', phase: 'probe-byob-cancel' }); } catch {} // NTF-225 checkpoint
+
     const defaultReader = readables[0].getReader();
     learn('ReadableStreamDefaultReader', defaultReader.constructor);
     defaultReader.releaseLock();
+    try { postMessage({ type: 'boot-phase', phase: 'probe-default-reader' }); } catch {} // NTF-225 checkpoint
     const writable = new globalThis.WritableStream({ start(controller) { learn('WritableStreamDefaultController', controller.constructor); } });
     const writer = writable.getWriter();
     learn('WritableStreamDefaultWriter', writer.constructor);
     writer.releaseLock();
+    try { postMessage({ type: 'boot-phase', phase: 'probe-writer' }); } catch {} // NTF-225 checkpoint
     new globalThis.TransformStream({ start(controller) { learn('TransformStreamDefaultController', controller.constructor); } });
   } catch { /* the engine may refuse BYOB streams; globals above still cover it */ }
   if (!web.ReadableStreamBYOBRequest) {
