@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Markdown docs → static site builder · WebNoder SDK example</title>
+<link rel="stylesheet" href="shared/kit.css">
+<style>
+.layout{display:grid;grid-template-columns:220px minmax(0,1fr) minmax(0,1.15fr);gap:14px}
+@media(max-width:1150px){.layout{grid-template-columns:1fr}}
+.pages{list-style:none;margin:0;padding:6px}
+.pages button{display:block;width:100%;text-align:left;background:none;border:1px solid transparent;padding:7px 9px;border-radius:7px;font-size:13px}
+.pages button[aria-current=true]{background:var(--panel2);border-color:var(--line)}
+.pages small{display:block;color:var(--muted);font:11px var(--mono)}
+#editor{height:520px}
+#preview{height:560px}
+#buildlog{height:200px}
+.files{font:12px/1.6 var(--mono);color:#c9d6e3;margin:0;padding:10px 12px;max-height:200px;overflow:auto}
+label.toggle{display:inline-flex;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
+</style></head><body><main>
+<h1>Markdown docs → static site builder</h1>
+<p class="lede">A documentation generator running in the tab on real npm packages: <b>marked</b> for Markdown, <b>gray-matter</b> for front matter, <b>highlight.js</b> for code and <b>fflate</b> for ZIP. <code>node build.mjs</code> writes HTML pages with navigation, a table of contents, prev/next links, a client-side search index and a sitemap. A <code>node:http</code> static server shows the result, and you can download the site as a ZIP.</p>
+<div class="badges"><span class="badge">npm: marked, gray-matter, highlight.js, fflate</span><span class="badge">Watch mode: save → rebuild → reload</span><span class="badge">SDK: run · writeFile · readFileBytes · mountPreview</span></div>
+<div class="toolbar"><button id="start" class="primary">Install &amp; build</button><button id="build" disabled>Rebuild</button><label class="toggle"><input type="checkbox" id="watch" checked> Rebuild on save</label><button id="newpage" disabled>New page</button><button id="zip" disabled>Download site.zip</button><span class="spacer"></span>
+  <div class="metrics"><div class="metric"><b id="m-install">–</b><span>npm install</span></div><div class="metric"><b id="m-build">–</b><span>last build</span></div><div class="metric"><b id="m-pages">–</b><span>pages</span></div><div class="metric"><b id="m-zip">–</b><span>site.zip</span></div></div></div>
+<p id="status" class="status" role="status" aria-live="polite">Press “Install &amp; build”. The first run downloads four packages from npm.</p>
+<div class="layout">
+  <section class="panel" aria-labelledby="pages-title"><div class="head"><h2 id="pages-title">docs/</h2></div><ul class="pages" id="pages"></ul></section>
+  <section class="panel" aria-labelledby="ed-title"><div class="head"><h2 id="ed-title">Markdown</h2><span class="meta" id="file"></span></div><textarea id="editor" class="code" spellcheck="false" aria-label="Markdown source"></textarea>
+    <div class="head" style="border-top:1px solid var(--line)"><h2>Build output</h2><span class="meta">dist/</span></div><pre class="files" id="files">Not built yet.</pre></section>
+  <section class="panel" aria-labelledby="pv-title"><div class="head"><h2 id="pv-title">Site preview</h2><span class="meta">node serve.mjs · virtual port 4000</span></div><iframe id="preview" class="preview" title="Built site preview"></iframe>
+    <div class="head" style="border-top:1px solid var(--line)"><h2>Log</h2></div><pre class="term" id="buildlog" role="log" aria-label="Build log"></pre></section>
+</div>
+<details class="howto"><summary>How this uses the SDK</summary><div>
+<pre class="code"><code>await kernel.writeFile('docs/guide.md', editor.value);
+const { code, stdout } = await kernel.run('node build.mjs', { timeoutMs: 60000 });
+const summary = JSON.parse(stdout.match(/^BUILD (.*)$/m)[1]);   // { pages, files, zipBytes, ms }
+await preview.reload();                                       // node serve.mjs keeps running
+download('site.zip', kernel.readFileBytes('dist/site.zip'));</code></pre></div></details>
+<div id="compare"></div>
+</main>
+<script type="module">
+import { create } from '../o/embed/kernel.mjs';
+import { $, terminal, status, actions, describeError, ms, mountComparison, mountHeader, escapeHtml, download, projectTree } from './shared/kit.mjs';
+import { EXAMPLES } from './shared/compare-data.mjs';
+mountHeader('docs-builder.html');
+mountComparison($('compare'), EXAMPLES.docsBuilder);
+
+const BUILD = String.raw`// Static docs generator: Markdown + front matter -> HTML, search index, sitemap, ZIP.
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { Marked } from 'marked';
+import matter from 'gray-matter';
+import hljs from 'highlight.js';
+import { zipSync, strToU8 } from 'fflate';
+
+const started = performance.now();
+const require = createRequire(import.meta.url);
+const SRC = 'docs', OUT = 'dist', SITE = 'Acme SDK Docs';
+const slugify = s => s.toLowerCase().replace(/<[^>]+>/g, '').replace(/&[a-z]+;/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const escape = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+const pages = fs.readdirSync(SRC).filter(f => f.endsWith('.md')).map(file => {
+  const { data, content } = matter(fs.readFileSync(path.join(SRC, file), 'utf8'));
+  const slug = file === 'index.md' ? 'index' : file.replace(/\.md$/, '');
+  return { file, slug, title: data.title || slug, order: Number(data.order ?? 99), description: data.description || '', content };
+}).sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+if (!pages.length) { console.error('No Markdown files in docs/'); process.exit(1); }
+
+fs.rmSync(OUT, { recursive: true, force: true });
+fs.mkdirSync(path.join(OUT, 'assets'), { recursive: true });
+const search = [];
+for (const [i, page] of pages.entries()) {
+  const toc = [];
+  const md = new Marked({ gfm: true });
+  md.use({ renderer: {
+    heading({ tokens, depth }) {
+      const html = this.parser.parseInline(tokens), id = slugify(html);
+      if (depth > 1 && depth < 4) toc.push({ id, depth, text: html.replace(/<[^>]+>/g, '') });
+      return '<h' + depth + ' id="' + id + '"><a href="#' + id + '">' + html + '</a></h' + depth + '>\n';
+    },
+    code({ text, lang }) {
+      const language = lang && hljs.getLanguage(lang) ? lang : 'plaintext';
+      return '<pre><code class="hljs language-' + language + '">' + hljs.highlight(text, { language }).value + '</code></pre>\n';
+    },
+  } });
+  const body = md.parse(page.content);
+  const prev = pages[i - 1], next = pages[i + 1];
+  const nav = pages.map(p => '<a href="' + p.slug + '.html"' + (p === page ? ' aria-current="page"' : '') + '>' + escape(p.title) + '</a>').join('');
+  const tocHtml = toc.length ? '<nav class="toc" aria-label="On this page"><b>On this page</b>' + toc.map(t => '<a class="d' + t.depth + '" href="#' + t.id + '">' + escape(t.text) + '</a>').join('') + '</nav>' : '';
+  fs.writeFileSync(path.join(OUT, page.slug + '.html'), '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + escape(page.title) + ' · ' + SITE + '</title><meta name="description" content="' + escape(page.description) + '"><link rel="stylesheet" href="assets/style.css"><link rel="stylesheet" href="assets/highlight.css"></head><body>' +
+    '<aside><a class="logo" href="index.html">' + SITE + '</a><input id="q" type="search" placeholder="Search docs…" aria-label="Search docs"><div id="results"></div><nav aria-label="Pages">' + nav + '</nav></aside>' +
+    '<main><article>' + body + '</article><footer>' + (prev ? '<a href="' + prev.slug + '.html">← ' + escape(prev.title) + '</a>' : '<span></span>') + (next ? '<a href="' + next.slug + '.html">' + escape(next.title) + ' →</a>' : '') + '</footer></main>' + tocHtml +
+    '<script src="assets/search.js"><\/script></body></html>');
+  search.push({ slug: page.slug, title: page.title, headings: toc.map(t => t.text), text: page.content.replace(/[#*` + '`' + String.raw`>\[\]()_-]/g, ' ').replace(/\s+/g, ' ').slice(0, 4000) });
+}
+fs.writeFileSync(path.join(OUT, 'search-index.json'), JSON.stringify(search));
+fs.writeFileSync(path.join(OUT, 'sitemap.xml'), '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + pages.map(p => '<url><loc>/' + p.slug + '.html</loc></url>').join('') + '</urlset>');
+fs.copyFileSync(require.resolve('highlight.js/styles/github-dark.css'), path.join(OUT, 'assets/highlight.css'));
+fs.writeFileSync(path.join(OUT, 'assets/style.css'), fs.readFileSync('theme/style.css'));
+fs.writeFileSync(path.join(OUT, 'assets/search.js'), fs.readFileSync('theme/search.js'));
+
+const entries = {};
+const walk = dir => { for (const name of fs.readdirSync(dir)) { const full = path.join(dir, name); if (fs.statSync(full).isDirectory()) walk(full); else entries[path.relative(OUT, full)] = new Uint8Array(fs.readFileSync(full)); } };
+walk(OUT);
+const zip = zipSync(entries, { level: 6 });
+fs.writeFileSync(path.join(OUT, 'site.zip'), zip);
+console.log('Built ' + pages.length + ' pages: ' + pages.map(p => p.slug + '.html').join(', '));
+console.log('BUILD ' + JSON.stringify({ pages: pages.length, files: Object.keys(entries).length, zipBytes: zip.length, ms: Math.round(performance.now() - started) }));
+`;
+
+const SERVE = `// Minimal static file server for dist/.
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.xml': 'application/xml', '.zip': 'application/zip' };
+http.createServer((req, res) => {
+  let file = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  if (file.endsWith('/')) file += 'index.html';
+  const full = path.join('dist', path.normalize(file).replace(/^([.][.][/\\\\])+/, ''));
+  fs.readFile(full, (error, data) => {
+    if (error) { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('Not found: ' + file); return; }
+    res.writeHead(200, { 'content-type': types[path.extname(full)] || 'application/octet-stream', 'cache-control': 'no-store' });
+    res.end(data);
+  });
+}).listen(4000, () => console.log('Serving dist/ on :4000'));
+`;
+
+const THEME_CSS = `*{box-sizing:border-box}body{margin:0;display:grid;grid-template-columns:240px minmax(0,1fr) 200px;min-height:100vh;font:16px/1.65 system-ui,sans-serif;color:#1f2328}
+aside{background:#f6f8fa;border-right:1px solid #d0d7de;padding:20px 14px;position:sticky;top:0;height:100vh;overflow:auto}
+aside .logo{display:block;font-weight:700;color:#0b57d0;text-decoration:none;margin-bottom:12px}
+aside input{width:100%;padding:6px 9px;border:1px solid #d0d7de;border-radius:6px;margin-bottom:10px}
+aside nav a{display:block;padding:4px 8px;border-radius:6px;color:#1f2328;text-decoration:none}aside nav a[aria-current]{background:#ddf4ff;color:#0b57d0;font-weight:600}
+#results a{display:block;font-size:14px;padding:3px 8px;color:#0b57d0}
+main{padding:28px 40px;max-width:820px}h1,h2,h3{line-height:1.25}h1 a,h2 a,h3 a{color:inherit;text-decoration:none}
+pre{border-radius:8px;overflow:auto}pre code.hljs{padding:14px;font-size:13.5px}code{font-size:.9em}
+footer{display:flex;justify-content:space-between;border-top:1px solid #d0d7de;margin-top:40px;padding-top:16px}
+.toc{padding:28px 12px;font-size:13px;position:sticky;top:0;height:100vh}.toc a{display:block;color:#57606a;text-decoration:none;padding:2px 0}.toc .d3{padding-left:12px}
+@media(max-width:900px){body{grid-template-columns:1fr}.toc,aside{position:static;height:auto}}
+`;
+const THEME_SEARCH = `// Client-side search over dist/search-index.json.
+(async () => {
+  const q = document.getElementById('q'), out = document.getElementById('results');
+  const index = await (await fetch('search-index.json')).json();
+  q.addEventListener('input', () => {
+    const term = q.value.trim().toLowerCase();
+    out.innerHTML = '';
+    if (term.length < 2) return;
+    for (const page of index) {
+      const hit = page.title.toLowerCase().includes(term) || page.headings.some(h => h.toLowerCase().includes(term)) || page.text.toLowerCase().includes(term);
+      if (hit) { const a = document.createElement('a'); a.href = page.slug + '.html'; a.textContent = page.title; out.append(a); }
+    }
+    if (!out.children.length) out.textContent = 'No results';
+  });
+})();
+`;
+
+const DOCS = {
+  'docs/index.md': '---\ntitle: Introduction\norder: 1\ndescription: What the Acme SDK does and who it is for.\n---\n# Acme SDK\n\nThe Acme SDK lets you **sync data** between devices with a few lines of code.\n\n## Features\n\n- Offline-first storage\n- Conflict-free merges\n- End-to-end encryption\n\n> Every page of this site was generated in your browser by `node build.mjs`.\n',
+  'docs/getting-started.md': '---\ntitle: Getting started\norder: 2\n---\n# Getting started\n\n## Install\n\n```bash\nnpm install @acme/sdk\n```\n\n## First sync\n\n```js\nimport { createClient } from \'@acme/sdk\';\n\nconst client = createClient({ project: \'demo\' });\nawait client.sync();\nconsole.log(\'synced\', client.status);\n```\n\n## Next steps\n\nRead the [API reference](api.html).\n',
+  'docs/api.md': '---\ntitle: API reference\norder: 3\n---\n# API reference\n\n## createClient(options)\n\n| Option | Type | Default |\n| --- | --- | --- |\n| `project` | string | — |\n| `retries` | number | `3` |\n\n## client.sync()\n\nReturns a `Promise<SyncResult>`.\n\n```ts\ninterface SyncResult { pushed: number; pulled: number; }\n```\n',
+  'docs/faq.md': '---\ntitle: FAQ\norder: 4\n---\n# FAQ\n\n## Does it work offline?\n\nYes. Changes queue locally and merge on reconnect.\n\n## Which platforms are supported?\n\nBrowsers, Node.js 18+ and React Native.\n',
+};
+const kernel = create({ autostart: false, storageNamespace: 'docs-builder-example', files: {
+  'package.json': JSON.stringify({ name: 'docs-site', private: true, type: 'module', scripts: { build: 'node build.mjs', serve: 'node serve.mjs' }, dependencies: { marked: '16.1.1', 'gray-matter': '4.0.3', 'highlight.js': '11.11.1', fflate: '0.8.2' } }, null, 2),
+  'build.mjs': BUILD, 'serve.mjs': SERVE, 'theme/style.css': THEME_CSS, 'theme/search.js': THEME_SEARCH, ...DOCS,
+} });
+const log = terminal($('buildlog'));
+let active = 'docs/index.md', installed = false, preview = null, saveTimer = null;
+const docs = () => { const list = Object.keys(projectTree(kernel)).filter(p => /^docs\/[^/]+\.md$/.test(p)); return (list.length ? list : Object.keys(DOCS)).sort(); };
+const ui = actions(['start', 'build', 'newpage', 'zip'], error => { status($('status'), 'Error: ' + describeError(error), 'bad'); log.line(describeError(error)); });
+const syncControls = () => { const ready = kernel.ready && installed && !ui.busy; $('build').disabled = !ready; $('newpage').disabled = !kernel.ready || ui.busy; $('zip').disabled = !ready || !kernel.exists('dist/site.zip'); $('start').disabled = ui.busy; };
+for (const type of ['stdout', 'stderr']) kernel.on(type, ({ data }) => log.write(data));
+
+function renderPages() {
+  $('pages').innerHTML = docs().map(f => { const text = kernel.readFile(f) ?? DOCS[f] ?? ''; const title = (/^title:\s*(.+)$/m.exec(text) || [])[1] || f; return `<li><button data-file="${escapeHtml(f)}" aria-current="${f === active}">${escapeHtml(title)}<small>${escapeHtml(f.slice(5))}</small></button></li>`; }).join('');
+  for (const b of $('pages').querySelectorAll('button')) b.onclick = () => select(b.dataset.file);
+}
+// Edits made before the runtime starts; written into the kernel when it boots.
+const drafts = {};
+function select(file) { flush(); active = file; $('file').textContent = file; $('editor').value = drafts[file] ?? kernel.readFile(file) ?? DOCS[file] ?? ''; renderPages(); }
+async function build() {
+  log.line('$ node build.mjs');
+  const r = await kernel.run('node build.mjs', { timeoutMs: 60000 });
+  if (r.code !== 0) throw new Error('Build failed (exit ' + r.code + '). See the log.');
+  const summary = JSON.parse(/^BUILD (.*)$/m.exec(r.stdout)[1]);
+  $('m-build').textContent = ms(summary.ms); $('m-pages').textContent = String(summary.pages); $('m-zip').textContent = (summary.zipBytes / 1024).toFixed(1) + ' kB';
+  const tree = projectTree(kernel);
+  const out = Object.keys(tree).filter(p => p.startsWith('dist/') && !tree[p].dir).sort();
+  $('files').textContent = out.map(p => { const b = kernel.readFileBytes(p); return p.slice(5).padEnd(28) + (b ? (b.length / 1024).toFixed(1) + ' kB' : ''); }).join('\n');
+  if (!kernel.ports.includes(4000)) { await kernel.run('node serve.mjs &'); await kernel.waitForServer(4000, { timeoutMs: 20000 }); }
+  const page = active === 'docs/index.md' ? '/index.html' : '/' + active.slice(5).replace(/\.md$/, '.html');
+  if (preview) await preview.reload(page); else preview = await kernel.mountPreview($('preview'), { port: 4000, path: page });
+  return summary;
+}
+function flush() { if (saveTimer) { clearTimeout(saveTimer.id); const { file, text } = saveTimer; saveTimer = null; kernel.writeFile(file, text).catch(error => log.line(describeError(error))); } }
+$('editor').addEventListener('input', () => {
+  if (!kernel.ready) { drafts[active] = $('editor').value; return; }
+  if (saveTimer) clearTimeout(saveTimer.id);
+  const file = active, text = $('editor').value;
+  /* While a build (or anything else) is running, ui.run would skip this save,
+   * so wait for it to finish instead of dropping the edit. */
+  const save = () => {
+    if (ui.busy) { saveTimer = { file, text, id: setTimeout(save, 150) }; return; }
+    saveTimer = null;
+    ui.run(async () => { await kernel.writeFile(file, text); renderPages(); if ($('watch').checked && installed) { const s = await build(); status($('status'), 'Rebuilt ' + s.pages + ' pages in ' + ms(s.ms) + '.', 'ok'); } }).then(syncControls);
+  };
+  saveTimer = { file, text, id: setTimeout(save, 500) };
+});
+$('start').onclick = () => ui.run(async () => {
+  if (!kernel.ready) {
+    status($('status'), 'Booting the runtime…'); await kernel.start(); await kernel.whenReady();
+    for (const [file, text] of Object.entries(drafts)) { await kernel.writeFile(file, text); delete drafts[file]; }
+  }
+  if (!installed) {
+    status($('status'), 'npm install: marked, gray-matter, highlight.js, fflate…'); log.line('$ npm install');
+    const t = performance.now(); const r = await kernel.run('npm install', { timeoutMs: 180000 });
+    if (r.code !== 0) throw new Error('npm install exited ' + r.code);
+    installed = true; $('m-install').textContent = ms(performance.now() - t);
+  }
+  const s = await build();
+  status($('status'), 'Built ' + s.pages + ' pages (' + s.files + ' files) in ' + ms(s.ms) + '. Edit Markdown on the left; the site rebuilds on save.', 'ok');
+}).then(syncControls);
+$('build').onclick = () => ui.run(async () => { flush(); const s = await build(); status($('status'), 'Rebuilt in ' + ms(s.ms) + '.', 'ok'); }).then(syncControls);
+$('newpage').onclick = () => ui.run(async () => {
+  const name = prompt('Page file name (in docs/):', 'changelog.md'); if (!name) return;
+  if (!/^[a-z0-9][a-z0-9-]*\.md$/.test(name)) throw new Error('Use lowercase letters, digits and dashes, ending in .md');
+  const title = name.replace(/\.md$/, '').replace(/-/g, ' ').replace(/^./, c => c.toUpperCase());
+  await kernel.writeFile('docs/' + name, '---\ntitle: ' + title + '\norder: ' + (docs().length + 1) + '\n---\n# ' + title + '\n\nWrite here.\n');
+  select('docs/' + name);
+  if (installed) await build();
+}).then(syncControls);
+$('zip').onclick = () => { const bytes = kernel.readFileBytes('dist/site.zip'); if (bytes) download('docs-site.zip', bytes, 'application/zip'); };
+select(active); syncControls();
+window.addEventListener('pagehide', () => { preview?.destroy(); kernel.destroy(); }, { once: true });
+window.__example = { kernel };
+</script></body></html>

@@ -1,0 +1,21 @@
+import assert from 'node:assert';
+import React from 'react';
+import * as runtime from 'react/jsx-runtime';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { evaluate, compile } from '@mdx-js/mdx';
+import * as babel from '@babel/core';
+import i18next from 'i18next';
+import { initReactI18next, useTranslation } from 'react-i18next';
+import clsx from 'clsx';
+import classNames from 'classnames';
+const { default: Content } = await evaluate('# Hi {props.name}\n\nexport const x = 2 * 3\n\nValue: {x}\n\n<Box>inside</Box>', { ...runtime });
+const html = renderToStaticMarkup(React.createElement(Content, { name: 'MDX', components: { Box: p => React.createElement('aside', null, p.children) } }));
+assert.equal(html.replace(/\n+/g, '\n'), '<h1>Hi MDX</h1>\n<p>Value: 6</p>\n<aside>inside</aside>');
+assert.match(String(await compile('## T', { outputFormat: 'function-body' })), /_jsx|jsx/);
+const transformed = await babel.transformAsync('const App = () => <div className="a">{1 + 1}</div>;', { presets: [['@babel/preset-react', { runtime: 'automatic', development: false }]], babelrc: false, configFile: false });
+assert.match(transformed.code, /react\/jsx-runtime/); assert.match(transformed.code, /_jsx\("div"/);
+await i18next.use(initReactI18next).init({ lng: 'fr', fallbackLng: 'en', resources: { en: { t: { hello: 'Hello {{name}}', items_one: '{{count}} item', items_other: '{{count}} items' } }, fr: { t: { hello: 'Bonjour {{name}}' } } }, defaultNS: 't', interpolation: { escapeValue: false } });
+function Greeting() { const { t } = useTranslation(); return React.createElement('p', null, t('hello', { name: 'Zoé' }), ' / ', t('items', { count: 2 })); }
+assert.equal(renderToStaticMarkup(React.createElement(Greeting)), '<p>Bonjour Zoé / 2 items</p>');
+assert.equal(clsx('a', { b: true, c: false }, ['d']), 'a b d'); assert.equal(classNames('x', { y: 1 }), 'x y');
+console.log('PASS mdx-babel-i18n');

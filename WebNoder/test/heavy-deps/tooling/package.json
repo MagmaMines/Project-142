@@ -1,0 +1,50 @@
+{
+  "name": "heavy-tooling",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build:tsc": "tsc -p tsconfig.json",
+    "test:vitest": "vitest run --reporter=dot",
+    "test:jest": "jest --ci",
+    "test:mocha": "mocha test/*.spec.cjs",
+    "bundle:esbuild": "esbuild src/app.ts --bundle --platform=node --format=esm --outfile=dist/esb.mjs",
+    "bundle:rollup": "rollup -c rollup.config.mjs",
+    "bundle:webpack": "webpack --config webpack.config.cjs",
+    "lint": "eslint src",
+    "format:check": "prettier --check src"
+  },
+  "dependencies": {
+    "typescript": "^6.0.3",
+    "@babel/core": "latest",
+    "@babel/preset-env": "latest",
+    "@babel/preset-typescript": "latest",
+    "esbuild": "npm:esbuild-wasm@0.27.3",
+    "rollup": "npm:@rollup/wasm-node@4.65.0",
+    "@rollup/plugin-node-resolve": "latest",
+    "@rollup/plugin-commonjs": "latest",
+    "webpack": "latest",
+    "webpack-cli": "latest",
+    "terser": "latest",
+    "postcss": "latest",
+    "autoprefixer": "latest",
+    "sass": "latest",
+    "less": "latest",
+    "eslint": "latest",
+    "@eslint/js": "latest",
+    "typescript-eslint": "latest",
+    "prettier": "latest",
+    "vitest": "^3.2.0",
+    "jest": "latest",
+    "mocha": "latest",
+    "magic-string": "latest",
+    "acorn": "latest",
+    "@swc/wasm": "latest",
+    "lodash-es": "latest",
+    "@types/lodash-es": "latest"
+  },
+  "overrides": {
+    "esbuild": "npm:esbuild-wasm@0.27.3",
+    "rollup": "npm:@rollup/wasm-node@4.65.0"
+  }
+}

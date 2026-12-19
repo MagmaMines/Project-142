@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WebNoder SDK examples</title>
+<link rel="stylesheet" href="shared/kit.css">
+<style>
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px;margin:18px 0 8px}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:16px;display:flex;flex-direction:column;gap:8px}
+.card h2{font-size:16px}.card h2 a{color:var(--text);text-decoration:none}.card h2 a:hover{color:var(--accent)}
+.card p{margin:0;color:var(--muted);font-size:13.5px}
+.card .api{font:12px var(--mono);color:#a5c8ff}
+.card .open{margin-top:auto}
+.card.secondary{background:transparent}
+</style></head><body><main>
+<h1>WebNoder SDK examples</h1>
+<p class="lede">Five complete apps built on the SDK's public API (<code>import { create } from 'webnoder'</code>). Each runs real npm packages and Node.js-style programs inside the browser tab, with no backend. Each page ends with the same app written for <b>WebContainers</b> and <b>NodePod</b>, plus a table of what works where. Serve this folder over HTTP with cross-origin isolation (<code>npm run serve:examples</code>), not from <code>file://</code>.</p>
+<div class="cards" id="cards"></div>
+<h2 style="font-size:18px;margin:26px 0 6px">At a glance: the key capability of each app</h2>
+<p class="lede" id="note"></p>
+<div style="overflow:auto"><table class="cmp" id="overview"></table></div>
+<p class="sources">Method, raw numbers and caveats: <a href="README.md">examples/README.md</a>. WebNoder is a Node.js-compatible runtime; Node.js® is a registered trademark of the OpenJS Foundation, and WebNoder is not affiliated with or endorsed by it. WebContainers and StackBlitz are trademarks of StackBlitz, Inc.</p>
+</main>
+<script type="module">
+import { mountHeader, escapeHtml } from './shared/kit.mjs';
+import { EXAMPLES, RUNTIMES, MEASUREMENT_NOTE } from './shared/compare-data.mjs';
+mountHeader('gallery.html');
+const APPS = [
+  { href: 'playground.html', key: 'playground', blurb: 'An online course: learners edit code, Run it and Submit it. Each submission is graded in a fresh, disposable kernel, and the answers never leave the page.', api: 'create · run · http · destroy at the time limit', deps: 'no npm install' },
+  { href: 'rest-api.html', key: 'restApi', blurb: 'An Express 5 + SQLite (sql.js) task API with OpenAPI, validation and persistence, plus a Postman-style tester and contract tests.', api: 'waitForServer · http · httpJson · kill', deps: 'express, sql.js' },
+  { href: 'react-ide.html', key: 'reactIde', blurb: 'A mini IDE with a file tree, tabs, terminal, preview and console. Autosave applies React Fast Refresh, with the edit-to-DOM time measured.', api: 'mountPreview · PreviewInspector · writeFile', deps: 'vite, react, @vitejs/plugin-react' },
+  { href: 'docs-builder.html', key: 'docsBuilder', blurb: 'Markdown and front matter become a docs site with nav, TOC, search index, sitemap and a downloadable ZIP. Watch mode rebuilds on save.', api: 'run · readFileBytes · mountPreview.reload', deps: 'marked, gray-matter, highlight.js, fflate' },
+  { href: 'test-runner.html', key: 'testRunner', blurb: 'A CI pipeline view: install, syntax check, then vitest, jest, mocha and node:test, merged into one report with diffs and JUnit XML export.', api: 'run({ onData }) · readFile', deps: 'vitest, jest, mocha' },
+];
+document.getElementById('cards').innerHTML = APPS.map(a => `<article class="card"><h2><a href="${a.href}">${escapeHtml(EXAMPLES[a.key].title)}</a></h2><p>${escapeHtml(a.blurb)}</p><div class="api">${escapeHtml(a.api)}</div><p><b>npm:</b> ${escapeHtml(a.deps)}</p><a class="open" href="${a.href}">Open example →</a></article>`).join('') +
+  `<article class="card secondary"><h2><a href="web-ide.html">Starter: build your own web IDE</a></h2><p>The smallest end-to-end integration: editor, terminal, stdin, host → virtual API and preview.</p><a class="open" href="web-ide.html">Open →</a></article>` +
+  `<article class="card secondary"><h2><a href="index.html">React + Express + SQLite demo</a></h2><p>The original connected-app demo with a WebAssembly SQLite backend.</p><a class="open" href="index.html">Open →</a></article>`;
+document.getElementById('note').textContent = MEASUREMENT_NOTE;
+const label = { yes: '✔ Works', no: '✖ Fails', partial: '◐ Partial', na: '— n/a', docs: '◇ Documented' };
+const cell = v => { v = typeof v === 'string' ? { state: v } : v; return `<td class="s"><span class="s-${v.state === 'docs' ? 'partial' : v.state}">${label[v.state]}</span>${v.note ? `<small>${escapeHtml(v.note)}</small>` : ''}</td>`; };
+const KEY_ROW = { playground: 1, restApi: 1, reactIde: 2, docsBuilder: 1, testRunner: 0 };
+document.getElementById('overview').innerHTML = `<thead><tr><th scope="col">App · key capability</th>${RUNTIMES.map(r => `<th scope="col">${escapeHtml(r.name)}<small>${escapeHtml(r.version)}</small></th>`).join('')}</tr></thead><tbody>` +
+  APPS.map(a => { const row = EXAMPLES[a.key].rows[KEY_ROW[a.key]]; return `<tr><th scope="row"><a href="${a.href}">${escapeHtml(EXAMPLES[a.key].title)}</a><small>${escapeHtml(row.feature)}</small></th>${RUNTIMES.map(r => cell(row[r.id])).join('')}</tr>`; }).join('') + '</tbody>';
+</script></body></html>

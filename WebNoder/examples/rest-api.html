@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Express + SQLite REST API with a live API tester · WebNoder SDK example</title>
+<link rel="stylesheet" href="shared/kit.css">
+<style>
+.layout{display:grid;grid-template-columns:260px minmax(0,1.3fr) minmax(0,1fr);gap:14px}
+@media(max-width:1150px){.layout{grid-template-columns:1fr}}
+.endpoints{list-style:none;margin:0;padding:6px}
+.endpoints button{display:flex;gap:8px;width:100%;text-align:left;background:none;border:1px solid transparent;padding:7px 8px;border-radius:7px;font-size:13px}
+.endpoints button:hover{border-color:var(--line)}
+.verb{font:600 11px var(--mono);min-width:52px;text-align:center;border-radius:4px;padding:2px 0}
+.v-GET{background:#12324f;color:#79c0ff}.v-POST{background:#173d24;color:#56d364}.v-PATCH{background:#3d2e0f;color:#e3b341}.v-DELETE{background:#4a1716;color:#ff7b72}
+.req{display:grid;grid-template-columns:110px 1fr auto;gap:8px}
+.req-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.req-grid label{font-size:12px;color:var(--muted)}
+.req-grid textarea{width:100%;height:120px;font:12.5px/1.5 var(--mono)}
+.pill{font:600 12px var(--mono);padding:2px 8px;border-radius:99px;background:var(--panel2)}
+.pill.s2{color:var(--ok)}.pill.s4{color:var(--warn)}.pill.s5{color:var(--bad)}
+#res-body{height:260px}
+#log{height:300px}
+#server-src{height:300px}
+.snippet{font:12px/1.5 var(--mono);white-space:pre-wrap;color:#c9d6e3;margin:0}
+</style></head><body><main>
+<h1>Express + SQLite REST API with a live API tester</h1>
+<p class="lede">A real backend running in the browser tab. <b>Express 5</b> serves a task API. Data lives in <b>SQLite</b> through sql.js (WebAssembly) and is saved to <code>data/tasks.sqlite</code> after every write, so it survives server restarts. The host page calls the API with <code>kernel.http()</code>, a request builder like Postman's. You can also run the API's own contract tests inside the runtime.</p>
+<div class="badges"><span class="badge">npm: express 5, sql.js</span><span class="badge">OpenAPI-driven endpoint list</span><span class="badge">SDK: run · waitForServer · http · httpJson · on('stdout')</span></div>
+<div class="toolbar"><button id="start" class="primary">Install &amp; start API</button><button id="restart" disabled>Restart server</button><button id="contract" disabled>Run contract tests</button><button id="reset-db" disabled>Reset database</button><span class="spacer"></span>
+  <div class="metrics"><div class="metric"><b id="m-install">–</b><span>npm install</span></div><div class="metric"><b id="m-boot">–</b><span>server ready</span></div><div class="metric"><b id="m-last">–</b><span>last request</span></div><div class="metric"><b id="m-count">0</b><span>requests</span></div></div></div>
+<p id="status" class="status" role="status" aria-live="polite">Press “Install &amp; start API”. The first install downloads express and sql.js from the npm registry.</p>
+<div class="layout">
+  <section class="panel" aria-labelledby="ep-title"><div class="head"><h2 id="ep-title">Endpoints</h2><span class="meta">from /api/openapi.json</span></div><ul class="endpoints" id="endpoints"><li class="status" style="padding:8px">Start the API to load its OpenAPI document.</li></ul></section>
+  <section class="panel" aria-labelledby="req-title"><div class="head"><h2 id="req-title">Request</h2><span class="meta">kernel.http(url, { method, headers, body })</span></div>
+    <div class="body">
+      <form id="request" class="req" aria-label="HTTP request"><select id="method" aria-label="Method"><option>GET</option><option>POST</option><option>PATCH</option><option>DELETE</option></select><input id="path" aria-label="Path" value="/api/tasks?limit=5"><button id="send" class="primary" disabled>Send</button></form>
+      <div class="req-grid"><div><label for="headers">Headers (one per line)</label><textarea id="headers" spellcheck="false">content-type: application/json</textarea></div><div><label for="body">Body</label><textarea id="body" spellcheck="false">{ "title": "Write the launch post", "priority": "high" }</textarea></div></div>
+    </div>
+    <div class="head" style="border-top:1px solid var(--line)"><h2>Response</h2><span id="res-status" class="pill">–</span><span class="meta" id="res-meta"></span></div>
+    <pre class="code" id="res-body" aria-label="Response body" aria-live="polite"></pre>
+    <div class="head" style="border-top:1px solid var(--line)"><h2>Same request as curl</h2></div><div class="body"><pre class="snippet" id="curl"></pre></div>
+  </section>
+  <section class="panel" aria-labelledby="log-title"><div class="head"><h2 id="log-title">Server log</h2><span class="meta">stdout / stderr</span></div><pre class="term" id="log" role="log" aria-label="Server log"></pre>
+    <div class="head" style="border-top:1px solid var(--line)"><h2>server.js</h2><span class="meta">edit, then Restart server</span></div><textarea id="server-src" class="code" spellcheck="false" aria-label="server.js source"></textarea></section>
+</div>
+<details class="howto"><summary>How this uses the SDK</summary><div>
+<pre class="code"><code>await kernel.run('npm install', { timeoutMs: 180000 });
+await kernel.run('node server.js &amp;');                       // background process
+await kernel.waitForServer(3000, { path: '/api/health' });
+const spec = await kernel.httpJson('http://localhost:3000/api/openapi.json');
+const res  = await kernel.http('http://localhost:3000/api/tasks', { method: 'POST', headers, body });
+// res.status, res.headers (lower-case keys), res.body (string)</code></pre>
+<p>The API is reachable only inside the runtime. No port is opened on your machine and nothing leaves the tab except the npm downloads.</p></div></details>
+<div id="compare"></div>
+</main>
+<script type="module">
+import { create } from '../o/embed/kernel.mjs';
+import { $, terminal, status, actions, describeError, ms, mountComparison, mountHeader, escapeHtml } from './shared/kit.mjs';
+import { EXAMPLES } from './shared/compare-data.mjs';
+mountHeader('rest-api.html');
+mountComparison($('compare'), EXAMPLES.restApi);
+
+const SERVER = String.raw`// Tasks API: Express 5 + SQLite (sql.js, WebAssembly), saved to data/tasks.sqlite.
+const express = require('express');
+const initSqlJs = require('sql.js');
+const fs = require('node:fs');
+
+const DB_FILE = 'data/tasks.sqlite';
+const PRIORITIES = ['low', 'normal', 'high'];
+
+async function main() {
+  const SQL = await initSqlJs({ wasmBinary: fs.readFileSync(require.resolve('sql.js/dist/sql-wasm.wasm')) });
+  const fresh = !fs.existsSync(DB_FILE);
+  const db = fresh ? new SQL.Database() : new SQL.Database(fs.readFileSync(DB_FILE));
+  const persist = () => { fs.mkdirSync('data', { recursive: true }); fs.writeFileSync(DB_FILE, Buffer.from(db.export())); };
+  if (fresh) {
+    db.run(` + '`' + String.raw`CREATE TABLE tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
+      priority TEXT NOT NULL DEFAULT 'normal',
+      done INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    )` + '`' + String.raw`);
+    for (const [title, priority] of [['Design the schema', 'high'], ['Write API docs', 'normal'], ['Plan the launch', 'low']]) {
+      db.run('INSERT INTO tasks (title, priority) VALUES (?, ?)', [title, priority]);
+    }
+    persist();
+  }
+  const all = (sql, params = []) => { const st = db.prepare(sql); st.bind(params); const rows = []; while (st.step()) rows.push(st.getAsObject()); st.free(); return rows; };
+  const one = (sql, params) => all(sql, params)[0] || null;
+  const shape = row => row && { ...row, done: Boolean(row.done) };
+
+  const app = express();
+  app.use(express.json({ limit: '100kb' }));
+  app.use((req, res, next) => { const t = Date.now(); res.on('finish', () => console.log(req.method, req.originalUrl, res.statusCode, (Date.now() - t) + 'ms')); next(); });
+
+  const validate = (body, partial) => {
+    const details = [];
+    if (!partial || 'title' in body) { if (typeof body.title !== 'string' || !body.title.trim() || body.title.length > 200) details.push('title must be a non-empty string up to 200 characters'); }
+    if ('priority' in body && !PRIORITIES.includes(body.priority)) details.push('priority must be one of ' + PRIORITIES.join(', '));
+    if ('done' in body && typeof body.done !== 'boolean') details.push('done must be a boolean');
+    return details;
+  };
+
+  app.get('/api/health', (req, res) => res.json({ ok: true, tasks: one('SELECT COUNT(*) AS n FROM tasks').n }));
+  app.get('/api/tasks', (req, res) => {
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+    const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
+    const where = [], params = [];
+    if (req.query.status === 'open' || req.query.status === 'done') { where.push('done = ?'); params.push(req.query.status === 'done' ? 1 : 0); }
+    if (req.query.q) { where.push('title LIKE ?'); params.push('%' + req.query.q + '%'); }
+    const clause = where.length ? ' WHERE ' + where.join(' AND ') : '';
+    const total = one('SELECT COUNT(*) AS n FROM tasks' + clause, params).n;
+    const items = all('SELECT * FROM tasks' + clause + ' ORDER BY id DESC LIMIT ? OFFSET ?', [...params, limit, offset]).map(shape);
+    res.json({ items, total, limit, offset });
+  });
+  app.get('/api/tasks/:id', (req, res) => {
+    const task = shape(one('SELECT * FROM tasks WHERE id = ?', [Number(req.params.id)]));
+    task ? res.json(task) : res.status(404).json({ error: 'task not found' });
+  });
+  app.post('/api/tasks', (req, res) => {
+    const details = validate(req.body || {}, false);
+    if (details.length) return res.status(422).json({ error: 'validation failed', details });
+    db.run('INSERT INTO tasks (title, priority) VALUES (?, ?)', [req.body.title.trim(), req.body.priority || 'normal']);
+    const task = shape(one('SELECT * FROM tasks WHERE id = last_insert_rowid()'));
+    persist();
+    res.status(201).location('/api/tasks/' + task.id).json(task);
+  });
+  app.patch('/api/tasks/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!one('SELECT id FROM tasks WHERE id = ?', [id])) return res.status(404).json({ error: 'task not found' });
+    const details = validate(req.body || {}, true);
+    if (details.length) return res.status(422).json({ error: 'validation failed', details });
+    for (const key of ['title', 'priority', 'done']) if (key in req.body) db.run('UPDATE tasks SET ' + key + ' = ? WHERE id = ?', [key === 'done' ? Number(req.body.done) : req.body[key], id]);
+    persist();
+    res.json(shape(one('SELECT * FROM tasks WHERE id = ?', [id])));
+  });
+  app.delete('/api/tasks/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!one('SELECT id FROM tasks WHERE id = ?', [id])) return res.status(404).json({ error: 'task not found' });
+    db.run('DELETE FROM tasks WHERE id = ?', [id]); persist();
+    res.status(204).end();
+  });
+  app.get('/api/openapi.json', (req, res) => res.json({
+    openapi: '3.0.3', info: { title: 'Tasks API', version: '1.0.0' },
+    paths: {
+      '/api/health': { get: { summary: 'Health and task count' } },
+      '/api/tasks': { get: { summary: 'List tasks (status, q, limit, offset)', example: '/api/tasks?status=open&limit=5' }, post: { summary: 'Create a task', example: { title: 'Write the launch post', priority: 'high' } } },
+      '/api/tasks/{id}': { get: { summary: 'Get one task' }, patch: { summary: 'Update title, priority or done', example: { done: true } }, delete: { summary: 'Delete a task' } },
+    },
+  }));
+  app.use((req, res) => res.status(404).json({ error: 'route not found' }));
+  app.use((error, req, res, next) => { console.error(error); res.status(error.status || 500).json({ error: error.type === 'entity.parse.failed' ? 'invalid JSON body' : 'internal error' }); });
+  app.listen(3000, () => console.log('Tasks API listening on :3000 · ' + (fresh ? 'new' : 'existing') + ' database'));
+}
+main().catch(error => { console.error(error); process.exit(1); });
+`;
+
+const CONTRACT = `// Contract tests: they run inside the runtime against the live server.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const base = 'http://localhost:3000/api';
+const json = async (path, init = {}) => { const res = await fetch(base + path, { ...init, headers: { 'content-type': 'application/json' } }); return { status: res.status, headers: res.headers, body: res.status === 204 ? null : await res.json() }; };
+test('health reports ok', async () => { const r = await json('/health'); assert.equal(r.status, 200); assert.equal(r.body.ok, true); });
+test('create → 201 with Location, then read it back', async () => {
+  const r = await json('/tasks', { method: 'POST', body: JSON.stringify({ title: 'contract test task' }) });
+  assert.equal(r.status, 201); assert.equal(r.headers.get('location'), '/api/tasks/' + r.body.id);
+  const back = await json('/tasks/' + r.body.id); assert.equal(back.body.title, 'contract test task'); assert.equal(back.body.done, false);
+});
+test('invalid input → 422 with details', async () => { const r = await json('/tasks', { method: 'POST', body: JSON.stringify({ title: '', priority: 'urgent' }) }); assert.equal(r.status, 422); assert.equal(r.body.details.length, 2); });
+test('malformed JSON → 400', async () => { const r = await fetch(base + '/tasks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{oops' }); assert.equal(r.status, 400); });
+test('patch, filter and delete', async () => {
+  const { body: t } = await json('/tasks', { method: 'POST', body: JSON.stringify({ title: 'to finish', priority: 'low' }) });
+  assert.equal((await json('/tasks/' + t.id, { method: 'PATCH', body: JSON.stringify({ done: true }) })).body.done, true);
+  assert.ok((await json('/tasks?status=done&limit=100')).body.items.some(x => x.id === t.id));
+  assert.equal((await json('/tasks/' + t.id, { method: 'DELETE' })).status, 204);
+  assert.equal((await json('/tasks/' + t.id)).status, 404);
+});
+`;
+
+const kernel = create({ autostart: false, storageNamespace: 'rest-api-example', files: {
+  'package.json': JSON.stringify({ name: 'tasks-api', private: true, scripts: { start: 'node server.js', test: 'node --test test/' }, dependencies: { express: '5.1.0', 'sql.js': '1.13.0' } }, null, 2),
+  'server.js': SERVER, 'test/contract.test.js': CONTRACT,
+} });
+const log = terminal($('log'));
+const BASE = 'http://localhost:3000';
+let installed = false, requests = 0;
+const ui = actions(['start', 'restart', 'contract', 'reset-db', 'send'], error => { status($('status'), 'Error: ' + describeError(error), 'bad'); log.line(describeError(error)); });
+const syncControls = () => { const up = kernel.ports.includes(3000) && !ui.busy; for (const id of ['restart', 'contract', 'reset-db', 'send']) $(id).disabled = !up; $('start').disabled = ui.busy; };
+for (const type of ['stdout', 'stderr']) kernel.on(type, ({ data }) => log.write(data));
+kernel.on('state', syncControls);
+kernel.on('server', syncControls);   // the server stopped or crashed: disable what needs it
+$('server-src').value = SERVER;
+
+async function stopServers() {
+  if (!kernel.ports.length) return;
+  await kernel.kill(0, 'SIGKILL', { all: true });
+  const deadline = Date.now() + 10000;
+  while (kernel.ports.length) { if (Date.now() > deadline) throw new Error('Timed out stopping the old server'); await new Promise(r => setTimeout(r, 25)); }
+}
+async function startServer() {
+  await stopServers();
+  await kernel.writeFile('server.js', $('server-src').value);
+  // A syntax error would otherwise only show as a 30 s wait for a port that never opens.
+  const check = await kernel.run('node --check server.js', { timeoutMs: 20000 });
+  if (check.code !== 0) throw new Error('server.js does not parse:\n' + (check.stderr || check.stdout).trim());
+  const t = performance.now();
+  await kernel.run('node server.js &');
+  await kernel.waitForServer(3000, { path: '/api/health', timeoutMs: 30000 });
+  $('m-boot').textContent = ms(performance.now() - t);
+  await loadEndpoints();
+}
+async function loadEndpoints() {
+  const spec = await kernel.httpJson(BASE + '/api/openapi.json');
+  const items = [];
+  for (const [path, ops] of Object.entries(spec.paths)) for (const [verb, op] of Object.entries(ops)) items.push({ verb: verb.toUpperCase(), path, op });
+  $('endpoints').innerHTML = items.map((e, i) => `<li><button data-i="${i}"><span class="verb v-${e.verb}">${e.verb}</span><span>${escapeHtml(e.path)}<small style="display:block;color:var(--muted)">${escapeHtml(e.op.summary)}</small></span></button></li>`).join('');
+  for (const b of $('endpoints').querySelectorAll('button')) b.onclick = () => {
+    const e = items[Number(b.dataset.i)];
+    $('method').value = e.verb;
+    $('path').value = typeof e.op.example === 'string' ? e.op.example : e.path.replace('{id}', '1');
+    $('body').value = e.op.example && typeof e.op.example === 'object' ? JSON.stringify(e.op.example, null, 2) : '';
+    renderCurl();
+  };
+}
+// "api/tasks" and "/api/tasks" both mean the same path on the server.
+const requestPath = () => { const path = $('path').value.trim() || '/'; return path.startsWith('/') ? path : '/' + path; };
+function headersFromText() { const h = {}; for (const line of $('headers').value.split('\n')) { const i = line.indexOf(':'); if (i > 0) h[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim(); } return h; }
+function renderCurl() {
+  const method = $('method').value, body = ['GET', 'DELETE'].includes(method) ? '' : $('body').value.trim();
+  const q = s => "'" + s.replace(/'/g, "'\\''") + "'";
+  $('curl').textContent = ['curl -i -X ' + method + ' ' + q(BASE + requestPath()), ...Object.entries(headersFromText()).map(([k, v]) => '  -H ' + q(k + ': ' + v)), ...(body ? ['  --data ' + q(body.replace(/\s*\n\s*/g, ' '))] : [])].join(' \\\n');
+}
+for (const id of ['method', 'path', 'headers', 'body']) $(id).addEventListener('input', renderCurl);
+renderCurl();
+
+$('start').onclick = () => ui.run(async () => {
+  if (!kernel.ready) { status($('status'), 'Booting the runtime…'); await kernel.start(); await kernel.whenReady(); }
+  if (!installed) {
+    status($('status'), 'Installing express and sql.js from the npm registry…');
+    const t = performance.now();
+    const r = await kernel.run('npm install', { timeoutMs: 180000 });
+    if (r.code !== 0) throw new Error('npm install exited ' + r.code + ': ' + r.stderr.slice(-400));
+    installed = true; $('m-install').textContent = ms(performance.now() - t);
+  }
+  status($('status'), 'Starting the server…');
+  await startServer();
+  status($('status'), 'API running on virtual port 3000. Pick an endpoint or edit the request and press Send.', 'ok');
+}).then(syncControls);
+$('restart').onclick = () => ui.run(async () => { await startServer(); status($('status'), 'Server restarted. Data persisted in data/tasks.sqlite was reloaded.', 'ok'); }).then(syncControls);
+$('reset-db').onclick = () => ui.run(async () => { await stopServers(); await kernel.removeFile('data/tasks.sqlite').catch(() => {}); await startServer(); status($('status'), 'Database reset to the seed data.', 'ok'); }).then(syncControls);
+$('contract').onclick = () => ui.run(async () => {
+  log.line('\n$ node --test test/');
+  const r = await kernel.run('node --test test/', { timeoutMs: 60000 });
+  status($('status'), r.code === 0 ? 'Contract tests passed (node --test inside the runtime).' : 'Contract tests failed. See the server log.', r.code === 0 ? 'ok' : 'bad');
+}).then(syncControls);
+$('request').onsubmit = event => { event.preventDefault(); ui.run(async () => {
+  const method = $('method').value, init = { method, headers: headersFromText(), timeoutMs: 15000 };
+  if (!['GET', 'DELETE'].includes(method) && $('body').value.trim()) init.body = $('body').value;
+  const t = performance.now();
+  const res = await kernel.http(BASE + requestPath(), init);
+  const took = performance.now() - t;
+  $('m-last').textContent = ms(took); $('m-count').textContent = String(++requests);
+  $('res-status').textContent = res.status + ' ' + (res.statusText || ''); $('res-status').className = 'pill s' + String(res.status)[0];
+  $('res-meta').textContent = ms(took) + ' · ' + (res.headers['content-type'] || 'no content-type') + (res.headers.location ? ' · Location: ' + res.headers.location : '');
+  let body = res.body; try { body = JSON.stringify(JSON.parse(res.body), null, 2); } catch { /* not JSON */ }
+  $('res-body').textContent = body || '(empty body)';
+}).then(syncControls); };
+syncControls();
+window.addEventListener('pagehide', () => kernel.destroy(), { once: true });
+window.__example = { kernel };
+</script></body></html>

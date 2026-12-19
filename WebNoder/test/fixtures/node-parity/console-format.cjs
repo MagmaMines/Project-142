@@ -1,0 +1,13 @@
+const log = console.log;
+log('%s%s', 'a', 'b');
+console.log('%d passing (%s)', 2, '5ms');
+log.call(console, '%s|%i|%j|%o|%%|%c.', 'x', 4.7, { a: 1 }, [1], 'color: red');
+const bound = console.log.bind(console); bound('%s-%s', 1, 2);
+const util = require('util'); console.log(util.format('%s:%s', 'k'));
+process.stdout.write(util.format('%s!\n', 'w'));
+console.error('%s err', 'E');
+console.log({ a: 1 }, '%s', 'raw');
+console.group('G1'); console.log('in1\nline2'); console.group(); console.info('in2 %s', 'x'); console.groupEnd(); console.warn('back1'); console.groupEnd(); console.log('out');
+console.dir({ a: { b: { c: { d: 1 } } } }, { depth: 0 });
+console.log('%s', Symbol('s'), 5n, null, undefined, -0);
+console.log('100%', 'done');

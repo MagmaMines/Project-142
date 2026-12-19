@@ -1,0 +1,14 @@
+node_modules/
+.DS_Store
+*.log
+.env
+.env.*
+coverage/
+dist/
+out/
+.webnoder/
+
+# Local diagnostics written by tools/run-all-commands.mjs
+test/.run-all-failures/
+
+.cache/

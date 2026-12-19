@@ -1,0 +1,24 @@
+# Used when the Netlify site sets `base = "o"`.
+# For the default setup (base = repository root) Netlify reads ../netlify.toml,
+# which publishes o/site. Keep the isolation headers in both files identical;
+# test/deployment.test.mjs fails if they drift.
+
+# The whole IDE is one file; Netlify serves site/index.html for / and its assets are inline.
+[build]
+  publish = "../dist/site"
+  command = "node ../tools/deploy-files.mjs && node ../tools/build-standalone.mjs --check && node ../tools/build-embed.mjs --check && node ../tools/stage-site.mjs"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Cross-Origin-Opener-Policy = "same-origin"
+    Cross-Origin-Embedder-Policy = "require-corp"
+    Origin-Agent-Cluster = "?1"
+    Permissions-Policy = 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), cross-origin-isolated=*'
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
+    # Clickjacking and downgrade protection (NTF-009). frame-ancestors only
+    # works as a response header, not in the page's <meta> CSP.
+    Content-Security-Policy = "frame-ancestors 'self'"
+    X-Frame-Options = "SAMEORIGIN"
+    Strict-Transport-Security = "max-age=31536000; includeSubDomains"

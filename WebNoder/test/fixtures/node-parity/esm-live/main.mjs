@@ -1,0 +1,12 @@
+import { count, label, flag, shown, bump, shadow, arrow, K, destr, cond, obj } from './a.mjs';
+import { count as viaStar, c2, b2 } from './b.mjs';
+import * as ns from './b.mjs';
+import { check } from './cyc2.mjs';
+const r = [];
+r.push([count, label, flag, shown]);
+bump(); r.push([count, label, flag, shown, viaStar, c2, ns.count]);
+b2(); r.push([count, c2, viaStar, shadow(1), count, arrow('q'), label]);
+r.push([new K().count, K.label, new K().m(1), destr({ a: 1, b: 2 }), obj.count]);
+cond(); r.push([count, label]);
+r.push(check());
+console.log(JSON.stringify(r));

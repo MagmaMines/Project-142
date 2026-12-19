@@ -1,0 +1,18 @@
+import assert from 'node:assert';
+import knexFactory from 'knex';
+import { Kysely, PostgresAdapter, DummyDriver, PostgresIntrospector, PostgresQueryCompiler, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler } from 'kysely';
+const knex = knexFactory({ client: 'pg' });
+const q = knex('orders').select('id', knex.raw('sum(total) as t')).where('status', 'paid').whereIn('region', ['eu', 'us']).groupBy('id').having(knex.raw('sum(total) > ?', [100])).orderBy('t', 'desc').limit(10).toSQL().toNative();
+assert.equal(q.sql, 'select "id", sum(total) as t from "orders" where "status" = $1 and "region" in ($2, $3) group by "id" having sum(total) > $4 order by "t" desc limit $5');
+assert.deepEqual(q.bindings, ['paid', 'eu', 'us', 100, 10]);
+const mysql = knexFactory({ client: 'mysql2' });
+assert.equal(mysql('t').insert({ a: 1, b: 'x' }).onConflict('a').merge().toString(), "insert into `t` (`a`, `b`) values (1, 'x') on duplicate key update `a` = values(`a`), `b` = values(`b`)");
+const schema = knex.schema.createTable('accounts', t => { t.increments('id'); t.string('email').notNullable().unique(); t.jsonb('meta'); t.timestamps(true, true); }).toString();
+assert.match(schema, /create table "accounts" \("id" serial primary key, "email" varchar\(255\) not null, "meta" jsonb/);
+const pg = new Kysely({ dialect: { createAdapter: () => new PostgresAdapter(), createDriver: () => new DummyDriver(), createIntrospector: d => new PostgresIntrospector(d), createQueryCompiler: () => new PostgresQueryCompiler() } });
+const compiled = pg.selectFrom('person').innerJoin('pet', 'pet.owner_id', 'person.id').select(['person.first_name', 'pet.name as pet']).where('person.age', '>=', 18).orderBy('person.first_name').compile();
+assert.equal(compiled.sql, 'select "person"."first_name", "pet"."name" as "pet" from "person" inner join "pet" on "pet"."owner_id" = "person"."id" where "person"."age" >= $1 order by "person"."first_name"');
+const my = new Kysely({ dialect: { createAdapter: () => new MysqlAdapter(), createDriver: () => new DummyDriver(), createIntrospector: d => new MysqlIntrospector(d), createQueryCompiler: () => new MysqlQueryCompiler() } });
+assert.equal(my.updateTable('t').set({ a: 1 }).where('id', '=', 2).compile().sql, 'update `t` set `a` = ? where `id` = ?');
+await knex.destroy(); await mysql.destroy();
+console.log('PASS query-builders');

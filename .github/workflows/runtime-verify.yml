@@ -1,0 +1,173 @@
+name: Runtime verification
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: WebNoder
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: WebNoder/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Install the packed tarball as a consumer and type-check it
+        run: npm run consumer:smoke
+      - run: npm run verify
+      - run: npm run doctor -- --json
+      - run: npm run differential
+      - run: npm run deploy:stage
+      - name: Staged site serves the isolation headers
+        run: |
+          node tools/serve-static.mjs 8099 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 40); do curl -fsS -o /dev/null http://127.0.0.1:8099/ && break; sleep 0.5; done
+          curl -fsSI http://127.0.0.1:8099/ | grep -qi "cross-origin-opener-policy: same-origin"
+          curl -fsSI http://127.0.0.1:8099/ | grep -qi "cross-origin-embedder-policy: require-corp"
+          curl -fsSI http://127.0.0.1:8099/coi-sw.js | grep -qi "service-worker-allowed: /"
+          curl -fsS -o "$RUNNER_TEMP/sdk.js" http://127.0.0.1:8099/o/embed/webnoder-kernel.js
+          grep -q "WebNoderKernel" "$RUNNER_TEMP/sdk.js"
+
+  browser-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: WebNoder/package-lock.json
+      - run: npm ci
+      - name: Install Chromium and browser system dependencies
+        run: npx playwright-core install --with-deps chromium
+      - name: Select the installed Chromium
+        run: echo "WEBNODER_CHROMIUM=$(node -e 'console.log(require("playwright-core").chromium.executablePath())')" >> "$GITHUB_ENV"
+      # Framework tests run serially to avoid competing large compiler heaps.
+      - run: npm run e2e:acceptance
+      # Firefox behaviours that once broke WebNoder, emulated in Chromium so they
+      # are gated on every push: one import map per document (none after the
+      # first module load), and navigator.storage.persist() answered by a
+      # permission prompt that never settles headless.
+      - name: Acceptance with Firefox behaviours emulated
+        env:
+          WEBNODER_EMULATE_SINGLE_IMPORT_MAP: '1'
+          WEBNODER_EMULATE_PERSIST_PROMPT: '1'
+        run: npm run e2e:acceptance -- --only sql-example,react-api,nuxt-dev,ide-input
+      # Sandboxed preview iframes in their own renderer process (the Chromium 159
+      # default). Forced explicitly so the out-of-process preview path — frame
+      # sizing before navigation, cross-process focus and hit testing — stays
+      # gated whatever Chromium build the runner installs.
+      - name: Acceptance with sandboxed iframes isolated
+        env:
+          WEBNODER_CHROMIUM_EXTRA_ARGS: --enable-features=IsolateSandboxedIframes --site-per-process
+        run: npm run e2e:acceptance -- --only ide-input,react-api,react-api-ide
+      # WebKit's sandboxed frame on a COOP+COEP page: SharedArrayBuffer without
+      # cross-origin isolation, and Worker messages carrying one are dropped.
+      # The suites below serve COOP+COEP; the kernel must use its fallbacks.
+      - name: Acceptance with WebKit non-isolated frames emulated
+        env:
+          WEBNODER_EMULATE_NONISOLATED_FRAME: '1'
+        run: npm run e2e:acceptance -- --only loading,starter,recovery,sql-example,sync-process
+
+  cross-browser:
+    name: Runtime acceptance (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Chromium is included so all three engines' evidence for a bundle is
+        # recorded by CI from the same commit (merge with merge-browser-evidence).
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: WebNoder/package-lock.json
+      - run: npm ci
+      - name: Install the selected engine and Linux libraries
+        run: npx playwright-core install --with-deps ${{ matrix.browser }}
+      - name: Engine capability probe (diagnostic only, never gates)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: node tools/engine-probe.cjs --browser ${{ matrix.browser }} --json .cache/probe-${{ matrix.browser }}.json
+      - name: Run all runtime acceptance suites (no fallback or skipped-browser pass)
+        run: npm run e2e:browser-matrix -- --browser ${{ matrix.browser }} --report .cache/browser-${{ matrix.browser }}.json
+      # The same report as a one-line annotation, readable through the checks
+      # API where artifact storage is not reachable. Merge it only with
+      # tools/merge-browser-evidence.mjs (same SDK bundle and suite list).
+      - name: Publish browser results as an annotation
+        if: always()
+        run: node -e "const fs=require('fs');const f='.cache/browser-${{ matrix.browser }}.json';if(!fs.existsSync(f))process.exit(0);const one=JSON.stringify(JSON.parse(fs.readFileSync(f,'utf8')));console.log('::notice title=browser evidence (${{ matrix.browser }})::'+one.replace(/%/g,'%25').replace(/\r/g,'%0D').replace(/\n/g,'%0A'))"
+      - name: Save actual browser results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-${{ matrix.browser }}-results
+          path: WebNoder/.cache/browser-${{ matrix.browser }}.json
+          if-no-files-found: warn
+
+  # Branded browsers and a non-Linux engine (NTF-061): stable Google Chrome and
+  # Microsoft Edge, and WebKit on macOS (Apple's graphics, font and storage
+  # stack; still Playwright WebKit, not Safari). Their reports are published as
+  # annotations and artifacts, separate from BROWSER_TEST_RESULTS.json.
+  branded-browsers:
+    name: Runtime acceptance (${{ matrix.id }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    # Evidence-gathering until each entry has passed once; then remove this so
+    # the branded browsers gate merges like the Linux engines do.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: chrome, os: ubuntu-latest, browser: chromium, channel: chrome, install: chrome }
+          - { id: msedge, os: ubuntu-latest, browser: chromium, channel: msedge, install: msedge }
+          - { id: webkit-macos, os: macos-latest, browser: webkit, channel: '', install: webkit }
+    env:
+      WEBNODER_BROWSER_CHANNEL: ${{ matrix.channel }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: WebNoder/package-lock.json
+      - run: npm ci
+      - name: Install the browser and its system libraries
+        run: npx playwright-core install --with-deps ${{ matrix.install }}
+      - name: Run all runtime acceptance suites
+        run: npm run e2e:browser-matrix -- --browser ${{ matrix.browser }} --report .cache/browser-${{ matrix.id }}.json
+      - name: Publish browser results as an annotation
+        if: always()
+        run: node -e "const fs=require('fs');const f='.cache/browser-${{ matrix.id }}.json';if(!fs.existsSync(f))process.exit(0);const one=JSON.stringify(JSON.parse(fs.readFileSync(f,'utf8')));console.log('::notice title=browser evidence (${{ matrix.id }})::'+one.replace(/%/g,'%25').replace(/\r/g,'%0D').replace(/\n/g,'%0A'))"
+      - name: Save actual browser results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-${{ matrix.id }}-results
+          path: WebNoder/.cache/browser-${{ matrix.id }}.json
+          if-no-files-found: warn
