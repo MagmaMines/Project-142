@@ -465,3 +465,43 @@ test('NTF-174 follow-up: a pull stream fed one byte at a time with setEncoding d
   });
   assert.equal(result, 'a€b😀');
 });
+
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
+import nodePath from 'node:path';
+
+test('NTF-223: process.nextTick runs before queued promise jobs, in the same order as Node', async () => {
+  const rt = loadRuntime({ keep: true });
+  const ordering = `const out = []; const log = s => out.push(s);
+Promise.resolve().then(() => log('p')); queueMicrotask(() => log('q')); process.nextTick(() => log('t'));
+process.nextTick(() => { log('t2'); process.nextTick(() => log('t3')); Promise.resolve().then(() => log('p3')); });
+process.nextTick((a, b) => log('args:' + a + b), 1, 2);
+setTimeout(() => {
+  Promise.resolve().then(() => log('tp')); process.nextTick(() => log('tt'));
+  setTimeout(() => { log('T3'); process.nextTick(() => log('T3t')); }, 0);
+}, 0);
+setTimeout(() => { log('T2'); process.nextTick(() => log('T2t')); Promise.resolve().then(() => log('T2p')); }, 0);
+setTimeout(() => console.log(out.join(' ')), 30);
+`;
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'ntf223-'));
+  const cases = [
+    ['ticks.cjs', ordering],
+    ['ticks.mjs', ordering],  // ES module evaluation is a promise job: promises first, as in Node
+    ['context.cjs', `const { AsyncLocalStorage } = require('async_hooks'); const als = new AsyncLocalStorage();
+als.run('a', () => process.nextTick(() => console.log('tick store', als.getStore())));
+Promise.resolve().then(() => console.log('promise store', als.getStore()));`],
+    ['badarg.cjs', `try { process.nextTick(1); } catch (e) { console.log(e.code + ': ' + e.message); }`],
+  ];
+  for (const [name, source] of cases) {
+    fs.writeFileSync(nodePath.join(scratch, name), source);
+    const expected = execFileSync(process.execPath, [nodePath.join(scratch, name)], { encoding: 'utf8' });
+    const got = await runNodeScript(rt, name, source);
+    assert.equal(got.stdout, expected, name);
+  }
+  const evalCode = "Promise.resolve().then(() => console.log('p')); process.nextTick(() => console.log('t')); 5";
+  for (const flag of ['-e', '-p']) {
+    const expected = execFileSync(process.execPath, [flag, evalCode], { encoding: 'utf8' });
+    assert.equal((await rt.run('node ' + flag + ' "' + evalCode + '"')).stdout, expected, 'node ' + flag);
+  }
+  fs.rmSync(scratch, { recursive: true, force: true });
+});

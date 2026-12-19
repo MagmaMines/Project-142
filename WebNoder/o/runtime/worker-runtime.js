@@ -2503,6 +2503,42 @@ function shellStreamIsTerminal(kind) {
   try { terminal = (kind === 'stdout' ? SHELL.stdoutTerminal : SHELL.stderrTerminal) !== false; } catch { /* SHELL not initialised yet */ }
   return terminal || undefined;
 }
+/* process.nextTick (NTF-223). Node keeps ticks in their own queue and drains
+ * it, synchronously, each time JavaScript code returns to the event loop:
+ * after the CommonJS entry or `-e` code, after every timer callback and after
+ * every incoming message. Promise jobs queued meanwhile run only after that,
+ * so `Promise.resolve().then(p); queueMicrotask(q); process.nextTick(t)`
+ * prints t p q. Those boundaries call drainNextTicks() below. Elsewhere (a
+ * tick queued from a promise job, or from an ES module, whose evaluation is
+ * itself a promise job in Node) a microtask drains the queue, which is where
+ * Node runs them in those cases too. A tick queued while the queue drains runs
+ * in the same drain, before any promise job. */
+var NEXT_TICKS = [];
+var nextTickDraining = false, nextTickDrainQueued = false;
+function queueNextTick(callback, ...args) {
+  if (typeof callback !== 'function') throw nodeArgTypeError('callback', 'of type function', callback);
+  // The AsyncLocalStorage context of the scheduling code, as in Node.
+  const bound = ASYNC_CONTEXT.bind(callback);
+  NEXT_TICKS.push(args.length ? () => bound(...args) : bound);
+  scheduleNextTickDrain();
+}
+function scheduleNextTickDrain() {
+  if (nextTickDrainQueued || nextTickDraining) return;
+  nextTickDrainQueued = true;
+  queueMicrotask(() => { nextTickDrainQueued = false; drainNextTicks(); });
+}
+function drainNextTicks() {
+  if (nextTickDraining) return;
+  nextTickDraining = true;
+  try {
+    while (NEXT_TICKS.length) {
+      const tick = NEXT_TICKS.shift();
+      // Each tick used to be its own microtask: a throw is reported like one
+      // and the ticks after it still run.
+      try { tick(); } catch (error) { kernelUnhandled(error); }
+    }
+  } finally { nextTickDraining = false; }
+}
 const processObj = {
   argv:['node'], env:{HOME:'/', PATH:'/usr/bin', PWD:CWD}, platform:'browser', arch:'wasm32',
   /* The reported version matches the Node the compatibility layer is
@@ -2512,7 +2548,7 @@ const processObj = {
   version:'v22.22.3+webnoder', versions:{webnoder:'3.0.0-rc.6',node:'22.22.3',v8:'12.4',uv:'1.48.0',zlib:'1.3.1',brotli:'1.1.0',modules:'127'}, release:{name:'node',lts:'Jod',sourceUrl:'https://nodejs.org/download/release/v22.22.3/',headersUrl:'https://nodejs.org/download/release/v22.22.3/headers.tar.gz'}, execPath:'/usr/bin/node',execArgv:[],mainModule:null,title:'node',features:{inspector:false,debug:false,uv:true,ipv6:true,tls_alpn:true,tls_sni:true,tls_ocsp:false,wasm:true},allowedNodeEnvironmentFlags:new Set(['--inspect','--trace-warnings','--enable-source-maps']),
   cwd:()=>CWD, chdir:p=>{if(typeof p!=='string')throw nodeArgTypeError('directory','of type string',p);const next=resolve(p);if(!FS[next]?.d)throw fsError(FS[next]?'ENOTDIR':'ENOENT','chdir',CWD,next);CWD=next;processObj.env.PWD=CWD;}, exit:(c)=>{ const virtualWorker=currentVirtualWorker(); if(virtualWorker){ /* An in-realm worker_threads Worker (degraded mode) ends only itself, like a real thread: the main program's status is untouched. */ const workerCode=c===undefined||c===null?(Number(virtualWorker._processExitCode)||0):(Number(c)||0); virtualWorker._requestExit(workerCode); throw {__exit:workerCode,__virtualWorker:true}; } if(c===undefined||c===null) c=processObj.exitCode; /* Node records the status; async callers throw the sentinel past awaits, so the shell reads exitCode after the entry settles instead of catching it synchronously. */ processObj.exitCode=Number(c)||0; processExitRequested=true; /* The dying entry never consumes its in-flight wasm service calls. */ globalThis.__webnoderEsbuildJobs=0; throw {__exit:c||0}; }, abort:()=>{throw new Error('process.abort is disabled in the browser runtime');},
   getBuiltinModule:id=>CORE[String(id).replace(/^node:/,'')]||undefined,setSourceMapsEnabled:()=>{},getActiveResourcesInfo:()=>[...SERVERS.keys()].map(p=>'HTTPServer'),_getActiveHandles:()=>[...SERVERS.values(),...NET_SERVERS.values()],_getActiveRequests:()=>[],resourceUsage:()=>({userCPUTime:0,systemCPUTime:0,maxRSS:50000,sharedMemorySize:0,unsharedDataSize:0,unsharedStackSize:0,minorPageFault:0,majorPageFault:0,swappedOut:0,fsRead:0,fsWrite:0,ipcSent:0,ipcReceived:0,signalsCount:0,voluntaryContextSwitches:0,involuntaryContextSwitches:0}),
-  nextTick:(f,...a)=>queueMicrotask(()=>f(...a)), hrtime:Object.assign((p)=>{ const t=performance.now()*1e6; if(p){const d=t-(p[0]*1e9+p[1]); return [Math.floor(d/1e9), d%1e9];} return [Math.floor(t/1e9), t%1e9]; },{bigint:()=>BigInt(Math.round(performance.now()*1e6))}),
+  nextTick:queueNextTick, hrtime:Object.assign((p)=>{ const t=performance.now()*1e6; if(p){const d=t-(p[0]*1e9+p[1]); return [Math.floor(d/1e9), d%1e9];} return [Math.floor(t/1e9), t%1e9]; },{bigint:()=>BigInt(Math.round(performance.now()*1e6))}),
   uptime:()=>performance.now()/1000, memoryUsage:()=>({rss:5e7,heapTotal:3e7,heapUsed:2e7,external:1e6}),
   stdout:{ write:(s)=>{ out(s); return true; }, get isTTY(){ return this._isTTY !== undefined ? this._isTTY : shellStreamIsTerminal('stdout'); }, set isTTY(v){ this._isTTY = v; }, columns:80, rows:24, getWindowSize:()=>[80,24], hasColors:()=>true, getColorDepth:()=>8,
     /* TTY cursor control: vite's build progress, ora and other spinners call
@@ -26249,7 +26285,9 @@ async function runNodeEntry(args) {
         }
         if (evaluated !== code) registerLine1Columns('[eval]', 0, code, evaluated);
         else MODULE_LINE1_OFFSETS.delete('[eval]');   // not a previous -e command's columns
-        const value = await (0, eval)(evaluated + '\n//# sourceURL=[eval]');
+        const result = (0, eval)(evaluated + '\n//# sourceURL=[eval]');
+        drainNextTicks();  // as after a CommonJS entry (Node: `-p` prints t p 5)
+        const value = await result;
         if (cli.evalMode === 'print') out(fmt(value) + '\n');
       }
     } catch (error) {
@@ -26323,7 +26361,12 @@ async function runNodeEntry(args) {
   // Early IPC/stdin is replayed on a microtask; loadFile runs synchronously
   // right after, so the entry's process.on('message') sees the first message.
   kernelReadyForInput();
-  try { loadFile(file); }
+  try {
+    loadFile(file);
+    // A CommonJS entry returns to the event loop here: its ticks run before
+    // the promise jobs it queued (an ES module entry keeps Node's ESM order).
+    if (moduleFormat(file) !== 'esm') drainNextTicks();
+  }
   catch (error) {
     // process.exit(n) unwinds by throwing a sentinel; it is a requested exit,
     // not a crash, so it must not be reported as an uncaught error.
@@ -27513,7 +27556,7 @@ function timerFunction(fn, repeating) {
     }
     let id, track;
     if (kernelInternalDepth) {
-      id = fn(callback, ms, ...args); track = false;
+      id = fn((...callArgs) => { try { callback(...callArgs); } finally { drainNextTicks(); } }, ms, ...args); track = false;
     } else if (kernelInfo.pid === 1 && !kernelInfo.isThread) {
       /* pid 1 timers are tracked (entry-stamped below) like Node's ref'd
        * timers: builds (`nuxt build`, `next build`, bundlers) advance through
@@ -27525,14 +27568,14 @@ function timerFunction(fn, repeating) {
       id = fn(() => {
         if (!repeating) kernelTimers.delete(id);
         try { callback(...args); } catch (e) { kernelUnhandled(e); }
-        finally { kernelMaybeIdle(); }
+        finally { drainNextTicks(); kernelMaybeIdle(); }
       }, ms); track = true;
     } else {
       id = fn(() => {
         if (!repeating) kernelTimers.delete(id);
         const previousDepth = kernelInternalDepth; kernelInternalDepth = 0;
         try { callback(...args); } catch (e) { kernelUnhandled(e); }
-        finally { kernelInternalDepth = previousDepth; kernelMaybeIdle(); }
+        finally { kernelInternalDepth = previousDepth; drainNextTicks(); kernelMaybeIdle(); }
       }, ms);
       track = true;
     }
@@ -28177,6 +28220,7 @@ function attachKernelNet(socket, id, port) {
       const bytes = Buffer.from(message.data); socket.bytesRead += bytes.length; socket.push(bytes);
     } else if (message?.type === 'end') { socket.push(null); if (!socket._allowHalfOpen) { if (socket.writable) socket.end(); socket.destroy(); } }
     else if (message?.type === 'destroy') socket.destroy();
+    drainNextTicks();  // socket data is a macrotask too (see self.onmessage)
     kernelMaybeIdle();
   };
   port.start();
@@ -28204,7 +28248,7 @@ const originalWorkerMessage = self.onmessage;
  * 'message'. Tell the kernel so boot fails with a reason instead of hanging. */
 self.addEventListener('messageerror', () => { try { postMessage({ type: 'worker-message-error', phase: runtimeInitialised ? 'run' : 'init' }); } catch {} });
 let runtimeInitialised = false;
-self.onmessage = async event => {
+const handleKernelMessage = async event => {
   /* Each kernel message starts a fresh task in the root async context: a
    * frame left behind by an earlier await continuation must not become the
    * AsyncLocalStorage store of unrelated work (an incoming request, stdin). */
@@ -28367,6 +28411,9 @@ self.onmessage = async event => {
     await originalWorkerMessage(event);
   } catch (e) { kernelUnhandled(e); }
 };
+/* Each message is a macrotask: the ticks its synchronous part queued (stdin
+ * 'data', an IPC 'message', a request) run before its promise jobs. */
+self.onmessage = event => { const handled = handleKernelMessage(event); drainNextTicks(); return handled; };
 self.onerror = (message, source, line, column, failure) => { kernelUnhandled(failure || new Error(String(message))); return true; };
 self.onunhandledrejection = event => { event.preventDefault(); kernelUnhandled(event.reason); };
 /* Boot checkpoint: the whole runtime evaluated; message handlers are installed (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'evaluated' }); } catch {}
