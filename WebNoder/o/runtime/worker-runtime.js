@@ -12115,7 +12115,6 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
   define(perfHooks, 'monitorEventLoopDelay', () => ({ enable() {}, disable() {}, reset() {}, percentile: () => 0 }));
   define(perfHooks, 'eventLoopUtilization', () => ({ idle: 0, active: 0, utilization: 0 }));
 })();
-try { postMessage({ type: 'boot-phase', phase: 'eval-3b' }); } catch {} // NTF-225 checkpoint
 /* ---------- file system + stream + crypto fills ----------
  * Packages touch these at import time; a missing function there is a hard
  * failure, while a wrong-but-honest answer usually keeps a build moving. */
@@ -12394,54 +12393,65 @@ try { postMessage({ type: 'boot-phase', phase: 'eval-3b' }); } catch {} // NTF-2
   define(FSMOD.promises, 'exists', async path => FSMOD.existsSync(path));
 
 
-  try { postMessage({ type: 'boot-phase', phase: 'eval-3d' }); } catch {} // NTF-225 checkpoint
-  /* --- stream/web: the web streams Node re-exports --- */
-  const web = {};
-  const webNames = ['ReadableStream', 'WritableStream', 'TransformStream', 'ByteLengthQueuingStrategy', 'CountQueuingStrategy', 'CompressionStream', 'DecompressionStream', 'TextEncoderStream', 'TextDecoderStream', 'ReadableStreamDefaultReader', 'ReadableStreamBYOBReader', 'ReadableStreamDefaultController', 'ReadableByteStreamController', 'ReadableStreamBYOBRequest', 'TransformStreamDefaultController', 'WritableStreamDefaultController', 'WritableStreamDefaultWriter'];
-  for (const name of webNames) {
-    if (typeof globalThis[name] === 'function') web[name] = globalThis[name];
-  }
-  /* Engines that expose the streams classes only through instances still get the
-   * full set: every controller, reader and writer is reachable from an object. */
-  const learn = (name, value) => { if (typeof value === 'function' && !web[name]) web[name] = value; };
-  try {
-    let byteController;
-    const readables = [
-      new globalThis.ReadableStream({ start(controller) { learn('ReadableStreamDefaultController', controller.constructor); } }),
-      new globalThis.ReadableStream({ type: 'bytes', start(controller) { byteController = controller; learn('ReadableByteStreamController', controller.constructor); }, pull(controller) { learn('ReadableStreamBYOBRequest', controller.byobRequest && controller.byobRequest.constructor); } }),
-    ];
-    try { postMessage({ type: 'boot-phase', phase: 'probe-streams' }); } catch {} // NTF-225 checkpoint
-    const byteReader = readables[1].getReader({ mode: 'byob' });
-    learn('ReadableStreamBYOBReader', byteReader.constructor);
-    try { postMessage({ type: 'boot-phase', phase: 'probe-byob-reader' }); } catch {} // NTF-225 checkpoint
-    const byobRead = byteReader.read(new Uint8Array(1));
-    try { postMessage({ type: 'boot-phase', phase: 'probe-byob-read' }); } catch {} // NTF-225 checkpoint
-    if (byobRead) byteReader.cancel?.().catch?.(() => {});
-    try { postMessage({ type: 'boot-phase', phase: 'probe-byob-cancel' }); } catch {} // NTF-225 checkpoint
-
-    const defaultReader = readables[0].getReader();
-    learn('ReadableStreamDefaultReader', defaultReader.constructor);
-    defaultReader.releaseLock();
-    try { postMessage({ type: 'boot-phase', phase: 'probe-default-reader' }); } catch {} // NTF-225 checkpoint
-    const writable = new globalThis.WritableStream({ start(controller) { learn('WritableStreamDefaultController', controller.constructor); } });
-    const writer = writable.getWriter();
-    learn('WritableStreamDefaultWriter', writer.constructor);
-    writer.releaseLock();
-    try { postMessage({ type: 'boot-phase', phase: 'probe-writer' }); } catch {} // NTF-225 checkpoint
-    new globalThis.TransformStream({ start(controller) { learn('TransformStreamDefaultController', controller.constructor); } });
-  } catch { /* the engine may refuse BYOB streams; globals above still cover it */ }
-  if (!web.ReadableStreamBYOBRequest) {
-    // Only handed to a pull() while a BYOB read is pending, so engines that hide
-    // it from the prototype chain get the documented shape instead.
-    web.ReadableStreamBYOBRequest = class ReadableStreamBYOBRequest {
-      constructor() { this.view = null; }
-      respond(bytesWritten) { if (!this.view) throw new TypeError('This ReadableStreamBYOBRequest is not associated with a controller'); }
-      respondWithNewView() { throw new TypeError('Cannot respond with a new view: no pending BYOB request'); }
-    };
-  }
-  define(STREAM, 'web', Object.freeze(web));
-  try { postMessage({ type: 'boot-phase', phase: 'eval-3e' }); } catch {} // NTF-225 checkpoint
-  define(CORE, 'stream/web', STREAM.web);
+  /* --- stream/web: the web streams Node re-exports ---
+   * Built on first use, never while the runtime starts. Creating streams in a
+   * starting WebKit worker, and above all a BYOB read cancelled at once, made
+   * later stream operations in that worker hang for good (NTF-225: the
+   * worker stopped mid-evaluation on CI). No BYOB read is issued at all. */
+  const buildStreamWeb = () => {
+    const web = {};
+    const webNames = ['ReadableStream', 'WritableStream', 'TransformStream', 'ByteLengthQueuingStrategy', 'CountQueuingStrategy', 'CompressionStream', 'DecompressionStream', 'TextEncoderStream', 'TextDecoderStream', 'ReadableStreamDefaultReader', 'ReadableStreamBYOBReader', 'ReadableStreamDefaultController', 'ReadableByteStreamController', 'ReadableStreamBYOBRequest', 'TransformStreamDefaultController', 'WritableStreamDefaultController', 'WritableStreamDefaultWriter'];
+    for (const name of webNames) {
+      if (typeof globalThis[name] === 'function') web[name] = globalThis[name];
+    }
+    /* Engines that expose some streams classes only through instances still
+     * get them: each controller, reader and writer is reachable from an
+     * object, without reading from any stream. */
+    const learn = (name, value) => { if (typeof value === 'function' && !web[name]) web[name] = value; };
+    const needed = ['ReadableStreamDefaultController', 'ReadableByteStreamController', 'ReadableStreamBYOBReader', 'ReadableStreamDefaultReader', 'WritableStreamDefaultController', 'WritableStreamDefaultWriter', 'TransformStreamDefaultController'];
+    if (needed.some(name => !web[name])) {
+      try {
+        const plain = new globalThis.ReadableStream({ start(controller) { learn('ReadableStreamDefaultController', controller.constructor); } });
+        const defaultReader = plain.getReader();
+        learn('ReadableStreamDefaultReader', defaultReader.constructor);
+        defaultReader.releaseLock();
+      } catch { /* globals above still cover it */ }
+      try {
+        const bytes = new globalThis.ReadableStream({ type: 'bytes', start(controller) { learn('ReadableByteStreamController', controller.constructor); } });
+        const byobReader = bytes.getReader({ mode: 'byob' });
+        learn('ReadableStreamBYOBReader', byobReader.constructor);
+        byobReader.releaseLock();
+      } catch { /* the engine may refuse byte streams */ }
+      try {
+        const writer = new globalThis.WritableStream({ start(controller) { learn('WritableStreamDefaultController', controller.constructor); } }).getWriter();
+        learn('WritableStreamDefaultWriter', writer.constructor);
+        writer.releaseLock();
+      } catch { /* globals above still cover it */ }
+      try { new globalThis.TransformStream({ start(controller) { learn('TransformStreamDefaultController', controller.constructor); } }); } catch { /* globals above still cover it */ }
+    }
+    if (!web.ReadableStreamBYOBRequest) {
+      // Only handed to a pull() while a BYOB read is pending, so engines that hide
+      // it from the global object get the documented shape instead.
+      web.ReadableStreamBYOBRequest = class ReadableStreamBYOBRequest {
+        constructor() { this.view = null; }
+        respond(bytesWritten) { if (!this.view) throw new TypeError('This ReadableStreamBYOBRequest is not associated with a controller'); }
+        respondWithNewView() { throw new TypeError('Cannot respond with a new view: no pending BYOB request'); }
+      };
+    }
+    return Object.freeze(web);
+  };
+  let streamWeb = null;
+  const streamWebOnce = () => streamWeb || (streamWeb = buildStreamWeb());
+  const lazyStreamWeb = (target, key) => {
+    if (!target || Object.prototype.hasOwnProperty.call(target, key)) return;
+    Object.defineProperty(target, key, {
+      configurable: true, enumerable: true,
+      get() { const value = streamWebOnce(); Object.defineProperty(target, key, { value, configurable: true, enumerable: true, writable: true }); return value; },
+      set(value) { Object.defineProperty(target, key, { value, configurable: true, enumerable: true, writable: true }); },
+    });
+  };
+  lazyStreamWeb(STREAM, 'web');
+  lazyStreamWeb(CORE, 'stream/web');
 
   /* --- util.aborted --- */
   define(UTIL, 'aborted', (signal, resource) => new Promise((resolve, reject) => {

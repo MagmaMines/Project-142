@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { loadRuntime } from './helpers/runtime.mjs';
 
 /* Guards the Node compatibility surface that bundlers, npm and frameworks
@@ -68,6 +69,27 @@ test('stream/web re-exports the browser stream classes', () => {
   assert.equal(web.TransformStream, TransformStream);
   assert.equal(web.CompressionStream, CompressionStream);
   assert.equal(rt.STREAM.web.ReadableStream, ReadableStream);
+});
+
+/* NTF-225: building stream/web while a WebKit worker started (and a BYOB read
+ * cancelled at once) made that worker hang for good. It is built on first use
+ * and reads from no stream. */
+test('stream/web is built on first use, once, without reading any stream', () => {
+  const fresh = loadRuntime({ keep: true });
+  const before = Object.getOwnPropertyDescriptor(fresh.CORE, 'stream/web');
+  assert.equal(typeof before.get, 'function', 'nothing is built while the runtime starts');
+  assert.equal(typeof Object.getOwnPropertyDescriptor(fresh.STREAM, 'web').get, 'function');
+  const web = fresh.CORE['stream/web'];
+  assert.ok(Object.isFrozen(web));
+  assert.equal(fresh.STREAM.web, web, 'require("stream").web is the same object');
+  assert.equal(Object.getOwnPropertyDescriptor(fresh.CORE, 'stream/web').value, web, 'later reads are plain data');
+  for (const name of ['ReadableStream', 'ReadableStreamBYOBReader', 'ReadableByteStreamController', 'ReadableStreamDefaultReader', 'WritableStreamDefaultWriter', 'TransformStreamDefaultController', 'ReadableStreamBYOBRequest']) {
+    assert.equal(typeof web[name], 'function', name);
+  }
+  const source = readFileSync(new URL('../o/runtime/worker-runtime.js', import.meta.url), 'utf8');
+  const builder = source.slice(source.indexOf('const buildStreamWeb = () => {'), source.indexOf('let streamWeb = null;'));
+  assert.ok(builder.length > 100, 'builder found in the runtime source');
+  assert.doesNotMatch(builder, /\.read\(|\.cancel\(/, 'the builder never reads from or cancels a stream');
 });
 
 test('crypto covers randomness, kdf and honest failures for signing', () => {

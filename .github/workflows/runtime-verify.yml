@@ -172,96 +172,27 @@ jobs:
           path: WebNoder/.cache/browser-${{ matrix.id }}.json
           if-no-files-found: warn
 
-  # TEMPORARY diagnosis for NTF-225 (remove once WebKit is green again).
-  # Runs 50338166552/50338146451: c67f90e's runtime with S5's
-  # installNodePolyfills is clean 4/4, while the current runtime with the old
-  # installNodePolyfills still stalls, right after checkpoint eval-3b (when
-  # that IIFE is first compiled). So the trigger is elsewhere in S5's
-  # worker-runtime change. Each variant is the c67f90e runtime plus exactly
-  # one group of S5's statements; all five groups together reproduce the S5
-  # runtime byte for byte. In the current runtime most stalls fell between
-  # checkpoints eval-3d and eval-3e, the stream-class probe in
-  # installNodePolyfills; `current-without-probe` removes just that probe.
-  webkit-ab:
-    name: WebKit A/B (${{ matrix.variant }} ${{ matrix.attempt }})
+  # TEMPORARY confirmation for NTF-225 (remove once WebKit is green twice).
+  # Runs 50480222668/50480216112 (A/B): the current runtime without the startup stream-class probe
+  # was green 4/4 with no watchdog restart, and every remaining stall followed
+  # the probe's BYOB read and cancel. stream/web is now built on first use
+  # and reads no stream; this repeats the unmodified WebKit matrix so restarts
+  # (annotated even on passing suites) and flakes show up across samples.
+  webkit-repeat:
+    name: WebKit repeat ${{ matrix.attempt }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        variant: [output, crypto, streams, network, shell, current-without-probe]
-        attempt: [1, 2]
+        attempt: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci
-      - name: c67f90e runtime plus one group of S5 changes
-        env:
-          GROUP: ${{ matrix.variant }}
-        run: |
-          cat > /tmp/mix-runtime.cjs <<'EOF'
-          // node mix-runtime.cjs <old> <new> <out> <group>: <old> with the statements
-          // of one change group taken from <new> (NTF-225 bisect).
-          const ts = require(require.resolve('typescript', { paths: [process.cwd()] }));
-          const fs = require('fs');
-          const [oldFile, newFile, outFile, group] = process.argv.slice(2);
-          const parse = f => { const text = fs.readFileSync(f, 'utf8'); return { text, sf: ts.createSourceFile(f, text, 99, true, 1) }; };
-          const keyed = ({ sf }) => { const seen = new Map(); return sf.statements.map(s => {
-            let k;
-            if (ts.isFunctionDeclaration(s) && s.name) k = 'fn ' + s.name.text;
-            else if (ts.isClassDeclaration(s) && s.name) k = 'class ' + s.name.text;
-            else if (ts.isVariableStatement(s)) k = 'var ' + s.declarationList.declarations.map(d => d.name.getText(sf)).join(',');
-            else k = 'stmt ' + s.getText(sf).replace(/\s+/g, ' ').slice(0, 50);
-            const n = (seen.get(k) || 0) + 1; seen.set(k, n);
-            // full text keeps the comments in front of a statement (license region markers)
-            return { key: k + '#' + n, text: s.getFullText(sf) }; }); };
-          const GROUPS = {
-            output: /^(var post|var OUTPUT_|var outputSetTimeout|var outputQueue|var outputStart|fn pumpOutput|fn emitOutput)/,
-            crypto: /^(fn subtleAesGcmParams|fn subtleError|fn aesGcmEncrypt|fn aesGcmDecrypt|var browserSubtle|stmt \(function installNodePolyfills)/,
-            streams: /^(class Readable|stmt \['readFile','writeFile'|var processObj|var envStore|stmt NodeStringDecoder\.prototype|fn requireFile|fn registryBaseFor)/,
-            network: /^(fn setNetworkConfig|stmt self\.fetch = )/,
-            shell: /^(fn shell|fn expandParameterOperators|fn expandVariables|var SHELL_DECLARATION_WORDS|fn splitArgs|fn invalidOptionError|fn parseFlags|var USAGE|fn runShellSource|fn runShellNodes|fn stripShellComments|fn evaluateArithmetic|fn executeStage|fn sed|fn parseSed|fn runSedProgram|fn executeCommand)/,
-          };
-          const sel = GROUPS[group]; if (!sel) throw new Error('unknown group ' + group);
-          const oldParsed = parse(oldFile);
-          const O = keyed(oldParsed), N = keyed(parse(newFile));
-          const oldKeys = new Set(O.map(s => s.key)), newMap = new Map(N.map(s => [s.key, s.text]));
-          // statements added in <new>, anchored after the previous statement both files share
-          const addedAfter = new Map(); let anchor = '^';
-          for (const s of N) { if (oldKeys.has(s.key)) { anchor = s.key; continue; } if (!sel.test(s.key)) continue;
-            if (!addedAfter.has(anchor)) addedAfter.set(anchor, []); addedAfter.get(anchor).push(s.text); }
-          const out = [...(addedAfter.get('^') || [])]; let replaced = 0, removed = 0, added = 0;
-          for (const s of O) {
-            const inGroup = sel.test(s.key);
-            if (inGroup && newMap.has(s.key)) { out.push(newMap.get(s.key)); if (newMap.get(s.key) !== s.text) replaced++; }
-            else if (inGroup && !newMap.has(s.key)) removed++;            // removed by this group's change
-            else out.push(s.text);
-            for (const t of addedAfter.get(s.key) || []) { out.push(t); added++; }
-          }
-          fs.writeFileSync(outFile, out.join('') + oldParsed.sf.endOfFileToken.getFullText(oldParsed.sf));
-          console.log(group + ': replaced ' + replaced + ', added ' + added + ', removed ' + removed + ' statements');
-          EOF
-          if [ "$GROUP" = current-without-probe ]; then
-            node -e "
-              const fs = require('fs'), f = 'o/runtime/worker-runtime.js', s = fs.readFileSync(f, 'utf8');
-              const a = s.indexOf('  try {\n    let byteController;'), end = '} catch { /* the engine may refuse BYOB streams; globals above still cover it */ }';
-              const b = s.indexOf(end, a);
-              if (a < 0 || b < 0) throw new Error('stream probe not found');
-              fs.writeFileSync(f, s.slice(0, a) + '  /* NTF-225 A/B: stream probe removed */' + s.slice(b + end.length));
-              console.log('removed the stream probe (' + (b + end.length - a) + ' chars)');
-            "
-          else
-            git show c67f90e:WebNoder/o/runtime/worker-runtime.js > /tmp/runtime-c67f90e.js
-            git show 43b5c58:WebNoder/o/runtime/worker-runtime.js > /tmp/runtime-43b5c58.js
-            node /tmp/mix-runtime.cjs /tmp/runtime-c67f90e.js /tmp/runtime-43b5c58.js o/runtime/worker-runtime.js "$GROUP"
-          fi
-          node --check o/runtime/worker-runtime.js
-          node tools/build-runtime.mjs
       - run: npx playwright-core install --with-deps webkit
       - name: WebKit matrix
         continue-on-error: true
