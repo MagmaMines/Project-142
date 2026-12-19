@@ -652,6 +652,14 @@
     return btoa(binary);
   };
   const moduleKey = url => url.pathname + url.search;
+  // The module path as the app wrote it, for messages: without the dev
+  // server's HMR cache-buster (`t=<timestamp>`), which depends on whether a
+  // save landed first and means nothing to the reader. Other queries stay.
+  const displayModuleKey = key => {
+    const [path, query = ''] = String(key).split(/\?(.*)/s, 2);
+    const kept = query.split('&').filter(part => part && !/^t=\d+$/.test(part));
+    return path + (kept.length ? '?' + kept.join('&') : '');
+  };
   function fetchModule(url) {
     return window.fetch(moduleKey(url), { asset: 'module' }).then(response => {
       if (!response.ok) {
@@ -1202,7 +1210,7 @@
             // loop, and this engine forbids the import map that would. Fail with
             // an actionable message rather than a stub that loses the exports
             // (a stub fails at link time with a cryptic missing-export error).
-            const message = 'WebNoder preview: circular import of ' + target.key + ' among modules first loaded after page start is not supported in this browser (it allows a single import map). Import the module from the app entry, or with a literal import("...") path, then reload the preview.';
+            const message = 'WebNoder preview: circular import of ' + displayModuleKey(target.key) + ' among modules first loaded after page start is not supported in this browser (it allows a single import map). Import the module from the app entry, or with a literal import("...") path, then reload the preview.';
             const error = new Error(message);
             error.code = 'ERR_WEBNODER_LATE_MODULE_CYCLE';
             throw error;

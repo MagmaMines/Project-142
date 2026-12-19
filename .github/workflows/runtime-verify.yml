@@ -171,29 +171,3 @@ jobs:
           name: browser-${{ matrix.id }}-results
           path: WebNoder/.cache/browser-${{ matrix.id }}.json
           if-no-files-found: warn
-
-  # TEMPORARY confirmation for NTF-225 (remove once WebKit is green twice).
-  # Runs 50480222668/50480216112 (A/B): the current runtime without the startup stream-class probe
-  # was green 4/4 with no watchdog restart, and every remaining stall followed
-  # the probe's BYOB read and cancel. stream/web is now built on first use
-  # and reads no stream; this repeats the unmodified WebKit matrix so restarts
-  # (annotated even on passing suites) and flakes show up across samples.
-  webkit-repeat:
-    name: WebKit repeat ${{ matrix.attempt }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 75
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        attempt: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - run: npm ci
-      - run: npx playwright-core install --with-deps webkit
-      - name: WebKit matrix
-        continue-on-error: true
-        run: npm run e2e:browser-matrix -- --browser webkit --report .cache/browser-webkit.json

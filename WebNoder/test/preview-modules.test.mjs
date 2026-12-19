@@ -62,3 +62,16 @@ test('literal dynamic import() targets are found for the single-import-map prefe
   const specs = [...scope.scan(code)].filter(op => op.kind === 'dynamic').map(op => scope.literal(code, op));
   assert.deepEqual(specs, ['./a.js', './b.js', './c.js', null, null, './e.js', null]);
 });
+
+test('late-cycle messages name the module without the HMR cache-buster', () => {
+  const helper = source.slice(source.indexOf('  const displayModuleKey'), source.indexOf('  function fetchModule('));
+  const display = vm.runInNewContext(helper + '\ndisplayModuleKey;', {});
+  // Firefox CI (run 50484311474) reported /src/cycle-a.js?t=1797681506026 when an HMR save came first.
+  assert.equal(display('/src/cycle-a.js?t=1797681506026'), '/src/cycle-a.js');
+  assert.equal(display('/src/cycle-a.js'), '/src/cycle-a.js');
+  assert.equal(display('/src/icon.svg?raw&t=17'), '/src/icon.svg?raw');
+  assert.equal(display('/src/a.js?t=17&v=2'), '/src/a.js?v=2');
+  assert.equal(display('/src/a.js?import'), '/src/a.js?import');
+  assert.equal(display('/src/a.js?text=1'), '/src/a.js?text=1');
+  assert.match(source, /circular import of ' \+ displayModuleKey\(target\.key\)/);
+});
