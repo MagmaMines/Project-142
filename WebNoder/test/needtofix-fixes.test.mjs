@@ -505,3 +505,244 @@ Promise.resolve().then(() => console.log('promise store', als.getStore()));`],
   }
   fs.rmSync(scratch, { recursive: true, force: true });
 });
+
+/* Runs each script in the runtime and in this Node, and compares stdout. */
+async function sameAsNode(rt, prefix, cases) {
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), prefix));
+  try {
+    for (const [name, source] of cases) {
+      fs.writeFileSync(nodePath.join(scratch, name), source);
+      const expected = execFileSync(process.execPath, [nodePath.join(scratch, name)], { encoding: 'utf8' });
+      const got = await runNodeScript(rt, name, source);
+      assert.equal(got.stdout, expected, name);
+    }
+  } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+}
+
+test('NTF-180: a stream that fails during for await is caught once and the program keeps running', async () => {
+  const rt = loadRuntime({ keep: true });
+  await sameAsNode(rt, 'ntf180-', [
+    ['boom.cjs', `const { Readable } = require('stream');
+(async () => {
+  const r = new Readable({ read() { this.destroy(new Error('boom')); } });
+  try { for await (const c of r) {} } catch (e) { console.log('caught', e.message); }
+  setTimeout(() => console.log('still alive'), 20);
+})();`],
+    ['premature.cjs', `const { Readable } = require('stream');
+(async () => {
+  const r = new Readable({ read() { this.destroy(); } });
+  try { for await (const c of r) {} console.log('no throw'); } catch (e) { console.log('caught', e.code); }
+})();`],
+    ['late.cjs', `const { Readable } = require('stream');
+(async () => {
+  let n = 0; const got = [];
+  const r = new Readable({ read() { if (n++ < 2) this.push('x' + n); else this.destroy(new Error('late')); } });
+  try { for await (const c of r) got.push(String(c)); } catch (e) { console.log(got[0], 'caught', e.message); }
+  setTimeout(() => console.log('alive'), 20);
+})();`],
+  ]);
+});
+
+test('NTF-184: the WebAssembly compile cache key covers every byte', () => {
+  const rt = loadRuntime();
+  const keys = JSON.parse(rt.evaluate(`(() => {
+    const a = new Uint8Array(100000); for (let i = 0; i < a.length; i++) a[i] = i * 7 & 255;
+    const b = a.slice(); b[1] ^= 1; b[50001] ^= 1;      // the audit's collision
+    const c = a.slice(); c[99999] ^= 0x80;               // last byte, unaligned tail
+    const backing = new Uint8Array(100001); backing.set(a, 1);
+    const unaligned = backing.subarray(1);               // same bytes, unaligned view
+    return JSON.stringify([__wasmCacheKey(a), __wasmCacheKey(b), __wasmCacheKey(c), __wasmCacheKey(unaligned), __wasmCacheKey(a.slice())]);
+  })()`));
+  const [a, b, c, unaligned, copy] = keys;
+  assert.notEqual(a, b, 'bytes the old sampler skipped change the key');
+  assert.notEqual(a, c, 'the last byte changes the key');
+  assert.equal(a, unaligned, 'the key depends on the bytes, not on alignment');
+  assert.equal(a, copy, 'equal bytes give the same key');
+});
+
+test('NTF-186: the built-in typescript fallback is synchronous, versioned honestly and keys its cache on the whole source', async () => {
+  const rt = loadRuntime({ keep: true });
+  const got = await runNodeScript(rt, 'ts186.cjs', `const ts = require('typescript');
+const a = ts.transpile('let a: Array<number> = [1]; const f = <T,>(x: T): T => x; console.log(f(a[0]));');
+console.log(typeof a);
+eval(a);
+const m = ts.transpileModule('const n: number = 2', { compilerOptions: { module: 1 } });
+console.log(Object.keys(m).join(','), Array.isArray(m.diagnostics), m.outputText.trim());
+console.log(ts.transpile('let count: number = 1 + 1').trim(), '|', ts.transpile('let count: number = 1 + 2').trim());
+try { ts.transpile('const x = <div/>', {}, 'a.tsx'); } catch (e) { console.log('tsx', e.code); }
+try { ts.transpileModule('const x = <div/>', { compilerOptions: { jsx: 'react' } }); } catch (e) { console.log('jsx option', e.code); }
+console.log(ts.version, typeof ts.compile, typeof ts.transpileAsync, ts.isWebNoderFallback);`);
+  assert.deepEqual(got.stdout.trim().split('\n'), [
+    'string',
+    '1',
+    'outputText,diagnostics,sourceMapText true const n         = 2',
+    'let count         = 1 + 1 | let count         = 1 + 2',
+    'tsx ERR_WEBNODER_TYPESCRIPT_FALLBACK',
+    'jsx option ERR_WEBNODER_TYPESCRIPT_FALLBACK',
+    '0.0.0-webnoder-fallback undefined function true',
+  ]);
+  const key = JSON.parse(rt.evaluate(`JSON.stringify([__tsCacheKey('a + 1', {}), __tsCacheKey('a + 2', {})])`));
+  assert.notEqual(key[0], key[1]);
+  /* tsconfig.json is found next to the file and in parent directories. */
+  rt.evaluate(`(() => { const fs = CORE.module.createRequire('/project/index.js')('fs'); fs.mkdirSync('/project/src/deep', { recursive: true });
+    fs.writeFileSync('/project/tsconfig.json', JSON.stringify({ compilerOptions: { jsx: 'react-jsx', jsxImportSource: 'preact' } })); })()`);
+  assert.deepEqual(JSON.parse(rt.evaluate(`JSON.stringify(__readTsconfig('/project/src/deep/a.tsx'))`)), { jsxFactory: null, jsxFragmentFactory: null, jsxImportSource: 'preact', jsx: 'react-jsx' });
+});
+
+test('NTF-186: the fallback erases TypeScript into JavaScript that behaves like tsc output', async () => {
+  const ts = (await import('typescript')).default;
+  const rt = loadRuntime();
+  const run = code => { const out = []; try { new Function('console', code)({ log: (...a) => out.push(a.map(x => typeof x === 'object' ? JSON.stringify(x) : String(x)).join(' ')) }); } catch (e) { out.push('threw ' + e.name); } return out.join('|'); };
+  /* Every construct the character-level stripper got wrong, plus runtime
+   * constructs (enums, namespaces, parameter properties, decorators). */
+  const programs = [
+    'const f = <T,>(x: T): T => x; console.log(f(1), f<string>("s"))',
+    'const m = new Map<string, number>(); m.set("a", 1); console.log(m.get("a"))',
+    'interface B<T> { v: T } class A<T> implements B<T> { v!: T; constructor(public w: T) {} } console.log(new A(3).w)',
+    'const pick = (c: boolean) => c ? <T,>(v: T) => v : null; console.log(pick(true)!(5), pick(false))',
+    'let x: any = 4; console.log(<number>x + 1, (x as number) * 2, x! - 1)',
+    'const v: unknown = 2; console.log(`${v as number}`)',
+    'abstract class Q { abstract run(): void; protected readonly k?: number; g() { return 7 } } class R extends Q { run() {} } console.log(new R().g())',
+    'function over(a: string): string;\nfunction over(a: number): number;\nfunction over(a: any) { return a }\nconsole.log(over(1), over("s"))',
+    'declare const g: number; type T = { a: string }; let n: T | null = null; console.log(n)',
+    'let cb: (a: number) => void = a => console.log(a * 3); cb(2)',
+    'enum E { A, B = 5, C } enum S { X = "x" } console.log(E.A, E.C, E[5], S.X)',
+    'namespace N { export let c = 0; export function inc() { c++ } } N.inc(); N.inc(); console.log(N.c)',
+    'class H { accessor a: number = 1 } const h = new H(); h.a = 4; console.log(h.a)',
+    'let s = 1\ntype U = number\n;[1, 2].forEach(i => console.log(i + s))',
+    'function sealed(c: any) { c.tagged = true } @sealed class G { @((t: any, k: string) => { t[k + "Seen"] = 1 }) m() {} } console.log((G as any).tagged, (G.prototype as any).mSeen)',
+    'const r = /<a>/.test("<a>") as boolean; console.log(r, 3 < 4, 4 > 3)',
+  ];
+  for (const src of programs) {
+    const ours = rt.evaluate('stripTypes(' + JSON.stringify(src) + ')');
+    assert.equal(ours.split('\n').length, src.split('\n').length, 'line numbers are kept: ' + src);
+    const reference = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None, experimentalDecorators: true } }).outputText;
+    assert.equal(run(ours), run(reference), src + '\n=> ' + ours);
+  }
+  /* Columns stay where they were, so stack traces point at the source. */
+  assert.equal(rt.evaluate(`stripTypes('let a: number = 1, b = 2;')`), 'let a         = 1, b = 2;');
+  /* Type-only imports and exports leave nothing behind. */
+  assert.equal(rt.evaluate(`stripTypes("import type { A } from './a';\\nexport type { A };\\nimport { type B, c } from './b';\\nconsole.log(c);")`).replace(/\s+/g, ' ').trim(), 'import { c } from \'./b\'; console.log(c);');
+  /* What cannot be erased faithfully fails loudly with the fallback code. */
+  const err = JSON.parse(rt.evaluate(`(() => { try { stripTypes('const X = @d class {}'); return 'no error'; } catch (e) { return JSON.stringify([e.name, e.code]); } })()`));
+  assert.deepEqual(err, ['SyntaxError', 'ERR_WEBNODER_TYPESCRIPT_FALLBACK']);
+});
+
+test('NTF-094/198: text that begins with the binary marker stays text in the runtime', async () => {
+  const rt = loadRuntime({ keep: true });
+  const marker = '__WEBNODER_WASM64__:';
+  const got = await runNodeScript(rt, 'marker198.cjs', `const fs = require('fs');
+const t = ${JSON.stringify(marker)} + 'aGVsbG8=';
+fs.writeFileSync('/project/m.txt', t);
+fs.appendFileSync('/project/n.txt', t);
+fs.promises.writeFile('/project/p.txt', t).then(() => {
+  console.log(fs.readFileSync('/project/m.txt', 'utf8') === t, fs.readFileSync('/project/m.txt').length, fs.readFileSync('/project/n.txt', 'utf8') === t, fs.readFileSync('/project/p.txt', 'utf8') === t);
+});`);
+  assert.equal(got.stdout.trim(), 'true 28 true true');
+  /* Shell redirection, process substitution and a script piped into node. */
+  const shell = await rt.run(`cd /project && printf '%s' '${marker}aGk=' > s.txt && cat s.txt && echo && cat <(printf '%s' '${marker}eA==') && echo && echo '${marker} console.log(41 + 1)' | node -`);
+  assert.equal(shell.stdout, marker + 'aGk=\n' + marker + 'eA==\n42\n');
+});
+
+test('NTF-094/198 and NTF-171: the kernel keeps marker text as text and never reports a missing exit code as success', async () => {
+  const vm = await import('node:vm');
+  const posted = [];
+  const context = {
+    document: { createElement() { return { setAttribute() {}, addEventListener() {}, remove() {}, style: {}, contentWindow: { postMessage() {} } }; }, body: { appendChild() {} }, querySelector() { return null; } },
+    setTimeout() { return 1; }, clearTimeout() {},
+    Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, Promise, Error, TypeError, Object, Set, Map, URL,
+    btoa: globalThis.btoa, atob: globalThis.atob,
+  };
+  context.window = context;
+  context.addEventListener = () => {}; context.removeEventListener = () => {};
+  context.globalThis = context;
+  const api = vm.runInNewContext(fs.readFileSync(new URL('../o/embed/webnoder-kernel.js', import.meta.url), 'utf8') + '\n;WebNoderKernel;', context);
+  const k = api.create({ loading: false, autostart: false });
+  k._state = 'ready'; k._ready.resolve(k); k._booted.resolve(k);
+  k._channel = { postMessage(m) { posted.push(m); if (m.type === 'setfiles') queueMicrotask(() => k._receive({ type: 'host-reply', id: m.id, result: { epoch: 1 } })); }, close() {} };
+  const text = '__WEBNODER_WASM64__:aGVsbG8=';
+  await k.writeFile('m.txt', text);
+  assert.equal(k.readFile('m.txt'), text, 'readFile returns the text that was written');
+  assert.equal(new TextDecoder().decode(k.readFileBytes('m.txt')), text);
+  const wire = posted.filter(m => m.type === 'setfiles').pop().files['/project/m.txt'].c;
+  assert.equal(Buffer.from(wire.slice('__WEBNODER_WASM64__:'.length), 'base64').toString('utf8'), text, 'it travels as a binary record of its UTF-8 bytes');
+  await k.writeFileBytes('b.bin', new Uint8Array([0, 0x80, 0xff]));
+  assert.equal(k.readFile('b.bin'), null, 'real binary stays null');
+
+  const exit = async message => {
+    const pending = k.run('true');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const sent = posted[posted.length - 1];
+    assert.equal(sent.type, 'cmd');
+    k._receive({ type: 'done', id: sent.id, ...message });
+    return (await pending).code;
+  };
+  assert.equal(await exit({ code: 0 }), 0);
+  assert.equal(await exit({ code: 3 }), 3);
+  assert.equal(await exit({ code: '2' }), 2);
+  assert.equal(await exit({}), 1, 'no code is a failure, not success');
+  assert.equal(await exit({ code: null, signal: 'SIGTERM' }), 143);
+  assert.equal(await exit({ code: undefined, signal: 'SIGKILL' }), 137);
+  assert.equal(await exit({ code: 'NaN' }), 1);
+});
+
+test('NTF-192: crypto.randomUUID is a CSPRNG v4 UUID and never a Math.random fallback', async () => {
+  const rt = loadRuntime({ keep: true, globals: { crypto: { getRandomValues: a => nodeCrypto.getRandomValues(a) } } });
+  const got = await runNodeScript(rt, 'uuid192.cjs', `const c = require('crypto'); const re = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const ids = new Set(); for (let i = 0; i < 200; i++) ids.add(c.randomUUID());
+console.log([...ids].every(id => re.test(id)), ids.size, re.test(c.webcrypto.randomUUID()));`);
+  assert.equal(got.stdout.trim(), 'true 200 true');
+});
+
+test('NTF-208: GCM auth tags are validated like Node (length, authTagLength, once, decipher only)', async () => {
+  const rt = loadRuntime({ keep: true, globals: { crypto: { getRandomValues: a => nodeCrypto.getRandomValues(a), randomUUID: () => nodeCrypto.randomUUID() } } });
+  await sameAsNode(rt, 'ntf208-', [['gcm.cjs', `const c = require('crypto'); const k = Buffer.alloc(16, 1), iv = Buffer.alloc(12, 2);
+for (const [len, opt] of [[1], [4], [7], [8], [12], [16], [17], [8, { authTagLength: 16 }], [16, { authTagLength: 16 }], [4, { authTagLength: 4 }]]) {
+  const d = c.createDecipheriv('aes-128-gcm', k, iv, opt);
+  try { d.setAuthTag(Buffer.alloc(len)); console.log(len, opt ? 'opt' : '', 'ok'); } catch (e) { console.log(len, opt ? 'opt' : '', e.name, e.code, e.message); }
+}
+for (const bad of [3, 17]) { try { c.createCipheriv('aes-128-gcm', k, iv, { authTagLength: bad }); console.log('cipher', bad, 'ok'); } catch (e) { console.log('cipher', bad, e.code); } }
+const e = c.createCipheriv('aes-128-gcm', k, iv, { authTagLength: 8 }); const ct = Buffer.concat([e.update('secret'), e.final()]); const tag = e.getAuthTag();
+console.log('tag', tag.length);
+const d = c.createDecipheriv('aes-128-gcm', k, iv, { authTagLength: 8 }); d.setAuthTag(tag); console.log(String(Buffer.concat([d.update(ct), d.final()])));
+const e2 = c.createCipheriv('aes-128-gcm', k, iv); const ct2 = Buffer.concat([e2.update('hi'), e2.final()]); const t2 = e2.getAuthTag();
+const d2 = c.createDecipheriv('aes-128-gcm', k, iv); d2.setAuthTag(t2.subarray(0, 12)); console.log('truncated', String(Buffer.concat([d2.update(ct2), d2.final()])));
+const d3 = c.createDecipheriv('aes-128-gcm', k, iv); const forged = Buffer.from(t2.subarray(0, 12)); forged[0] ^= 1; d3.setAuthTag(forged); d3.update(ct2);
+try { d3.final(); console.log('forged accepted'); } catch (err) { console.log('forged rejected'); }
+const d4 = c.createDecipheriv('aes-128-gcm', k, iv); d4.setAuthTag(t2); try { d4.setAuthTag(t2); } catch (err) { console.log('twice', err.code, err.message); }`]]);
+});
+
+test('NTF-210/211: npm uninstall takes one name or several, removes the folders (and empty scopes) and spawn errors stay handled', async () => {
+  const rt = loadRuntime({ keep: true });
+  rt.evaluate(`(() => { const fs = CORE.module.createRequire('/project/index.js')('fs');
+    const put = (p, c) => { fs.mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true }); fs.writeFileSync(p, c); };
+    put('/project/package.json', JSON.stringify({ name: 'app', version: '1.0.0', dependencies: { solo: '1.0.0' } }));
+    for (const n of ['left-pad', '@s/b', 'solo']) { put('/project/node_modules/' + n + '/package.json', JSON.stringify({ name: n, version: '1.0.0' })); put('/project/node_modules/' + n + '/.webnoder-package.json', JSON.stringify({ name: n, version: '1.0.0' })); }
+    put('/project/node_modules/handmade/package.json', JSON.stringify({ name: 'handmade', version: '1.0.0' }));
+  })()`);
+  const api = rt.sandbox.self.webnoderAPI();
+  assert.equal((await api.npm.uninstall('solo')).code, 0, 'one name is one package, not its letters');
+  assert.equal(rt.evaluate(`!!FS['/project/node_modules/solo']`), false);
+  /* The test is offline, so every declared dependency goes in one call. */
+  rt.evaluate(`CORE.fs.writeFileSync('/project/package.json', JSON.stringify({ name: 'app', version: '1.0.0', dependencies: { 'left-pad': '1.0.0', '@s/b': '1.0.0' } }))`);
+  assert.equal((await api.npm.uninstall(['left-pad', '@s/b'])).code, 0);
+  assert.deepEqual(JSON.parse(rt.evaluate(`JSON.stringify([!!FS['/project/node_modules/solo'], !!FS['/project/node_modules/left-pad'], !!FS['/project/node_modules/@s'], !!FS['/project/node_modules/handmade'], JSON.parse(CORE.fs.readFileSync('/project/package.json', 'utf8')).dependencies])`)),
+    [false, false, false, true, {}], 'only packages the installer owns are removed');
+  /* The prune pass on its own (a dependency dropped from package.json). */
+  rt.evaluate(`(() => { const fs = CORE.fs; fs.mkdirSync('/project/node_modules/@z/old', { recursive: true }); fs.writeFileSync('/project/node_modules/@z/old/.webnoder-package.json', '{}'); fs.mkdirSync('/project/node_modules/keep', { recursive: true }); fs.writeFileSync('/project/node_modules/keep/.webnoder-package.json', '{}'); })()`);
+  assert.equal(rt.evaluate(`pruneExtraneousPackages(new Set(['/project/node_modules/keep']))`), 1);
+  assert.deepEqual(JSON.parse(rt.evaluate(`JSON.stringify([!!FS['/project/node_modules/@z'], !!FS['/project/node_modules/keep']])`)), [false, true]);
+
+  let unhandled = 0;
+  const onUnhandled = () => { unhandled++; };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const child = api.spawn('nonexistent-cmd');
+    const seen = await new Promise(resolve => child.on('error', error => resolve(error.message)));
+    assert.match(seen, /nonexistent-cmd/);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(unhandled, 0, 'an error handled with child.on("error") is not also an unhandled rejection');
+    await assert.rejects(child.done, error => error.name === 'WebNoderAPIError', 'awaiting done still rejects');
+    assert.throws(() => api.spawn(''), error => error.name === 'WebNoderAPIError' && typeof error.code === 'string');
+  } finally { process.off('unhandledRejection', onUnhandled); }
+});

@@ -62,12 +62,17 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
 | 4 | Runtime part 2: `worker-runtime.js` 13,000–end; `frame-kernel.js`, `preview-bridge.js`, `stream-kit.js`, installer, other runtime files | **done**: NTF-200–222 (3 S2). `preview-bridge.js`, `api.js`, compat data, `o/netlify.toml` read in full; the rest by security-relevant reading, section map and about 400 probes. The ranges still to read line by line are listed in the session-4 method note and move to session 5, with browser confirmation of NTF-213 and 215 |
 | 5 | **Changed by the owner to a fix session** ("fix everything"). The IDE audit and browser confirmations move to session 6 | **done**: 18 findings fixed (16 fully, NTF-204 and NTF-205 partly), each with regression tests in `WebNoder/test/needtofix-fixes.test.mjs`; see the session-5 summary |
 | 6 | **Fix session, continued** (owner: "push session 5, then start session 6"). The original session-6 audit scope (tests, licensing material, competitor review, final ranking) and the IDE/browser confirmations are deferred | **done**: 17 findings fixed and 6 partly fixed, 3 new findings (NTF-223 and NTF-225 open, NTF-224 fixed); see the session-6 summary |
-| 7 | **Fix session, continued** (owner: "continue this operation"). Focus: the WebKit regression found by the session-6 evidence, then the open runtime and shell findings | **done**: NTF-225 (root cause found by bisection on CI: startup BYOB probe in the stream/web shim; boot handshake and kernel startup watchdog added; WebKit back in the README table), NTF-223 (`process.nextTick` queue) and the rest of NTF-204/205 (bash arrays and syntax, `awk`, `od`, `pushd`/`popd`, aliases); see the session-7 summary |
+| 7 | **Fix session, continued** (owner: "continue this operation"). Focus: the WebKit regression found by the session-6 evidence, then the open runtime and shell findings | **done**: NTF-225 (root cause found by bisection on CI: startup BYOB probe in the stream/web shim; boot handshake and kernel startup watchdog added; WebKit back in the README table), NTF-223 (`process.nextTick` queue) and the rest of NTF-204/205 (bash arrays and syntax, `awk`, `od`, `pushd`/`popd`, aliases), then an S3/S4 backlog batch of 11 (NTF-094, 171, 180, 182, 184, 186, 192, 198, 208, 210, 211); see the session-7 summary |
 
 ## Summary (updated each session)
 
-### After session 7 (fix session): 37 of 225 findings fully fixed, 6 partly (sessions 5 to 7)
+### After session 7 (fix session): 48 of 225 findings fully fixed, 6 partly (sessions 5 to 7)
 
+- **S3/S4 backlog batch: 11 more findings fixed**, each with a regression test in `WebNoder/test/needtofix-fixes.test.mjs` that fails on the previous runtime (NTF-192 also in `test/degraded-browser.test.mjs`):
+  - **NTF-186 (S3):** the built-in `typescript` fallback is synchronous, keys its cache on the whole source, finds `tsconfig.json` in parent directories and reports `0.0.0-webnoder-fallback`; JSX goes through `transpileAsync()`. The heuristic type stripper was replaced with a real, position-preserving TypeScript eraser (1,593 of 1,637 real-world files token-identical to `tsc`; 1,866 of 1,866 plain JavaScript files unchanged).
+  - **NTF-180 (S3)** `for await` over a failing stream; **NTF-184 (S3)** full-hash WebAssembly cache key; **NTF-210 (S3)** `npm install`/`uninstall` prune removed packages; **NTF-211 (S3)** runtime API `npm.uninstall`, `spawn` and error codes; **NTF-094 (S3) / NTF-198 (S4)** text starting with the binary marker stays text; **NTF-182 (S3)** duplicate of NTF-223.
+  - **NTF-171 (S4)** a missing exit code is no longer success; **NTF-192 (S4)** `randomUUID` never falls back to `Math.random`; **NTF-208 (S4)** GCM tag validation matches Node.
+  - Breaking changes are listed in CHANGELOG.md (Unreleased → Runtime and SDK behaviour changes).
 - **NTF-223 (S3) fixed.** `process.nextTick` callbacks run in their own queue before promise jobs, drained at every macrotask boundary as in Node (`test/needtofix-fixes.test.mjs`).
 - **NTF-204 and NTF-205 (S3) completed.** The shell gained bash arrays, brace expansion, `(( … ))`, C-style `for`, `$'…'`, `<(…)`/`>(…)`, `pushd`/`popd`/`dirs`, aliases with bash's timing rules and `shopt`, plus a POSIX `awk`, a GNU-compatible `od` and one escape decoder for `echo -e`, `printf` and `tr`. Every expected output in the new `test/shell-bash-features.test.mjs` (27 tests) was recorded from bash 5.2, coreutils 9.1 and mawk 1.3.4; all 27 fail on the previous runtime. 148 parity scripts (81 bash, 67 awk) match. GUIDE.md, API_REFERENCE.md and CHANGELOG.md describe the new shell; `select` and job control remain unimplemented and documented.
 
@@ -86,7 +91,7 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
   - Browser evidence was refreshed from run 50486198394; `npm test` passes 690/690 with that evidence; `check`, `typecheck` and `docs:check` are clean.
   - After the NTF-223 and NTF-204/205 work, every engine passed 15/15 in both runs for `9561d6d` (50502917499, 50502926432: Chromium, Firefox, WebKit Linux and macOS, Chrome, Edge); WebKit Linux has now passed 22 of 22 runs since the NTF-225 fix. Evidence refreshed from run 50502917499; `npm run verify` passes 718/718, the Node differential 137/137, and `check`, `typecheck` and `docs:check` are clean.
 
-Not fixed yet: NTF-093's archive limits, the partly fixed NTF-003/022/047/048/049/061, and the S3/S4 backlog.
+Not fixed yet: NTF-093's archive limits, the partly fixed NTF-003/022/047/048/049/061, and the rest of the S3/S4 backlog.
 
 ### After session 6 (fix session): 33 of 225 findings fully fixed, 8 partly (sessions 5 and 6)
 
@@ -1547,6 +1552,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-094 · Binary files are marked by a string prefix that text files can also contain
 - **Severity:** S3 · **Category:** BUG (verify in session 3)
+- **Status:** **fixed (session 7), together with NTF-198.** The storage format is unchanged (backups and stored workspaces stay compatible), but every writer now stores text that begins with the marker as a binary record of its UTF-8 bytes, so it reads back as the exact text: `fs.writeFile*`/`appendFile*`/`fs.promises`, shell redirection and process substitution, stdin piped into `node`, and the SDK's `writeFile()` (whose `readFile()` decodes such records back to text). The marker name was kept for compatibility. Tests: two `NTF-094/198` tests in `test/needtofix-fixes.test.mjs`.
 - **Where:** `WORKSPACE_RECOVERY.md:115`
 - **What:**
   - Binary files are stored as strings with the prefix `__WEBNODER_WASM64__:`.
@@ -2286,6 +2292,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-171 · A missing exit code is reported as success
 - **Severity:** S4 · **Category:** BUG
+- **Status:** **fixed (session 7).** The kernel reports a numeric `code` as is, `128 + n` for a process stopped by signal `n` (`SIGTERM` → 143) and `1` when no exit code arrives; it never reports `0` for a missing code. Documented in API_REFERENCE.md. Test: `NTF-094/198 and NTF-171` in `test/needtofix-fixes.test.mjs` drives `run()` against the built kernel (it fails with the previous `Number(code) || 0`).
 - **Where:** `o/embed/webnoder-kernel-api.template.js:1491-1493`
 - **What:** `Number(message.code) || 0` turns `undefined`, `null`, `NaN` or a signal-only exit into `code: 0`.
 - **Why it matters:** A process killed by a signal, or a protocol mismatch, looks like a clean exit to CI-style hosts.
@@ -2413,6 +2420,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-180 · A stream that fails during `for await` raises a second, uncaught error that crashes the program
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** The async iterator keeps an `'error'` listener until the stream's deferred `'error'` emit has run, so an error the loop already threw is not raised a second time; a premature `destroy()` without an error ends the loop with `ERR_STREAM_PREMATURE_CLOSE` as in Node. Test: `NTF-180` in `test/needtofix-fixes.test.mjs` runs three failing-stream scripts in Node and in the runtime and compares the output (the program must keep running).
 - **Where:** `o/runtime/worker-runtime.js:1476-1500` (`Readable[Symbol.asyncIterator]`), `:1303-1320` (`streamDestroy` emits `'error'` on a microtask); `:25862-25886` (`kernelUnhandled`)
 - **What:** When `_read()` calls `this.destroy(err)`, the iterator sees `destroyed`, throws to the loop and removes its `'error'` listener in `finally`. Then the deferred `'error'` emit runs with no listener and throws.
 - **Evidence:** In `new Readable({ read() { this.destroy(new Error('boom')) } })`, the `for await` with `try/catch` printed `caught boom` in both Node and the runtime. The runtime then also raised an uncaught `boom` from the emitter. In the browser, `self.onerror` → `kernelUnhandled` turns that into a crash report and exit code 1.
@@ -2431,6 +2439,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-182 · `process.nextTick` runs after promise callbacks that were already queued
 - **Severity:** S3 · **Category:** COMP
+- **Status:** **fixed (session 7), duplicate of NTF-223.** `process.nextTick` now has its own queue that runs before promise jobs; `Promise.resolve().then(A); process.nextTick(B)` prints `B, A` as in Node. Covered by the `NTF-223` test in `test/needtofix-fixes.test.mjs`.
 - **Where:** `o/runtime/worker-runtime.js:2634` (`nextTick:(f,...a)=>queueMicrotask(()=>f(...a))`)
 - **Evidence:** `Promise.resolve().then(A); process.nextTick(B)` runs `B,A` in Node and `A,B` in the runtime.
 - **Why it matters:** Node drains the nextTick queue before the promise microtask queue. Libraries rely on that order: stream state machines, `EventEmitter`-based clients that emit `'error'` on the next tick after a rejected promise, and test runners' ordering assertions. The difference produces rare, hard-to-reproduce ordering bugs, and it isn't documented next to the ALS limitation in `GUIDE.md:606-612`.
@@ -2445,6 +2454,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-184 · The WebAssembly compile cache can return the wrong module for a same-length binary
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** `__wasmCacheKey` hashes every byte (two independent 32-bit lanes over 32-bit words and the unaligned tail, seeded with the length), so any changed byte changes the key. It costs a few milliseconds per MiB, far less than compiling the module again. Test: `NTF-184` in `test/needtofix-fixes.test.mjs` (the audit's bytes 1 and 50,001, the last byte, an unaligned view, an equal copy).
 - **Where:** `o/runtime/worker-runtime.js:160-170` (`__wasmCacheKey`), `:229-244` (`__cachedWasmCompile`)
 - **What:** The key is the length, two 32-bit hashes over **at most about 4,096 sampled bytes** (step `floor(len/4096)`), and the first and last bytes. Any change in the bytes that aren't sampled keeps the key.
 - **Evidence:** The key function was extracted and run on its own. On a 100,000-byte buffer (step 24), changing bytes 1 and 50,001 produced the **same key** (`true`).
@@ -2475,6 +2485,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-186 · The built-in `typescript` fallback caches by length and two characters, never finds `tsconfig.json`, and sometimes returns a Promise
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** The fallback was rebuilt: `transpile()` and `transpileModule()` are always synchronous (a string and `{ outputText, diagnostics, sourceMapText }`); JSX, which needs esbuild, throws `ERR_WEBNODER_TYPESCRIPT_FALLBACK` there and is available through the WebNoder extension `await ts.transpileAsync()`. The cache key is a full-source hash plus the options, `tsconfig.json` is found by walking up from the file (`/project/src/tsconfig.json`, then `/project/tsconfig.json`, …), `version` is `0.0.0-webnoder-fallback` and the never-working `compile` was removed. The heuristic type stripper (which also produced invalid JavaScript for generic arrows, `<T>x` casts, overloads, `abstract`/`declare` members and more) was replaced with a real TypeScript eraser: a tokenizer and recursive-descent parser that blanks types in place (lines and columns are kept, so stack traces point at the source) and emits what tsc emits for enums, namespaces, parameter properties, `import x = require()`, `export =` and legacy decorators (`__decorate`/`__param` are now emitted per module instead of being global). Measured: 1,593 of 1,637 real-world `.ts` files are token-identical to `tsc` output after normalising whitespace, the rest differ only in type-only re-exports that need type information; 1,866 of 1,866 plain JavaScript files pass through unchanged; about 11 MB/s. Constructs it cannot erase faithfully (for example decorators on class expressions) throw `ERR_WEBNODER_TYPESCRIPT_FALLBACK` with the position. Tests: two `NTF-186` tests in `test/needtofix-fixes.test.mjs` (the API contract, and 16 programs run against `typescript`'s own output).
 - **Where:** `o/runtime/worker-runtime.js:8378-8386` (`__tsCacheKey`), `:8388-8410` (`__readTsconfig`), `:8415-8421` (`typescriptTranspile`), `:8565` (`version: '5.0.0'`); used when no `typescript` package is installed (`:17212`, `:17247`)
 - **What:**
   - **Cache key:** the length, the option strings and `charCodeAt(0)` + `charCodeAt(last)`. Two different sources with the same length and the same first and last characters share an entry, so editing `count + 1` to `count + 2` in a `.tsx` file returns the previous output. Seen by reading the code; esbuild isn't available in the test harness, so this wasn't reproduced.
@@ -2538,6 +2549,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-192 · `crypto.randomUUID()` silently falls back to `Math.random`, against the runtime's own stated rule
 - **Severity:** S4 · **Category:** SEC
+- **Status:** **fixed (session 7).** `crypto.randomUUID()` (and `webcrypto.randomUUID()`) uses the platform `crypto.randomUUID` or `getRandomValues`; without a CSPRNG it throws `ENOTSUP` like `randomBytes`. The time/counter generator is now used only for internal session identifiers. Tests: `test/degraded-browser.test.mjs` (no CSPRNG → `ENOTSUP`) and `NTF-192` in `test/needtofix-fixes.test.mjs` (200 valid, unique v4 UUIDs).
 - **Where:** `o/runtime/worker-runtime.js:348-352` (comment: "never a silent Math.random"), `:644-653` (`runtimeUUID`); exposed as `crypto.randomUUID` (`CRYPTO.randomUUID: runtimeUUID`, `:4447`)
 - **What:** When there is no CSPRNG, user calls to `crypto.randomUUID()` get a UUID made from `Date.now()` and a `Math.random()`-seeded LCG. The low byte of an LCG modulo `2^32` repeats every 256 steps. The comment calls these "session identifiers, not secrets", but the same function backs the public API.
 - **Why it matters:** Applications use `randomUUID()` for session IDs, CSRF tokens and password-reset links. `randomBytes` correctly throws `ENOTSUP` in this environment, and `randomUUID` should do the same, as the comment at line 352 promises.
@@ -2582,6 +2594,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-198 · A text file that starts with `__WEBNODER_WASM64__:` is read back as decoded base64
 - **Severity:** S4 · **Category:** BUG
+- **Status:** **fixed (session 7).** See NTF-094: text that starts with `__WEBNODER_WASM64__:` is stored as a binary record of its bytes by every runtime and SDK writer, so `readFileSync(path, 'utf8')` and the SDK `readFile()` return it unchanged. Tests: `NTF-094/198` in `test/needtofix-fixes.test.mjs` (runtime fs, shell, piped stdin, kernel `writeFile`/`readFile`/`readFileBytes`, and the wire record).
 - **Where:** `o/runtime/worker-runtime.js:2115` (`unpackFileData`), used by `readFileSync` (`:2367`, `:2371`)
 - **What:** The storage marker for binary files is checked on the **content**, not on a separate flag. A user file whose text begins with that prefix (a test fixture, documentation about WebNoder, or this audit file quoted in a project) is returned as the base64-decoded bytes of the rest.
 - **Why it matters:** This is a rare collision, but it silently corrupts data. Binary records should be marked out of band, for example with an `entry.b = true` field.
@@ -2706,6 +2719,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-208 · GCM `setAuthTag()` accepts a 1-byte tag; the error only comes from `final()`
 - **Severity:** S4 · **Category:** BUG / SEC
+- **Status:** **fixed (session 7).** `setAuthTag()` rejects lengths other than 4, 8 and 12–16 bytes (or other than `authTagLength` when it was given) with `TypeError ERR_CRYPTO_INVALID_AUTH_TAG`, and a second call with `ERR_CRYPTO_INVALID_STATE`, as in Node 22; `createCipheriv` validates `authTagLength`. Test: `NTF-208` in `test/needtofix-fixes.test.mjs` runs the same script in Node and in the runtime and compares the output.
 - **Where:** `o/runtime/worker-runtime.js:13351` (`setAuthTag`)
 - **What:** Node rejects tags that aren't 4, 8 or 12–16 bytes at `setAuthTag()` with `ERR_CRYPTO_INVALID_AUTH_TAG` (unless `authTagLength` is given). The runtime accepts any length and fails later at `final()` with `ERR_OSSL_BAD_DECRYPT`.
 - **Why it matters:** Code that validates tag length by catching the `setAuthTag` error never sees it, and short tags are a known GCM forgery risk. The final check still fails, so no forged data is accepted, but the error and its timing differ from Node.
@@ -2723,12 +2737,14 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-210 · `npm uninstall` removes the dependency from package.json but leaves the package in node_modules
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** Every `npm install` (and so `npm uninstall`, which reinstalls) ends with a prune step: installed packages the resolved plan no longer contains are deleted, and an `@scope` folder goes with its last package, as npm does. Only folders carrying the installer's `.webnoder-package.json` receipt are removed, so hand-made folders are left alone. The CLI prints `Removed N package(s) that are no longer needed.` Test: `NTF-210/211` in `test/needtofix-fixes.test.mjs`.
 - **Where:** `o/runtime/worker-runtime.js:25295-25303` (uninstall edits `package.json`, then runs `npmInstall([])`); the installer has no prune step (no `prune`/extraneous removal anywhere; `npm ls` only *reports* extraneous trees at `:25084-25090`).
 - **Evidence:** With `lodash` declared and installed, `npm uninstall lodash; ls node_modules` still listed `lodash/`, and `node_modules/lodash/package.json` was still in the file system. Real npm deletes the folder and its now-unused dependencies.
 - **Why it matters:** `require('lodash')` keeps working after the uninstall, so a missing dependency is hidden until the project runs somewhere else (CI, production). Removed packages also keep counting against the workspace quota and the dependency checkpoint.
 
 #### NTF-211 · Runtime API (`api.js`): `npm.uninstall('pkg')` splits the name into letters, and `spawn()` causes an unhandled rejection
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** `npm.uninstall()` accepts one name or an array; `spawn()` marks its `done` promise as handled (awaiting `done` still rejects) and turns a synchronous failure into a `WebNoderAPIError`; `exists`, `watch`, `serve` and asynchronous `http.serve` handler rejections go through the same error normaliser. Test: `NTF-210/211` in `test/needtofix-fixes.test.mjs`.
 - **Where:** `o/runtime/worker-runtime.js:18661` (`uninstall: names => runNpm(['uninstall', ...names])`), `o/runtime/api.js:127-139` (`spawn` creates the `done` promise eagerly), `:261-266` (`exists`), `:287-292` (`watch`), `:307-312` (`serve`).
 - **What:**
   - The public method is `npm.uninstall(name)` (one string). The implementation spreads it, so `uninstall('lodash')` runs `npm uninstall l o d a s h`. In the probe, lodash stayed in `package.json` and on disk.

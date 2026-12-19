@@ -74,14 +74,16 @@ test('a missing CSPRNG is an honest ENOTSUP, never silent Math.random', async ()
     catch (error) { collected.randomBytes = [error.code, /crypto\\.getRandomValues/.test(error.message)]; }
     try { require('crypto').randomUUID(); collected.generated = 'ok'; }
     catch (error) { collected.generated = error.code; }
+    try { require('crypto').webcrypto.randomUUID(); collected.webcrypto = 'ok'; }
+    catch (error) { collected.webcrypto = error.code; }
     try { require('crypto').randomInt(1, 10); } catch (error) { collected.randomInt = error.code; }
-    collected.uuid = typeof require('crypto').randomUUID();
     return collected;
   })()`);
   assert.deepEqual(result.randomBytes, ['ENOTSUP', true], 'the error names the missing API');
-  // randomUUID falls back to a time/counter identifier: ids must keep working.
-  assert.equal(result.generated, 'ok');
-  assert.equal(result.uuid, 'string');
+  // randomUUID backs session ids, CSRF tokens and reset links: no CSPRNG, no
+  // UUID (NTF-192), exactly like randomBytes.
+  assert.equal(result.generated, 'ENOTSUP');
+  assert.equal(result.webcrypto, 'ENOTSUP');
   assert.equal(result.randomInt, 'ENOTSUP');
 });
 

@@ -316,6 +316,38 @@ package from the registry before it was fixed:
   touch `fs`/`path`, so `require('typescript')` silently degraded to a version-only
   stub and `createProgram()` crashed. Node defines no `process.browser`; the
   runtime no longer does either, and typescript 5.9.3 compiles.
+- **The built-in `typescript` fallback answered differently from TypeScript.**
+  Without an installed `typescript`, `require('typescript')` returns a small
+  fallback. `transpile()` returned a Promise, its cache keyed on the source
+  length plus two characters (so an edit could return stale output), `<T>`
+  generics were mistaken for JSX, and the character-level stripper produced
+  invalid JavaScript for generic arrows, `new Map<K, V>()`, overloads, `<T>x`
+  assertions, function-type annotations and type-only exports. The fallback
+  now behaves like the real API: `transpile()` returns a string and
+  `transpileModule()` returns `{ outputText, diagnostics, sourceMapText }`,
+  both synchronously. Types are erased by a parser that keeps every line and
+  column where it was. Enums, namespaces, parameter properties,
+  auto-accessors, `import x = require()` and legacy class decorators
+  (`experimentalDecorators`, emitted as `__decorate`/`__param`) are emitted
+  the way tsc does. Its output matches tsc's on 1,593 of 1,637 real source
+  files (rxjs, immer, zod, effect); the other 44 differ only in equivalent
+  enum/namespace form. JSX needs esbuild, which has no synchronous API here,
+  so it throws `ERR_WEBNODER_TYPESCRIPT_FALLBACK` (await the WebNoder extension
+  `transpileAsync()` instead). Anything else the fallback cannot erase
+  faithfully throws the same code instead of emitting wrong JavaScript. Its
+  version is `0.0.0-webnoder-fallback`, so `>=4` version checks fail and tools
+  that need the real compiler say so. Run `npm install typescript` for type
+  checking, `createProgram()` or `compile`.
+- **`crypto` GCM accepted any authentication tag.** `setAuthTag()` took tags of
+  any length, could be called twice, existed on a `Cipher`, and ignored
+  `authTagLength`. Like Node, it now rejects lengths other than 4, 8 and 12–16
+  bytes (`ERR_CRYPTO_INVALID_AUTH_TAG`), rejects a second call
+  (`ERR_CRYPTO_INVALID_STATE`), and honours `authTagLength` on both sides.
+  `crypto.randomUUID()` throws `ENOTSUP` instead of falling back to
+  `Math.random()` when the browser has no secure random source.
+- **`npm install` left removed dependencies behind.** It now prunes packages
+  that are no longer in the tree, as npm does. It only removes packages it
+  installed itself (marked by a `.webnoder-package.json` receipt).
 - **`fs.glob`/`globSync` were missing and `path.matchesGlob` mishandled `**`** —
   `src/**/*.js` did not match `src/a.js` (a globstar segment must match zero
   directories). `fs.glob`, `fs.globSync`, `fs.exists`, `fchmod`, `fchown`,

@@ -21,7 +21,7 @@
  *   shell(line, opts?)                 -> { code, stdout, stderr }
  *   run(command, opts?)                -> number (exit code)
  *   npm.install(opts?) / npm.run(script, args?) / npm.view(name)
- *   npm.ls() / npm.uninstall(name) / npm.exec(cmd, args?)
+ *   npm.ls() / npm.uninstall(name | names) / npm.exec(cmd, args?)
  *   fs.readFile / writeFile / readdir / stat / exists / remove / mkdir / watch
  *   http.request(opts)                 -> { status, headers, body }
  *   http.serve(handler, opts?)         -> { port, url, close() }
@@ -126,13 +126,21 @@
      * shape (stdout/stderr streams, write, kill, on) plus done/wait promises. */
     api.spawn = function spawnProcess(command, args, opts) {
       validateCommand(command);
-      var child = spawn(toArgv(command, args), opts || {});
+      var child;
+      try {
+        child = spawn(toArgv(command, args), opts || {});
+      } catch (failure) {
+        throw normalizeError(failure, { command: toArgv(command, args).join(' ') });
+      }
       var done = new Promise(function (resolve, reject) {
         child.once('error', function (error) { reject(normalizeError(error, { command: toArgv(command, args).join(' ') })); });
         child.once('close', function (code, signal) {
           resolve({ code: code == null ? null : code, signal: signal || null, killed: Boolean(child.killed) });
         });
       });
+      /* A caller who handles child.on('error') and never awaits `done` must
+       * not get an unhandled rejection; awaiting `done` still rejects. */
+      done.catch(function () {});
       Object.defineProperty(child, 'done', { value: done, enumerable: true });
       Object.defineProperty(child, 'wait', { value: function () { return done; }, enumerable: true });
       return child;
@@ -262,7 +270,11 @@
         if (typeof fsImpl.exists !== 'function') {
           throw WebNoderAPIError('fs.exists is not available in this runtime.', { code: 'ERR_API_UNSUPPORTED' });
         }
-        return Boolean(await fsImpl.exists(path));
+        try {
+          return Boolean(await fsImpl.exists(path));
+        } catch (failure) {
+          throw normalizeError(failure, { command: 'exists ' + path });
+        }
       },
       remove: async function remove(path) {
         if (typeof fsImpl.remove !== 'function') {
@@ -288,7 +300,11 @@
         if (typeof fsImpl.watch !== 'function') {
           throw WebNoderAPIError('fs.watch is not available in this runtime.', { code: 'ERR_API_UNSUPPORTED' });
         }
-        return fsImpl.watch(path, handler);
+        try {
+          return fsImpl.watch(path, handler);
+        } catch (failure) {
+          throw normalizeError(failure, { command: 'watch ' + path });
+        }
       },
     };
 
@@ -308,7 +324,15 @@
         if (typeof httpImpl.serve !== 'function') {
           throw WebNoderAPIError('http.serve is not available in this runtime.', { code: 'ERR_API_UNSUPPORTED' });
         }
-        return httpImpl.serve(handler, opts || {});
+        var started;
+        try {
+          started = httpImpl.serve(handler, opts || {});
+        } catch (failure) {
+          throw normalizeError(failure);
+        }
+        return started && typeof started.then === 'function'
+          ? started.then(null, function (failure) { throw normalizeError(failure); })
+          : started;
       },
     };
 

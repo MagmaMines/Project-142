@@ -71,6 +71,38 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 
 ### Runtime
 
+- **Breaking:** the built-in `typescript` fallback (used when no `typescript`
+  package is installed) is rebuilt. `transpile()`/`transpileModule()` are
+  always synchronous; JSX throws `ERR_WEBNODER_TYPESCRIPT_FALLBACK` there and
+  is available through `await ts.transpileAsync()`. `version` is
+  `0.0.0-webnoder-fallback` and `compile` is gone. The cache key covers the
+  whole source and `tsconfig.json` is found in parent directories.
+- `.ts` files run through a real TypeScript eraser instead of the heuristic
+  type stripper. Lines and columns are kept, and the output matches `tsc` for
+  enums, namespaces, parameter properties, `import x = require()`,
+  `export =` and legacy decorators. Constructs that need the real compiler
+  fail with `ERR_WEBNODER_TYPESCRIPT_FALLBACK` and a position.
+  **Breaking:** the global `__decorate`/`__param` helpers are gone; each module
+  that uses decorators gets its own.
+- **Breaking (matches npm):** `npm install` and `npm uninstall` delete installed
+  packages the resolved tree no longer contains (empty `@scope` folders too).
+  Folders without the installer's receipt are kept.
+- **Breaking (security):** without a CSPRNG, `crypto.randomUUID()` throws
+  `ENOTSUP` like `randomBytes` instead of falling back to `Math.random`.
+- **Breaking (matches Node):** GCM `setAuthTag()` rejects invalid tag lengths
+  with `ERR_CRYPTO_INVALID_AUTH_TAG` and a second call with
+  `ERR_CRYPTO_INVALID_STATE`.
+- A stream that fails during `for await` no longer raises a second, uncaught
+  error after the loop has caught the first.
+- The WebAssembly compile cache hashes every byte, so a same-size rebuild is
+  never served the old module.
+- Text that begins with `__WEBNODER_WASM64__:` is stored as bytes by every
+  writer (fs, shell redirection, piped stdin, SDK `writeFile`) and reads back
+  unchanged.
+- Runtime API: `npm.uninstall()` accepts one name or an array; `spawn()` no
+  longer causes an unhandled rejection when only `child.on('error')` is used;
+  `exists`, `watch`, `serve` and synchronous `spawn` failures are
+  `WebNoderAPIError`s.
 - A pull-based `Readable` with `setEncoding()` no longer stalls when a chunk
   ends inside a multi-byte character; the stream asks for more data.
 - **Breaking (matches Node):** package `exports` are authoritative. A subpath
@@ -119,6 +151,8 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 
 ### SDK behaviour changes
 
+- **Breaking:** `run()` reports a missing exit code as `1` (`128 + n` for a
+  process stopped by signal `n`) instead of `0`.
 - **Breaking: calls on a stopped kernel fail at once.** After `stop()`, or
   before `start()` with `autostart: false`, `run`, `kill`, `http`, `httpJson`,
   `waitForServer`, `writeFile`, `removeFile`, `setFiles` and

@@ -157,17 +157,29 @@ if (typeof TextDecoder === 'function' && typeof TextDecoder.prototype.decode ===
 }
 // Bounded WebAssembly.Module compilation cache keyed by byteLength + 64-bit hash
 // so WASI/Rolldown/OxC worker pools reuse compiled modules instead of recompiling.
+// The hash covers every byte (NTF-184: a sampled hash returned the previous
+// module after a same-size rebuild). Hashing is a few ms per MiB, far less than
+// compiling the module again.
 const __wasmModuleCache = new Map();
 function __wasmCacheKey(bytes) {
   const len = bytes.byteLength >>> 0;
-  let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
-  const step = Math.max(1, Math.floor(len / 4096));
-  for (let i = 0; i < len; i += step) {
-    const b = bytes[i];
-    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (b + (i & 255)), 0x85ebca6b) >>> 0;
+  let h1 = 0x811c9dc5 ^ len, h2 = 0x9e3779b9 ^ len;
+  const words = len >>> 2;
+  const aligned = (bytes.byteOffset & 3) === 0;
+  const view = aligned ? new Uint32Array(bytes.buffer, bytes.byteOffset, words) : null;
+  for (let i = 0; i < words; i++) {
+    const w = view ? view[i] : (bytes[i * 4] | (bytes[i * 4 + 1] << 8) | (bytes[i * 4 + 2] << 16) | (bytes[i * 4 + 3] << 24));
+    h1 = Math.imul(h1 ^ w, 0x01000193);
+    h1 ^= h1 >>> 15;
+    h2 = Math.imul((h2 << 13 | h2 >>> 19) ^ w, 0x85ebca6b) + 0xe6546b64 | 0;
   }
-  return len + ':' + h1.toString(16) + ':' + h2.toString(16) + ':' + (len ? bytes[0] : 0) + ':' + (len ? bytes[len - 1] : 0);
+  for (let i = words * 4; i < len; i++) {
+    h1 = Math.imul(h1 ^ bytes[i], 0x01000193);
+    h2 = Math.imul(h2 ^ (bytes[i] + i), 0x85ebca6b);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 0x7feb352d); h1 ^= h1 >>> 15;
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 0x846ca68b); h2 ^= h2 >>> 16;
+  return len + ':' + (h1 >>> 0).toString(16) + ':' + (h2 >>> 0).toString(16);
 }
 /* Host promises that resolve on engine work no handle registry sees (async
  * WebAssembly compilation above all). Node keeps the loop alive for these;
@@ -1367,12 +1379,19 @@ class Readable extends Stream {
         const value=this.destroyed?null:this.read();
         if(value!==null){yield value;continue;}
         if(this._ended&&!this._buf.length){ended=true;break;}
+        /* destroy(err) emits 'error' and 'close' a tick later; like Node, wait
+         * for them instead of throwing first and leaving that deferred 'error'
+         * with no listener (NTF-180). */
+        if(this.destroyed&&!error&&!this._closeEmitted&&!this._emitCloseOff&&!this._errorEmitted){await new Promise(resolve=>{wake=resolve;});continue;}
         if(this.destroyed){if(error)throw error;if(this._errored||this.errored)throw (this._errored||this.errored);throw Object.assign(new Error('Premature close'),{code:'ERR_STREAM_PREMATURE_CLOSE'});}
         await new Promise(resolve=>{wake=resolve;});
       }
     }catch(e){failed=true;throw e;}
     finally{
       this.removeListener('readable',notify);this.removeListener('end',notify);this.removeListener('close',notify);this.removeListener('error',onError);
+      /* The loop already threw this stream's error: an 'error' event still on
+       * its way must not crash the program a second time (NTF-180). */
+      if(failed&&!this._errorEmitted&&(this._errored||this.errored))this.once('error',()=>{});
       /* Node (createAsyncIterator): a consumer that stops early destroys the
        * stream; a stream that ended or failed is destroyed only when it is
        * autoDestroy (got's Request is not, and reads on after toArray()). */
@@ -1994,6 +2013,10 @@ function watchFs(p,options,callback){if(typeof options==='function'){callback=op
 function watchFile(p,options,listener){if(typeof options==='function'){listener=options;options={};}p=resolve(p);let curr;try{curr=statOf(p);}catch(e){curr={size:0,mtimeMs:0};}const item={listener,prev:curr,entrySeq};if(!fsWatchFile.has(p))fsWatchFile.set(p,new Set());fsWatchFile.get(p).add(item);return item;}
 function unwatchFile(p,listener){p=resolve(p);const s=fsWatchFile.get(p);if(!s)return;for(const x of [...s])if(!listener||x.listener===listener)s.delete(x);if(!s.size)fsWatchFile.delete(p);}
 function unpackFileData(c){ const p='__WEBNODER_WASM64__:'; return typeof c==='string'&&c.startsWith(p)?Buffer.from(c.slice(p.length),'base64'):c; }
+/* Binary records travel as '__WEBNODER_WASM64__:' + base64. Text that itself
+ * begins with that marker is kept as its UTF-8 bytes, so it is never decoded
+ * as base64 on read, sync or restore (NTF-094/198). */
+function packTextContent(c){ return typeof c==='string'&&c.startsWith('__WEBNODER_WASM64__:')?Buffer.from(c,'utf8'):c; }
 function wasmCompanion(p){if(String(p).endsWith('.node')){for(const q of [p+'.wasm',p.slice(0,-5)+'.wasm'])if(FS[q]&&!FS[q].d)return q;}return null;}
 /* A browser cannot execute .node binaries. Where the ecosystem ships a
  * JavaScript/WASM build of the *same* package, requiring the native binding
@@ -2360,7 +2383,7 @@ function writeFileSync(p,data,options){
   p=resolve(p);if(FS[p]?.d)throw fsError('EISDIR','open',p);
   if(!FS[dirname(p)]?.d){let up=dirname(p);while(up!=='/'&&!FS[up])up=dirname(up);throw fsError(FS[up]&&!FS[up].d?'ENOTDIR':'ENOENT','open',p);}
   const encoding=typeof options==='string'?options:options?.encoding;
-  const content=typeof data==='string'&&(!encoding||/^utf-?8$/i.test(encoding))?data:typeof data==='string'?Buffer.from(data,encoding):Buffer.from(data);
+  const content=typeof data==='string'&&(!encoding||/^utf-?8$/i.test(encoding))?packTextContent(data):typeof data==='string'?Buffer.from(data,encoding):Buffer.from(data);
   const entry={c:content,m:Date.now()};const size=contentSize(entry);
   if(size>LIMITS.perFile){const e=new Error(quotaMessage('Virtual file is larger than the per-file limit'));e.code='ENOSPC';e.errno=-28;e.syscall='write';e.path=p;throw e;}
   if(!p.startsWith('/.webnoder/')){
@@ -4362,7 +4385,17 @@ function syncDigest(algo,data,opts){
 /** True when syncDigest() knows the algorithm (probed on empty input, so the supported set has one definition). */
 function digestSupported(algo){try{syncDigest(algo,new Uint8Array(0));return true;}catch(error){return !(error&&error.code==='ERR_CRYPTO_INVALID_DIGEST');}}
 function encodeDigest(bytes,enc){if(!enc)return Buffer.from(bytes);if(enc==='hex')return Buffer.from(bytes).toString('hex');if(enc==='base64'||enc==='base64url')return Buffer.from(bytes).toString(enc);if(enc==='latin1'||enc==='binary')return Buffer.from(bytes).toString(enc);return Buffer.from(bytes).toString(enc);}
-const CRYPTO={randomUUID:runtimeUUID,randomBytes:(n,cb)=>{if(!Number.isInteger(n)||n<0||n>16*1024*1024)throw new RangeError('randomBytes size must be 0..16 MiB');const b=Buffer.alloc(n);for(let i=0;i<n;i+=65536)secureRandomBytes(b.subarray(i,Math.min(n,i+65536)));if(cb)queueMicrotask(()=>cb(null,b));return b;},getRandomValues:v=>secureRandomBytes(v),webcrypto:{subtle:browserSubtle,getRandomValues:v=>secureRandomBytes(v),randomUUID:runtimeUUID},
+/* crypto.randomUUID() for user code needs a CSPRNG, like randomBytes: the
+ * time-and-LCG fallback in runtimeUUID is for internal session ids only
+ * (NTF-192). */
+function publicRandomUUID(){
+  if(browserCrypto&&typeof browserCrypto.randomUUID==='function')return browserCrypto.randomUUID();
+  const b=new Uint8Array(16);secureRandomBytes(b);
+  b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;
+  const h=[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
+  return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
+}
+const CRYPTO={randomUUID:publicRandomUUID,randomBytes:(n,cb)=>{if(!Number.isInteger(n)||n<0||n>16*1024*1024)throw new RangeError('randomBytes size must be 0..16 MiB');const b=Buffer.alloc(n);for(let i=0;i<n;i+=65536)secureRandomBytes(b.subarray(i,Math.min(n,i+65536)));if(cb)queueMicrotask(()=>cb(null,b));return b;},getRandomValues:v=>secureRandomBytes(v),webcrypto:{subtle:browserSubtle,getRandomValues:v=>secureRandomBytes(v),randomUUID:publicRandomUUID},
   createHash:(algo,opts)=>{validateHashOptions(algo,opts);const parts=[];let done=false;const h={update(d,enc){if(done)throw new Error('Digest already called');parts.push(typeof d==='string'?Buffer.from(d,enc):Buffer.from(d));return h;},digest(enc){if(done)throw new Error('Digest already called');done=true;return encodeDigest(syncDigest(algo,Buffer.concat(parts),opts),enc);}};return h;},
   createHmac:(algo,key)=>{const block=hmacBlockSize(algo);let k=Buffer.from(key);if(k.length>block)k=syncDigest(algo,k);const i=Buffer.alloc(block,0x36),o=Buffer.alloc(block,0x5c);for(let n=0;n<k.length;n++){i[n]^=k[n];o[n]^=k[n];}const parts=[];const h={update(d,enc){parts.push(typeof d==='string'?Buffer.from(d,enc):Buffer.from(d));return h;},digest(enc){const inner=syncDigest(algo,Buffer.concat([i,...parts])),result=syncDigest(algo,Buffer.concat([o,inner]));return encodeDigest(result,enc);}};return h;},
   subtle:browserSubtle,timingSafeEqual:(a,b)=>{a=Buffer.from(a);b=Buffer.from(b);if(a.length!==b.length)throw Object.assign(new RangeError('Input buffers must have the same byte length'),{code:'ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH'});let x=0;for(let i=0;i<a.length;i++)x|=a[i]^b[i];return x===0;}};
@@ -8278,18 +8311,14 @@ function formatShellLine(line) {
 }
 
 /**
- * TypeScript transpiler for the worker runtime.
+ * The built-in `typescript` fallback, served when no real compiler is installed.
  *
- * Detects JSX/TSX syntax and routes through esbuild-wasm (battle-tested
- * JSX/TSX transformer). Pure TS without JSX uses the built-in stripTypes
- * tokenizer, which is faster and has no async overhead.
- *
- * Mirrors NodePod's approach: esbuild-wasm for all TSX/JSX, with a
- * per-module transform cache, tsconfig.json reading for JSX config,
- * automatic runtime support, and sourcemaps.
- *
- * Returns a string for pure TS, or a Promise<string> when esbuild is used
- * (JSX/TSX path). Callers should await the result to cover both paths.
+ * transpile()/transpileModule() are synchronous like TypeScript's and erase
+ * types with the parser-based stripTypes (tsEraseTypes). JSX/TSX needs
+ * esbuild-wasm, which is asynchronous here, so the synchronous calls throw
+ * ERR_WEBNODER_TYPESCRIPT_FALLBACK for it and transpileAsync() (a WebNoder
+ * extension) compiles it, with a per-module cache, tsconfig.json JSX settings
+ * and the automatic runtime when React 17+ is installed.
  */
 // Per-module transform cache: key = src hash + options signature
 const __tsTransformCache = new Map();
@@ -8301,19 +8330,23 @@ function __tsCacheKey(src, options) {
   const format = (options && options.format) || '';
   const target = (options && options.target) || '';
   const sourcemap = (options && options.sourcemap) ? 'sm' : '';
-  return src.length + ':' + loader + ':' + filename + ':' + jsx + ':' + format + ':' + target + ':' + sourcemap + ':' + src.charCodeAt(0) + src.charCodeAt(src.length - 1 || 0);
+  const factories = (options && [options.jsxFactory, options.jsxFragmentFactory, options.jsxImportSource].join(',')) || '';
+  /* The whole source is part of the key (NTF-186: length plus two characters
+   * returned the previous output after editing `count + 1` to `count + 2`). */
+  return [loader, filename, jsx, format, target, sourcemap, factories].join(':') + '\0' + src;
 }
 
 function __readTsconfig(filename) {
   if (!filename) return {};
   // Walk up from the file's directory looking for tsconfig.json
   const dir = filename.substring(0, filename.lastIndexOf('/')) || '/';
-  const paths = [dir + 'tsconfig.json'];
+  const inDir = d => (d.endsWith('/') ? d : d + '/') + 'tsconfig.json';
+  const paths = [inDir(dir)];
   let cur = dir;
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 32; i++) {
     if (cur === '/' || cur === '') break;
     cur = cur.substring(0, cur.lastIndexOf('/')) || '/';
-    paths.push(cur + 'tsconfig.json');
+    paths.push(inDir(cur));
   }
   for (const p of paths) {
     try {
@@ -8331,13 +8364,41 @@ function __readTsconfig(filename) {
   return {};
 }
 
-function typescriptTranspile(src, options) {
-  options = options || {};
-  // Quick check: does the source contain JSX/TSX syntax?
-  // Matches <Tag, </Tag, <>, and <Tag/>
-  const hasJSX = /<[A-Za-z_$][\w$.\-]*[\s/>]/.test(src) || /<>/.test(src) || /<\/[A-Za-z_$][\w$.\-]*/.test(src);
-  if (!hasJSX) return stripTypes(src);
-  return typescriptTranspileAsync(src, options);
+/* Like TypeScript itself, JSX is only parsed when the file name (.tsx/.jsx)
+ * or the options ask for it; guessing from `<…>` mistook generics such as
+ * `Array<number>` for JSX (NTF-186). */
+function typescriptWantsJsx(options) {
+  const filename = String(options.filename || '');
+  if (/\.[jt]sx$/i.test(filename)) return true;
+  if (options.loader === 'tsx' || options.loader === 'jsx') return true;
+  return false;
+}
+function typescriptFallbackJsxError() {
+  return Object.assign(new Error("The built-in TypeScript fallback compiles JSX/TSX only asynchronously. Install the real compiler (npm install typescript) or await require('typescript').transpileAsync(source, options)."), { code: 'ERR_WEBNODER_TYPESCRIPT_FALLBACK' });
+}
+/* The fallback answers the way typescript does: transpile() returns a string,
+ * synchronously. JSX needs esbuild, which has no synchronous API here, so it
+ * throws a coded error instead of returning a Promise (NTF-186). */
+function typescriptTranspile(src, compilerOptions, fileName) {
+  const options = typescriptFallbackOptions(compilerOptions, fileName);
+  if (typescriptWantsJsx(options)) throw typescriptFallbackJsxError();
+  return stripTypes(String(src));
+}
+/* Accepts both this runtime's own option shape and typescript's
+ * CompilerOptions (jsx as a number or a name, module, sourceMap, jsxFactory…). */
+function typescriptFallbackOptions(compilerOptions, fileName) {
+  const co = compilerOptions && typeof compilerOptions === 'object' ? compilerOptions : {};
+  const jsxSetting = typeof co.jsx === 'string' ? co.jsx.toLowerCase() : co.jsx;
+  const filename = fileName || co.filename || co.fileName || '';
+  const options = { filename, loader: co.loader, format: co.format, target: co.target, sourcemap: !!(co.sourcemap || co.sourceMap) };
+  if (jsxSetting !== undefined && jsxSetting !== null && jsxSetting !== 0 && jsxSetting !== 'none' && !options.loader && !/\.[jt]sx?$/i.test(filename)) options.loader = 'tsx';
+  if (typeof co.jsx === 'string' && /^(automatic|transform|preserve)$/.test(co.jsx)) options.jsx = co.jsx;
+  else if (jsxSetting === 4 || jsxSetting === 5 || jsxSetting === 'react-jsx' || jsxSetting === 'react-jsxdev') options.jsx = 'automatic';
+  else if (jsxSetting === 1 || jsxSetting === 'preserve') options.jsx = 'preserve';
+  else if (jsxSetting !== undefined) options.jsx = 'transform';
+  if (!options.format && co.module !== undefined) options.format = co.module === 1 || /^common/i.test(String(co.module)) ? 'cjs' : 'esm';
+  for (const key of ['jsxFactory', 'jsxFragmentFactory', 'jsxImportSource']) if (co[key]) options[key] = co[key];
+  return options;
 }
 
 async function typescriptTranspileAsync(src, options) {
@@ -8365,37 +8426,39 @@ async function typescriptTranspileAsync(src, options) {
       sourcemap: options.sourcemap ? 'inline' : false,
     };
     // Apply tsconfig JSX factory settings
-    if (tscfg.jsxFactory) transformOpts.jsxFactory = tscfg.jsxFactory;
-    if (tscfg.jsxFragmentFactory) transformOpts.jsxFragment = tscfg.jsxFragmentFactory;
-    if (tscfg.jsxImportSource) transformOpts.jsxImportSource = tscfg.jsxImportSource;
+    const jsxFactory = options.jsxFactory || tscfg.jsxFactory, jsxFragment = options.jsxFragmentFactory || tscfg.jsxFragmentFactory, jsxImportSource = options.jsxImportSource || tscfg.jsxImportSource;
+    if (jsxFactory) transformOpts.jsxFactory = jsxFactory;
+    if (jsxFragment) transformOpts.jsxFragment = jsxFragment;
+    if (jsxImportSource) transformOpts.jsxImportSource = jsxImportSource;
     // Defaults for transform mode
-    if (!tscfg.jsxFactory && jsxMode === 'transform') transformOpts.jsxFactory = 'React.createElement';
-    if (!tscfg.jsxFragmentFactory && jsxMode === 'transform') transformOpts.jsxFragment = 'React.Fragment';
+    if (!jsxFactory && jsxMode === 'transform') transformOpts.jsxFactory = 'React.createElement';
+    if (!jsxFragment && jsxMode === 'transform') transformOpts.jsxFragment = 'React.Fragment';
     const result = await esbuild.transform(src, transformOpts);
     const output = result.code || '';
     if (__tsTransformCache.size > 200) __tsTransformCache.clear();
     __tsTransformCache.set(cacheKey, output);
     return output;
   } catch (e) {
+    /* A JSX syntax error must not come back as untransformed source. */
+    if (typescriptWantsJsx(options) || (e && Array.isArray(e.errors) && e.errors.length)) throw e;
     return stripTypes(src);
   }
 }
 
-// TypeScript transpileModule API — same as transpile but accepts the
-// full TypeScript transpile options shape.
+// TypeScript transpileModule API: { outputText, diagnostics, sourceMapText },
+// synchronous like the real compiler (NTF-186).
 function typescriptTranspileModule(input, transpileOptions) {
   transpileOptions = transpileOptions || {};
-  const compilerOptions = transpileOptions.compilerOptions || transpileOptions;
-  const options = {
-    filename: transpileOptions.fileName || compilerOptions.fileName || '',
-    loader: transpileOptions.loader || (compilerOptions.jsx === 2 ? 'tsx' : compilerOptions.jsx === 1 ? 'jsx' : 'ts'),
-    format: compilerOptions.module === 1 ? 'esm' : 'cjs',
-    jsx: compilerOptions.jsx === 2 ? 'automatic' : (compilerOptions.jsx === 1 ? 'transform' : 'transform'),
-    sourcemap: !!compilerOptions.sourceMap,
-  };
-  if (compilerOptions.jsxFactory) options.jsxFactory = compilerOptions.jsxFactory;
-  if (compilerOptions.jsxFragmentFactory) options.jsxFragmentFactory = compilerOptions.jsxFragmentFactory;
-  return typescriptTranspile(input, options);
+  const compilerOptions = transpileOptions.compilerOptions || {};
+  const options = typescriptFallbackOptions(compilerOptions, transpileOptions.fileName);
+  if (typescriptWantsJsx(options)) throw typescriptFallbackJsxError();
+  return { outputText: stripTypes(String(input)), diagnostics: [], sourceMapText: undefined };
+}
+/* WebNoder extension: the asynchronous path, which also compiles JSX/TSX. */
+async function typescriptTranspileAsyncApi(input, compilerOptions, fileName) {
+  const options = typescriptFallbackOptions(compilerOptions, fileName);
+  if (!typescriptWantsJsx(options)) return stripTypes(String(input));
+  return typescriptTranspileAsync(String(input), options);
 }
 
 const CORE = {
@@ -8481,7 +8544,10 @@ const CORE = {
   test: (name, fn) => TEST_MODULE.test(name, fn),
   test_module: TEST_MODULE,
   dws: { get DistributionWorkers() { return DistributionWorkers; }, get DWS_THRESHOLD_BYTES() { return DWS_THRESHOLD_BYTES; } },
-  typescript: { transpile: typescriptTranspile, compile: typescriptTranspile, transpileModule: typescriptTranspileModule, stripTypes: stripTypes, version: '5.0.0' },
+  /* Used only when no typescript package is installed. The version is a
+   * prerelease tag, so semver checks for a real compiler (`>=4`) fail instead
+   * of reaching APIs this fallback lacks (createProgram) (NTF-186). */
+  typescript: { transpile: typescriptTranspile, transpileModule: typescriptTranspileModule, transpileAsync: typescriptTranspileAsyncApi, stripTypes: stripTypes, version: '0.0.0-webnoder-fallback', isWebNoderFallback: true },
 };
 /* ---------- Node compatibility, pass 2 ----------
  * APIs that real frameworks, bundlers and CLIs import at load time. Every entry
@@ -13122,6 +13188,7 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
     return { bits, mode: match[2].toLowerCase(), keyLength: bits / 8 };
   };
   const cipherError = (message, code) => Object.assign(new Error(message), { code });
+  const gcmTagLengthValid = length => Number.isInteger(length) && (length === 4 || length === 8 || (length >= 12 && length <= 16));
   class CipherBase extends Transform {
     constructor(algorithm, key, iv, options = {}, decrypting = false) {
       super();
@@ -13134,6 +13201,14 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
       if (this._key.length !== spec.keyLength) throw cipherError('Invalid key length', 'ERR_CRYPTO_INVALID_KEYLEN');
       this._schedule = AES.expandKey(this._key);
       this._mode = spec.mode;
+      /* GCM tag lengths as Node/OpenSSL accept them: 4, 8 or 12-16 bytes
+       * (NTF-208). With authTagLength the tag must have exactly that length. */
+      this._authTagLength = null;
+      if (spec.mode === 'gcm' && options && options.authTagLength !== undefined) {
+        const length = Number(options.authTagLength);
+        if (!gcmTagLengthValid(length)) throw Object.assign(new TypeError('Invalid authentication tag length: ' + options.authTagLength), { code: 'ERR_CRYPTO_INVALID_AUTH_TAG' });
+        this._authTagLength = length;
+      }
       this._iv = iv === undefined || iv === null ? null : Buffer.from(iv);
       const ivLength = spec.mode === 'ecb' ? 0 : (spec.mode === 'gcm' ? 12 : 16);
       if (spec.mode !== 'ecb' && (!this._iv || this._iv.length !== ivLength)) throw cipherError('Invalid initialization vector', 'ERR_CRYPTO_INVALID_IV');
@@ -13326,8 +13401,9 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
           this._ciphertext = [];
           if (!this._tag) throw cipherError('Auth tag must be set before finalizing a GCM decipher', 'ERR_CRYPTO_INVALID_STATE');
           const expected = this._gcmTag(input);
+          /* A truncated tag authenticates its own length, as in OpenSSL. */
           let difference = 0;
-          for (let i = 0; i < expected.length; i++) difference |= expected[i] ^ (this._tag[i] || 0);
+          for (let i = 0; i < this._tag.length; i++) difference |= expected[i] ^ this._tag[i];
           if (difference !== 0) throw cipherError('Unsupported state or unable to authenticate data', 'ERR_OSSL_BAD_DECRYPT');
           this._gcmCounter = Uint8Array.from(this._j0);
           this._keystream = Buffer.alloc(0);
@@ -13336,6 +13412,7 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
           const ciphertext = Buffer.concat(this._gcmCiphertext);
           this._gcmCiphertext = [];
           this._tag = this._gcmTag(ciphertext);
+          if (this._authTagLength !== null) this._tag = this._tag.subarray(0, this._authTagLength);
           out = Buffer.alloc(0);
         }
         return outputEncoding ? this._emit(out, outputEncoding) + this._flushEmit(outputEncoding) : out;
@@ -13361,7 +13438,15 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
     }
     setAAD(buffer) { this._aad = Buffer.from(buffer); return this; }
     getAuthTag() { if (this._mode !== 'gcm') throw cipherError('getAuthTag() is only valid for GCM ciphers', 'ERR_CRYPTO_INVALID_STATE'); if (!this._tag) throw cipherError('Auth tag is not available before final()', 'ERR_CRYPTO_INVALID_STATE'); return Buffer.from(this._tag); }
-    setAuthTag(tag) { if (this._mode !== 'gcm') throw cipherError('setAuthTag() is only valid for GCM ciphers', 'ERR_CRYPTO_INVALID_STATE'); this._tag = Buffer.from(tag); return this; }
+    setAuthTag(tag) {
+      if (this._mode !== 'gcm') throw cipherError('setAuthTag() is only valid for GCM ciphers', 'ERR_CRYPTO_INVALID_STATE');
+      if (!this._decrypting || this._tagSet) throw cipherError('Invalid state for operation setAuthTag', 'ERR_CRYPTO_INVALID_STATE');
+      const bytes = Buffer.from(tag);
+      if (this._authTagLength !== null ? bytes.length !== this._authTagLength : !gcmTagLengthValid(bytes.length)) {
+        throw Object.assign(new TypeError('Invalid authentication tag length: ' + bytes.length), { code: 'ERR_CRYPTO_INVALID_AUTH_TAG' });
+      }
+      this._tag = bytes; this._tagSet = true; return this;
+    }
     setAutoPadding(autoPadding = true) { this._padding = Boolean(autoPadding); return this; }
     getUpdateSize() { return 16; }
   }
@@ -15397,990 +15482,1244 @@ b: 0x0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e15619395
 
 /* ---------- transforms: JSX + TS-lite + ESM -> CJS ---------- */
 /* Boot checkpoint: the kernel shows the last one reached if a boot stalls (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'eval-4' }); } catch {}
-function stripTypes(src){
-  /* Comprehensive TypeScript -> JavaScript transpiler.
-   * Tokenizes and erases every type-level construct, transpiling runtime
-   * constructs that have JS semantics:
-   *   - Type annotations (var/param/return/class fields)
-   *   - interface / type alias declarations
-   *   - enum / const enum (runtime objects + reverse mappings)
-   *   - namespace / module declarations (inlined)
-   *   - decorators (legacy @expr)
-   *   - parameter properties (constructor(public x: T))
-   *   - generics in call/type positions
-   *   - `as` expressions, non-null `!`
-   *   - `declare`, `abstract`, `readonly`, `override`, access modifiers
-   *   - `import type` / `export type`
-   *   - `satisfies` operator
-   *   - `using` declarations (TS 5.2)
-   *   - definite assignment assertions (`prop!:` in class fields)
-   * Leaves valid, runnable JavaScript. */
-
-  const isIdStart = c => /[A-Za-z_$]/.test(c);
-  const isIdChar = c => /[A-Za-z0-9_$]/.test(c);
-
-  let out = '';
-  let i = 0;
+/* ---- TypeScript type erasure (built-in `typescript` fallback, NTF-186) ----
+ * Removes TypeScript syntax and keeps every other character where it was:
+ * type annotations, type arguments and parameters, `as`/`satisfies`, `!`,
+ * interfaces, type aliases, `declare`, overloads, `abstract`/access modifiers,
+ * `implements` and type-only imports and exports are replaced by spaces, so
+ * line and column numbers stay those of the source. Constructs with runtime
+ * meaning are rewritten the way tsc emits them: enums, namespaces, parameter
+ * properties, auto-accessors, `import x = require()` and `export =`, and
+ * class decorators with tsc's experimentalDecorators semantics (`__decorate`
+ * and `__param`). Imports whose bindings are only used as types are dropped,
+ * as tsc does. Anything it cannot erase faithfully (JSX, decorators on class
+ * expressions or private members, …) throws a SyntaxError with code
+ * ERR_WEBNODER_TYPESCRIPT_FALLBACK instead of emitting wrong JavaScript. */
+class TsEraseError extends SyntaxError {
+  constructor(message, pos) { super(message); this.code = 'ERR_WEBNODER_TYPESCRIPT_FALLBACK'; this.pos = pos; }
+}
+/* Value of a string literal token without eval. */
+function tsEraseStringValue(text) {
+  const body = text.slice(1, -1);
+  return body.replace(/\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|0(?![0-9])|\r\n|[\s\S])/g, (all, e) => {
+    if (e[0] === 'u') return String.fromCodePoint(parseInt(e[1] === '{' ? e.slice(2, -1) : e.slice(1), 16));
+    if (e[0] === 'x') return String.fromCharCode(parseInt(e.slice(1), 16));
+    const simple = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', '0': '\0' };
+    if (e === '\r\n' || e === '\n' || e === '\r' || e === '\u2028' || e === '\u2029') return '';
+    return Object.prototype.hasOwnProperty.call(simple, e) ? simple[e] : e;
+  });
+}
+const TS_ERASE_KEYWORDS_BEFORE_EXPR = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await', 'extends', 'export', 'import', 'default', 'let', 'const', 'var', 'if', 'while', 'for', 'with', 'switch', 'catch', 'finally', 'try', 'break', 'continue', 'debugger', 'function', 'class', 'super_never']);
+function tsEraseTokenize(src) {
+  const tokens = [];
+  const braceStack = [];
+  const idStart = /[\p{ID_Start}$_\\]/u, idPart = /[\p{ID_Continue}$_\u200c\u200d\\]/u;
+  let i = 0, nl = false;
   const n = src.length;
-
-  function skipWs(j) {
-    while (j < n) {
-      const c = src[j];
-      if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { j++; continue; }
-      break;
-    }
-    return j;
-  }
-
-  function skipWsAndComments(j) {
-    while (j < n) {
-      const c = src[j];
-      if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { j++; continue; }
-      if (c === '/' && src[j+1] === '/') { const e = src.indexOf('\n', j); j = e < 0 ? n : e + 1; continue; }
-      if (c === '/' && src[j+1] === '*') { const e = src.indexOf('*/', j); j = e < 0 ? n : e + 2; continue; }
-      break;
-    }
-    return j;
-  }
-
-  function readIdent(j) {
-    if (!isIdStart(src[j])) return '';
-    let k = j;
-    while (k < n && isIdChar(src[k])) k++;
-    return src.slice(j, k);
-  }
-
-  function skipString(j) {
-    const q = src[j];
-    j++;
-    while (j < n) {
-      if (src[j] === '\\') { j += 2; continue; }
-      if (q === '`' && src[j] === '$' && src[j+1] === '{') {
-        let d = 1; j += 2;
-        while (j < n && d) {
-          if (src[j] === '{') d++;
-          else if (src[j] === '}') d--;
-          if (d === 0) break;
-          j++;
-        }
-        continue;
+  const last = () => tokens[tokens.length - 1];
+  const regexAllowed = () => {
+    const t = last();
+    if (!t) return true;
+    if (t.type === 'num' || t.type === 'str' || t.type === 'regex' || t.type === 'tmpl' || t.type === 'tmplTail') return false;
+    if (t.type === 'name') return TS_ERASE_KEYWORDS_BEFORE_EXPR.has(t.value) && t.value !== 'super_never';
+    if (t.type === 'punct') {
+      /* `x! / y`: a `!` glued to an operand is a non-null assertion, so the
+       * slash after it divides. */
+      if (t.value === '!' && tokens.length > 1) {
+        const b = tokens[tokens.length - 2];
+        if (b.end === t.start && (b.type === 'num' || b.type === 'str' || (b.type === 'name' && !TS_ERASE_KEYWORDS_BEFORE_EXPR.has(b.value)) || (b.type === 'punct' && (b.value === ')' || b.value === ']')))) return false;
       }
-      if (src[j] === q) { j++; break; }
+      return !(t.value === ')' || t.value === ']' || t.value === '}');
+    }
+    return true;
+  };
+  const scanTemplate = (start, type) => {
+    let j = start;
+    while (j < n) {
+      const c = src[j];
+      if (c === '\\') { j += 2; continue; }
+      if (c === '`') { tokens.push({ type: type === 'head' ? 'tmpl' : 'tmplTail', start: type === 'head' ? start - 1 : start - 1, end: j + 1, nl }); nl = false; return j + 1; }
+      if (c === '$' && src[j + 1] === '{') {
+        tokens.push({ type: type === 'head' ? 'tmplHead' : 'tmplMid', start: start - 1, end: j + 2, nl }); nl = false;
+        braceStack.push('tmpl');
+        return j + 2;
+      }
       j++;
     }
-    return j;
+    throw new TsEraseError('Unterminated template literal', start);
+  };
+  while (i < n) {
+    const c = src[i];
+    if (c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029') { nl = true; i++; continue; }
+    if (c === ' ' || c === '\t' || c === '\v' || c === '\f' || c === '\ufeff' || c === '\u00a0' || /\s/.test(c)) { i++; continue; }
+    if (c === '/' && src[i + 1] === '/') { while (i < n && src[i] !== '\n' && src[i] !== '\r') i++; continue; }
+    if (c === '/' && src[i + 1] === '*') { const e = src.indexOf('*/', i + 2); if (e < 0) throw new TsEraseError('Unterminated comment', i); if (/[\n\r\u2028\u2029]/.test(src.slice(i, e))) nl = true; i = e + 2; continue; }
+    if (c === '#' && i === 0 && src[1] === '!') { while (i < n && src[i] !== '\n') i++; continue; }
+    const start = i;
+    if (idStart.test(c) || (c === '#' && idStart.test(src[i + 1] || ''))) {
+      i++;
+      while (i < n && idPart.test(src[i])) i++;
+      tokens.push({ type: 'name', value: src.slice(start, i), start, end: i, nl }); nl = false; continue;
+    }
+    if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
+      if (c === '0' && /[xXoObB]/.test(src[i + 1] || '')) { i += 2; while (i < n && /[0-9a-fA-F_n]/.test(src[i])) i++; }
+      else {
+        while (i < n && /[0-9_]/.test(src[i])) i++;
+        if (src[i] === '.') { i++; while (i < n && /[0-9_]/.test(src[i])) i++; }
+        if (/[eE]/.test(src[i] || '') && /[-+0-9]/.test(src[i + 1] || '')) { i += 2; while (i < n && /[0-9_]/.test(src[i])) i++; }
+        if (src[i] === 'n') i++;
+      }
+      tokens.push({ type: 'num', value: src.slice(start, i), start, end: i, nl }); nl = false; continue;
+    }
+    if (c === '"' || c === "'") {
+      i++;
+      while (i < n && src[i] !== c) { if (src[i] === '\\') i++; else if (src[i] === '\n') throw new TsEraseError('Unterminated string', start); i++; }
+      i++;
+      tokens.push({ type: 'str', value: src.slice(start, i), start, end: i, nl }); nl = false; continue;
+    }
+    if (c === '`') { i = scanTemplate(i + 1, 'head'); continue; }
+    if (c === '}' && braceStack.length && braceStack[braceStack.length - 1] === 'tmpl') { braceStack.pop(); i = scanTemplate(i + 1, 'mid'); continue; }
+    if (c === '/' && regexAllowed()) {
+      let j = i + 1, cls = false;
+      while (j < n) {
+        const ch = src[j];
+        if (ch === '\\') { j += 2; continue; }
+        if (ch === '\n') throw new TsEraseError('Unterminated regular expression', i);
+        if (cls) { if (ch === ']') cls = false; }
+        else if (ch === '[') cls = true;
+        else if (ch === '/') break;
+        j++;
+      }
+      j++;
+      while (j < n && idPart.test(src[j])) j++;
+      tokens.push({ type: 'regex', start, end: j, nl }); nl = false; i = j; continue;
+    }
+    /* `>` is always its own token (types close several lists at once); the
+     * output is copied from the source, so token granularity is not visible. */
+    const ops = ['>>>=', '...', '===', '!==', '**=', '<<=', '&&=', '||=', '??=', '=>', '==', '!=', '<=', '<<', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**'];
+    let op = ops.find(o => src.startsWith(o, i) && !(o === '?.' && /[0-9]/.test(src[i + 2] || '')));
+    if (op === '>>>=') op = null;
+    if (!op) op = c;
+    if (op === '{') braceStack.push('brace');
+    else if (op === '}') braceStack.pop();
+    i += op.length;
+    tokens.push({ type: 'punct', value: op, start, end: i, nl }); nl = false;
   }
+  tokens.push({ type: 'eof', value: '', start: n, end: n, nl: true });
+  return tokens;
+}
 
-  function readBalanced(j, open, close) {
+function tsEraseTypes(src) {
+  src = String(src);
+  const tokens = tsEraseTokenize(src);
+  const edits = [];            // { start, end, text } replacements; text null = blank
+  let p = 0;
+  const T = k => tokens[Math.min(p + (k || 0), tokens.length - 1)];
+  const at = (v, k) => { const t = T(k); return (t.type === 'punct' || t.type === 'name') && t.value === v; };
+  const isName = (k, v) => { const t = T(k); return t.type === 'name' && (v === undefined || t.value === v); };
+  const fail = msg => { throw new TsEraseError((msg || 'Unexpected token') + ' at ' + lineCol(T().start), T().start); };
+  const lineCol = pos => { const before = src.slice(0, pos); const line = before.split('\n').length; return 'line ' + line + ', column ' + (pos - before.lastIndexOf('\n')); };
+  const blank = (startTok, endTokExclusive) => {
+    if (endTokExclusive <= startTok) return;
+    edits.push({ start: tokens[startTok].start, end: tokens[endTokExclusive - 1].end, text: null });
+  };
+  const blankRange = (start, end) => { if (end > start) edits.push({ start, end, text: null }); };
+  const replace = (start, end, text) => edits.push({ start, end, text });
+  const insert = (pos, text) => edits.push({ start: pos, end: pos, text });
+  /* Whole statements or class members that are erased; checked for ASI
+   * hazards once every edit is known. */
+  const stmtErasures = [];
+  const blankStmt = (startTok, endTokExclusive) => { blank(startTok, endTokExclusive); if (endTokExclusive > startTok) stmtErasures.push([startTok, endTokExclusive]); };
+  const typeNames = new Set();       // interfaces / type aliases / declared names (export elision)
+  const valueNames = new Set();
+  const importSpecs = [];            // { localTok, specStart, specEnd, stmtStart, stmtEnd, defaultOrNs }
+  const exportSpecLists = [];
+
+  /* ---------- types ---------- */
+  function skipBalanced(open, close) {
     let depth = 0;
-    while (j < n) {
-      const c = src[j];
-      if (c === '"' || c === "'" || c === '`') { j = skipString(j); continue; }
-      if (c === '/' && src[j+1] === '/') { const e = src.indexOf('\n', j); j = e < 0 ? n : e + 1; continue; }
-      if (c === '/' && src[j+1] === '*') { const e = src.indexOf('*/', j); j = e < 0 ? n : e + 2; continue; }
-      if (c === open) { depth++; j++; continue; }
-      if (c === close) {
-        depth--;
-        if (depth === 0) return j + 1;
-        j++; continue;
-      }
-      j++;
+    do {
+      const t = T();
+      if (t.type === 'eof') fail('Unbalanced ' + open);
+      if (t.type === 'punct' && t.value === open) depth++;
+      else if (t.type === 'punct' && t.value === close) depth--;
+      else if (t.type === 'tmplHead') { p++; skipTemplateRest(); continue; }
+      p++;
+    } while (depth > 0);
+  }
+  function skipTemplateRest() {
+    let depth = 1;
+    while (depth > 0) {
+      const t = T();
+      if (t.type === 'eof') fail('Unterminated template');
+      if (t.type === 'tmplHead') depth++;
+      else if (t.type === 'tmplTail') depth--;
+      p++;
     }
-    return n;
+  }
+  function parseType() {
+    /* type predicates: `x is T`, `asserts x`, `asserts this is T` */
+    if (isName(0, 'asserts') && T(1).type === 'name' && !T(1).nl && !isName(1, 'is')) { p += 2; if (isName(0, 'is') && !T().nl) { p++; parseType(); } return; }
+    if (T().type === 'name' && isName(1, 'is') && !T(1).nl) { p += 2; parseType(); return; }
+    /* Conditional types are allowed again inside any nested type; only the
+     * `extends` operand of a conditional disallows them (tsc's
+     * disallowConditionalTypes context, which also decides `infer X extends C`). */
+    const outer = disallowConditional;
+    disallowConditional = false;
+    try {
+      parseUnionType();
+      if (isName(0, 'extends') && !T().nl) {
+        p++;
+        disallowConditional = true; parseUnionType(); disallowConditional = false;
+        if (!at('?')) fail("Expected '?' in conditional type");
+        p++; parseType(); if (!at(':')) fail("Expected ':' in conditional type"); p++; parseType();
+      }
+    } finally { disallowConditional = outer; }
+  }
+  let disallowConditional = false;
+  function parseUnionType() {
+    if (at('|')) p++;
+    parseIntersectionType();
+    while (at('|')) { p++; parseIntersectionType(); }
+  }
+  function parseIntersectionType() {
+    if (at('&')) p++;
+    parseTypeOperator();
+    while (at('&')) { p++; parseTypeOperator(); }
+  }
+  const startsType = k => { const t = T(k); return t.type === 'name' || t.type === 'str' || t.type === 'num' || t.type === 'tmpl' || t.type === 'tmplHead' || (t.type === 'punct' && ['(', '[', '{', '<', '-'].includes(t.value)); };
+  function parseTypeOperator() {
+    if ((isName(0, 'keyof') || isName(0, 'unique') || isName(0, 'readonly')) && startsType(1)) { p++; parseTypeOperator(); return; }
+    if (isName(0, 'infer') && T(1).type === 'name') {
+      p += 2;
+      /* `infer U extends C` constrains U unless that `extends` starts the
+       * conditional type itself (followed by `?`). */
+      if (isName(0, 'extends')) {
+        const save = p, outer = disallowConditional;
+        const ok = tryParse(() => {
+          p++; disallowConditional = true;
+          try { parseUnionType(); } finally { disallowConditional = outer; }
+          if (!outer && at('?')) throw new TsEraseError('conditional', 0);
+        });
+        if (!ok) p = save;
+      }
+      return;
+    }
+    parsePostfixType();
+  }
+  function parsePostfixType() {
+    parsePrimaryType();
+    while (!T().nl && at('[')) {
+      p++;
+      if (at(']')) { p++; continue; }
+      parseType();
+      if (!at(']')) fail("Expected ']' in indexed access type");
+      p++;
+    }
+  }
+  function parseTypeArgumentsInType() { if (at('<')) { p++; parseType(); while (at(',')) { p++; parseType(); } if (!at('>')) fail("Expected '>'"); p++; } }
+  function parsePrimaryType() {
+    const t = T();
+    if (t.type === 'punct') {
+      if (t.value === '(') {
+        if (isFunctionTypeAhead()) { parseParamList(true); expect('=>'); parseType(); return; }
+        p++; parseType(); expect(')'); return;
+      }
+      if (t.value === '<') { parseTypeParameters(); parseParamList(true); expect('=>'); parseType(); return; }
+      if (t.value === '{') { skipBalanced('{', '}'); return; }
+      if (t.value === '[') { skipBalanced('[', ']'); return; }
+      if (t.value === '-' && T(1).type === 'num') { p += 2; return; }
+      if (t.value === '*' || t.value === '?') { p++; return; }
+      fail('Expected a type');
+    }
+    if (t.type === 'str' || t.type === 'num' || t.type === 'tmpl') { p++; return; }
+    if (t.type === 'tmplHead') { p++; skipTemplateRest(); return; }
+    if (t.type === 'name') {
+      if (t.value === 'new' || (t.value === 'abstract' && isName(1, 'new'))) { if (t.value === 'abstract') p++; p++; if (at('<')) parseTypeParameters(); parseParamList(true); expect('=>'); parseType(); return; }
+      if (t.value === 'typeof') {
+        p++;
+        if (isName(0, 'import')) { p++; skipBalanced('(', ')'); }
+        else { p++; }
+        while (at('.') || (at('[') && !T().nl)) { if (at('.')) p += 2; else skipBalanced('[', ']'); }
+        parseTypeArgumentsInType();
+        return;
+      }
+      if (t.value === 'import' && at('(', 1)) { p++; skipBalanced('(', ')'); while (at('.')) p += 2; parseTypeArgumentsInType(); return; }
+      p++;
+      while (at('.') && T(1).type === 'name') p += 2;
+      if (at('<') && !T().nl) parseTypeArgumentsInType();
+      return;
+    }
+    fail('Expected a type');
+  }
+  function expect(v) { if (!at(v)) fail("Expected '" + v + "'"); p++; }
+  function isFunctionTypeAhead() {
+    /* `(` starts a function type when the matching `)` is followed by `=>`. */
+    let depth = 0, k = p;
+    for (;; k++) {
+      const t = tokens[k];
+      if (t.type === 'eof') return false;
+      if (t.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{')) depth++;
+      else if (t.type === 'punct' && (t.value === ')' || t.value === ']' || t.value === '}')) { depth--; if (depth === 0) break; }
+    }
+    const next = tokens[k + 1];
+    return next && next.type === 'punct' && next.value === '=>';
+  }
+  function parseTypeParameters() {
+    expect('<');
+    while (!at('>')) {
+      while ((isName(0, 'const') || isName(0, 'in') || isName(0, 'out')) && T(1).type === 'name') p++;
+      if (T().type !== 'name') fail('Expected a type parameter');
+      p++;
+      if (isName(0, 'extends')) { p++; parseType(); }
+      if (at('=')) { p++; parseType(); }
+      if (at(',')) p++; else break;
+    }
+    expect('>');
+  }
+  /* Parameter list of a function type or signature: everything is a type. */
+  function parseParamList() { skipBalanced('(', ')'); }
+  function tryParse(fn) {
+    const save = p, saveEdits = edits.length;
+    try { fn(); return true; } catch (e) { if (!(e instanceof TsEraseError)) throw e; p = save; edits.length = saveEdits; return false; }
+  }
+  /* Blanks `: Type` starting at the colon. */
+  function eraseAnnotation() {
+    const start = p; p++;
+    parseType();
+    blank(start, p);
   }
 
-  function isTypeLike(text) {
-    const t = text.trim();
+  /* ---------- statements and expressions ---------- */
+  const isExprEnd = t => {
     if (!t) return false;
-    if (/^(string|number|boolean|any|void|never|unknown|object|symbol|bigint|null|undefined|is|keyof|infer|asserts|unique|readonly|declare|abstract)\b/.test(t)) return true;
-    if (/^(interface|type|enum|namespace|declare)\b/.test(t)) return true;
-    if (/^(Promise|ReadonlyArray|Array|Map|Set|WeakMap|WeakSet|Partial|Required|Readonly|Pick|Omit|Record|Exclude|Extract|NonNullable|ReturnType|Parameters|ConstructorParameters|Awaited)\s*[<\[(]/.test(t)) return true;
-    if (/^[A-Z]/.test(t)) return true;
-    if (/[|&]/.test(t)) return true;
-    if (/[\[\]]/.test(t)) return true;
-    if (/^(async\s+)?\(/.test(t)) return true;
-    if (t.startsWith('{')) return true;
-    if (t.startsWith('[')) return true;
+    if (t.type === 'num' || t.type === 'str' || t.type === 'regex' || t.type === 'tmpl' || t.type === 'tmplTail') return true;
+    if (t.type === 'name') return !TS_ERASE_KEYWORDS_BEFORE_EXPR.has(t.value) || t.value === 'this';
+    return t.type === 'punct' && (t.value === ')' || t.value === ']' || t.value === '}');
+  };
+  function statementEnd() {
+    /* p is after a declaration; consume an optional `;`. */
+    if (at(';')) p++;
+  }
+  function skipStatementTail() {
+    /* Skips to the end of a simple statement: `;`, or a newline at depth 0. */
+    let depth = 0;
+    for (;;) {
+      const t = T();
+      if (t.type === 'eof') return;
+      if (depth === 0 && p > 0 && t.nl && !(t.type === 'punct' && /^[.,|&?:=+\-*/%<>]$/.test(t.value)) && !(tokens[p - 1].type === 'punct' && /^[,|&=:(<[{.?]$/.test(tokens[p - 1].value))) return;
+      if (t.type === 'punct') {
+        if (t.value === '(' || t.value === '[' || t.value === '{') depth++;
+        else if (t.value === ')' || t.value === ']' || t.value === '}') { if (depth === 0) return; depth--; if (depth === 0 && t.value === '}' && T(1).nl) { p++; return; } }
+        else if (t.value === ';' && depth === 0) { p++; return; }
+      } else if (t.type === 'tmplHead') { p++; skipTemplateRest(); continue; }
+      p++;
+    }
+  }
+
+  function parseProgram() {
+    while (T().type !== 'eof') parseStatement();
+  }
+  /* Nesting below the top level: tsc declares enums and namespaces there
+   * with `let` instead of `var`. */
+  let blockDepth = 0;
+  function parseBlockBody() {
+    expect('{');
+    blockDepth++;
+    try { while (!at('}')) { if (T().type === 'eof') fail("Expected '}'"); parseStatement(); } } finally { blockDepth--; }
+    p++;
+  }
+  function declaredNameAt(k) { const t = T(k); return t.type === 'name' ? t.value : null; }
+  function parseStatement() {
+    const t = T();
+    if (t.type === 'punct' && t.value === '@') {
+      /* Legacy (experimentalDecorators) class decorators, emitted the way tsc
+       * does: `let A = class A {}; A = __decorate([dec], A);`. */
+      pendingClassDecorators = parseDecorators();
+      const target = T();
+      parseStatement();
+      if (pendingClassDecorators) { p = tokens.indexOf(target); fail('Decorators are only supported on class declarations'); }
+      return;
+    }
+    if (t.type === 'punct' && t.value === '{') { parseBlockBody(); return; }
+    if (t.type === 'punct' && t.value === ';') { p++; return; }
+    if (t.type === 'name') {
+      const v = t.value;
+      const startTok = p;
+      if (v === 'interface' && T(1).type === 'name' && !T(1).nl) {
+        typeNames.add(T(1).value);
+        p += 2; if (at('<')) parseTypeParameters();
+        if (isName(0, 'extends')) { p++; parseType(); while (at(',')) { p++; parseType(); } }
+        skipBalanced('{', '}'); blankStmt(startTok, p); return;
+      }
+      if (v === 'type' && T(1).type === 'name' && !T(1).nl && (at('=', 2) || at('<', 2))) {
+        typeNames.add(T(1).value);
+        p += 2; if (at('<')) parseTypeParameters(); expect('='); parseType(); statementEnd(); blankStmt(startTok, p); return;
+      }
+      if (v === 'declare' && T(1).type === 'name' && !T(1).nl) {
+        p++;
+        const kind = T().value;
+        if (kind === 'global' || kind === 'module' || kind === 'namespace') { p++; if (T().type === 'name' || T().type === 'str') { p++; while (at('.')) p += 2; } if (at('{')) skipBalanced('{', '}'); else statementEnd(); }
+        else {
+          const name = declaredNameAt(1); if (name) typeNames.add(name);
+          if (kind === 'enum' || kind === 'interface') { p += 2; while (!at('{')) p++; skipBalanced('{', '}'); }
+          else if (kind === 'class') { p++; while (!at('{')) { if (T().type === 'eof') fail(); p++; } skipBalanced('{', '}'); }
+          else if (kind === 'const' && isName(1, 'enum')) { p += 3; skipBalanced('{', '}'); }
+          else skipStatementTail();
+        }
+        blankStmt(startTok, p); return;
+      }
+      if (v === 'abstract' && isName(1, 'class') && !T(1).nl) { nextClassDecl = { headTok: p, exportKind: null }; blank(p, p + 1); p++; parseClass(); return; }
+      if ((v === 'enum' && T(1).type === 'name') || (v === 'const' && isName(1, 'enum'))) { parseEnum(startTok, false); return; }
+      if ((v === 'namespace' || v === 'module') && T(1).type === 'name' && !T(1).nl && (at('{', 2) || at('.', 2))) { parseNamespace(startTok, false); return; }
+      if (v === 'import') { if (parseImport()) return; }
+      if (v === 'export') { if (parseExport()) return; }
+      if (v === 'function' || (v === 'async' && isName(1, 'function') && !T(1).nl)) { parseFunction(startTok, true); return; }
+      if (v === 'class') { nextClassDecl = { headTok: p, exportKind: null }; parseClass(); return; }
+      if ((v === 'let' || v === 'const' || v === 'var' || v === 'using') && (T(1).type === 'name' || at('{', 1) || at('[', 1)) && !(v === 'let' && at('[', 1) && false)) { parseVarDecl(); statementEnd(); return; }
+      if ((v === 'if' || v === 'while' || v === 'with') && at('(', 1)) { p++; parseParenExpr(); parseStatement(); if (v === 'if' && isName(0, 'else')) { p++; parseStatement(); } return; }
+      if (v === 'for' && (at('(', 1) || (isName(1, 'await') && at('(', 2)))) { p++; if (isName(0, 'await')) p++; parseForHead(); parseStatement(); return; }
+      if (v === 'do') { p++; parseStatement(); if (isName(0, 'while')) { p++; parseParenExpr(); } statementEnd(); return; }
+      if (v === 'switch' && at('(', 1)) {
+        p++; parseParenExpr(); expect('{');
+        while (!at('}')) {
+          if (isName(0, 'case')) { p++; parseExpression({ stopColon: true }); expect(':'); }
+          else if (isName(0, 'default') && at(':', 1)) { p += 2; }
+          else parseStatement();
+        }
+        p++; return;
+      }
+      if (v === 'try') {
+        p++; parseBlockBody();
+        if (isName(0, 'catch')) { p++; if (at('(')) { p++; parseBindingTarget(); if (at(':')) eraseAnnotation(); expect(')'); } parseBlockBody(); }
+        if (isName(0, 'finally')) { p++; parseBlockBody(); }
+        return;
+      }
+      if ((v === 'return' || v === 'throw') ) { p++; if (!T().nl && !at(';') && !at('}') && T().type !== 'eof') parseExpression(); statementEnd(); return; }
+      if ((v === 'break' || v === 'continue')) { p++; if (T().type === 'name' && !T().nl) p++; statementEnd(); return; }
+      if (T(1).type === 'punct' && T(1).value === ':' && !['default', 'case'].includes(v)) { p += 2; parseStatement(); return; } // label
+    }
+    parseExpression();
+    statementEnd();
+  }
+  function parseParenExpr() { expect('('); parseExpression(); expect(')'); }
+  function parseForHead() {
+    expect('(');
+    if (at(';')) {} else if ((isName(0, 'let') || isName(0, 'const') || isName(0, 'var') || isName(0, 'using')) && (T(1).type === 'name' || at('{', 1) || at('[', 1))) parseVarDecl({ inFor: true });
+    else parseExpression({ noIn: true });
+    if (isName(0, 'of') || isName(0, 'in')) { p++; parseExpression(); expect(')'); return; }
+    expect(';'); if (!at(';')) parseExpression(); expect(';'); if (!at(')')) parseExpression(); expect(')');
+  }
+  function parseVarDecl(opts = {}) {
+    p++;
+    const names = [];
+    for (;;) {
+      if (T().type === 'name') names.push(T().value);
+      parseBindingTarget();
+      if (at('!') && at(':', 1)) { blank(p, p + 1); p++; }
+      if (at(':')) eraseAnnotation();
+      if (at('=')) { p++; parseAssignment({ noIn: opts.inFor }); }
+      if (at(',')) { p++; continue; }
+      break;
+    }
+    return names;
+  }
+  function parseBindingTarget() {
+    if (at('{') || at('[')) { parsePrimary(); return; }
+    if (T().type === 'name') { valueNames.add(T().value); p++; return; }
+    fail('Expected a binding');
+  }
+  function parseImport() {
+    const startTok = p;
+    if (at('(', 1) || at('.', 1)) return false; // import() / import.meta
+    p++;
+    if (isName(0, 'type') && (T(1).type === 'name' && !isName(1, 'from') || at('{', 1) || at('*', 1))) {
+      /* import type … : erased entirely */
+      skipStatementTail(); blankStmt(startTok, p); return true;
+    }
+    if (T().type === 'str') { p++; skipImportAttributes(); statementEnd(); return true; }
+    /* import x = require('m') / import x = A.B */
+    if (T().type === 'name' && at('=', 1)) {
+      const name = T().value; valueNames.add(name);
+      const eq = p + 1; p += 2;
+      if (isName(0, 'require') && at('(', 1)) { replace(tokens[startTok].start, tokens[startTok].end, importEqualsKeyword); p++; skipBalanced('(', ')'); statementEnd(); }
+      else { replace(tokens[startTok].start, tokens[startTok].end, importEqualsKeyword); while (T().type === 'name' || at('.')) p++; statementEnd(); }
+      void eq; return true;
+    }
+    const stmt = { startTok, specs: [], defaultLike: [], hadBraces: false };
+    if (T().type === 'name' && !isName(0, 'from')) { stmt.defaultLike.push({ tok: p }); p++; if (at(',')) p++; }
+    if (at('*')) { p++; expectName('as'); stmt.defaultLike.push({ tok: p }); p++; }
+    if (at('{')) {
+      stmt.hadBraces = true; stmt.braceOpen = p; p++;
+      while (!at('}')) {
+        const specStart = p; let typeOnly = false;
+        if (isName(0, 'type') && (T(1).type === 'name' || T(1).type === 'str') && !at(',', 1) && !at('}', 1) && !isName(1, 'as')) { typeOnly = true; p++; }
+        p++; let localTok = p - 1;
+        if (isName(0, 'as')) { p++; localTok = p; p++; }
+        const specEnd = p;
+        if (at(',')) p++;
+        stmt.specs.push({ specStart, specEnd, endWithComma: p, localTok, typeOnly });
+      }
+      stmt.braceClose = p; p++;
+    }
+    expectName('from'); if (T().type !== 'str') fail('Expected a module specifier'); p++;
+    skipImportAttributes();
+    statementEnd();
+    stmt.endTok = p;
+    importSpecs.push(stmt);
+    return true;
+  }
+  function skipImportAttributes() { if ((isName(0, 'with') || isName(0, 'assert')) && at('{', 1) && !T().nl) { p++; skipBalanced('{', '}'); } }
+  function expectName(v) { if (!isName(0, v)) fail("Expected '" + v + "'"); p++; }
+  function parseExport() {
+    const startTok = p;
+    if (at('@', 1) || (isName(1, 'default') && at('@', 2))) {
+      /* export @dec class A / export default @dec class */
+      const isDefault = isName(1, 'default');
+      p += isDefault ? 2 : 1;
+      pendingClassDecorators = parseDecorators();
+      const kTok = p;
+      if (isName(0, 'abstract') && isName(1, 'class')) { blank(p, p + 1); p++; }
+      if (!isName(0, 'class')) { p = kTok; fail('Decorators are only supported on class declarations'); }
+      nextClassDecl = { headTok: startTok, exportKind: isDefault ? 'default' : 'named' };
+      parseClass(); return true;
+    }
+    const next = T(1);
+    if (next.type === 'punct' && next.value === '=') { replace(tokens[p].start, tokens[p + 1].end, 'module.exports ='); p += 2; parseExpression(); statementEnd(); return true; }
+    if (next.type === 'name') {
+      const v = next.value;
+      if (v === 'type' && (at('{', 2) || at('*', 2))) { p += 2; skipStatementTail(); blankStmt(startTok, p); return true; }
+      if (v === 'interface' || (v === 'type' && T(2).type === 'name' && (at('=', 3) || at('<', 3))) || v === 'declare') { p++; parseStatement(); blank(startTok, startTok + 1); return true; }
+      if (v === 'abstract' && isName(2, 'class')) { nextClassDecl = { headTok: startTok, exportKind: 'named' }; blank(p + 1, p + 2); p += 2; parseClass(); return true; }
+      if (v === 'enum' || (v === 'const' && isName(2, 'enum'))) { p++; parseEnum(startTok, true); return true; }
+      if ((v === 'namespace' || v === 'module') && T(2).type === 'name') { p++; parseNamespace(startTok, true); return true; }
+      if (v === 'import' && T(2).type === 'name' && at('=', 3)) { /* export import A = B.C -> export var A = B.C (tsc) */ p++; importEqualsKeyword = 'var'; try { parseImport(); } finally { importEqualsKeyword = 'const'; } return true; }
+      if (v === 'default') {
+        if (isName(2, 'interface')) { p += 2; parseStatement(); blank(startTok, startTok + 2); return true; }
+        if (isName(2, 'abstract') && isName(3, 'class')) { nextClassDecl = { headTok: startTok, exportKind: 'default' }; blank(p + 2, p + 3); p += 3; parseClass(); return true; }
+        if (isName(2, 'function') || (isName(2, 'async') && isName(3, 'function'))) { p += 2; parseFunction(startTok, true); return true; }
+        if (isName(2, 'class')) { nextClassDecl = { headTok: startTok, exportKind: 'default' }; p += 2; parseClass(); return true; }
+        p += 2; parseAssignment(); statementEnd(); return true;
+      }
+      if (v === 'function' || (v === 'async' && isName(2, 'function'))) { p++; parseFunction(startTok, true); return true; }
+      if (v === 'class') { nextClassDecl = { headTok: startTok, exportKind: 'named' }; p++; parseClass(); return true; }
+      if (v === 'let' || v === 'const' || v === 'var' || v === 'using') { p++; parseVarDecl(); statementEnd(); return true; }
+    }
+    if (next.type === 'punct' && next.value === '{') {
+      p++;
+      const list = { open: p, specs: [] }; p++;
+      while (!at('}')) {
+        const specStart = p; let typeOnly = false;
+        if (isName(0, 'type') && T(1).type === 'name' && !at(',', 1) && !at('}', 1) && !(isName(1, 'as') && (at(',', 2) || at('}', 2)))) { typeOnly = true; p++; }
+        const localTok = p; p++;
+        if (isName(0, 'as')) p += 2;
+        const specEnd = p; if (at(',')) p++;
+        list.specs.push({ specStart, specEnd, endWithComma: p, localTok, typeOnly });
+      }
+      list.close = p; p++;
+      list.fromModule = isName(0, 'from'); if (list.fromModule) { p++; p++; skipImportAttributes(); }
+      statementEnd();
+      list.startTok = startTok; list.endTok = p;
+      exportSpecLists.push(list);
+      return true;
+    }
+    if (next.type === 'punct' && next.value === '*') { p += 2; if (isName(0, 'as')) p += 2; expectName('from'); p++; skipImportAttributes(); statementEnd(); return true; }
     return false;
   }
 
-  function skipWsAndCommentsIn(text, j) {
-    while (j < text.length) {
-      const c = text[j];
-      if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { j++; continue; }
-      if (c === '/' && text[j+1] === '/') { const e = text.indexOf('\n', j); j = e < 0 ? text.length : e + 1; continue; }
-      if (c === '/' && text[j+1] === '*') { const e = text.indexOf('*/', j); j = e < 0 ? text.length : e + 2; continue; }
+  function parseFunction(startTok, isStatement) {
+    if (isName(0, 'async')) p++;
+    expectName('function');
+    if (at('*')) p++;
+    if (T().type === 'name') { if (isStatement) valueNames.add(T().value); p++; }
+    if (at('<')) { const s = p; parseTypeParameters(); blank(s, p); }
+    parseParams({});
+    if (at(':')) eraseAnnotation();
+    if (at('{')) { parseFunctionBody(); return; }
+    /* An overload signature: no body. */
+    if (!isStatement) fail('Expected a function body');
+    statementEnd();
+    blankStmt(startTok, p);
+  }
+  function parseFunctionBody(prologue) {
+    const open = p;
+    expect('{');
+    if (prologue) prologue(open);
+    blockDepth++;
+    try { while (!at('}')) { if (T().type === 'eof') fail("Expected '}'"); parseStatement(); } } finally { blockDepth--; }
+    p++;
+  }
+  /* Parameter list of a real function: annotations, `?`, `this` and (for
+   * constructors) accessibility modifiers are erased. Returns the names of
+   * parameter properties. */
+  function parseParams({ constructorParams, decorators }) {
+    const props = [];
+    const collectParamDecorators = !!decorators, paramDecorators = decorators || [];
+    let paramIndex = 0;
+    expect('(');
+    let first = true;
+    while (!at(')')) {
+      if (at('@')) {
+        if (!collectParamDecorators) fail('Parameter decorators are only supported on class methods and constructors');
+        for (const d of parseDecorators()) paramDecorators.push('__param(' + paramIndex + ', ' + d + ')');
+      }
+      paramIndex++;
+      if (first && isName(0, 'this') && (at(':', 1) || at(',', 1) || at(')', 1))) {
+        const s = p; p++; if (at(':')) { p++; parseType(); } if (at(',')) p++; blank(s, p); first = false; paramIndex--; continue;
+      }
+      first = false;
+      let isProp = false;
+      while (T().type === 'name' && ['public', 'private', 'protected', 'readonly', 'override'].includes(T().value) && (T(1).type === 'name' || at('{', 1) || at('[', 1))) {
+        if (!constructorParams) fail('Parameter modifiers are only allowed in a constructor');
+        blank(p, p + 1); p++; isProp = true;
+      }
+      if (at('...')) p++;
+      const nameTok = p;
+      parseBindingTarget();
+      if (isProp) props.push(tokens[nameTok].value);
+      if (at('?')) { blank(p, p + 1); p++; }
+      if (at(':')) eraseAnnotation();
+      if (at('=')) { p++; parseAssignment(); }
+      if (at(',')) p++; else break;
+    }
+    expect(')');
+    return props;
+  }
+
+  let nextClassDecl = null, pendingClassDecorators = null, usesDecorate = false, usesParam = false;
+  const decoratorContexts = [];
+  function parseDecorators() {
+    const out = [];
+    while (at('@')) {
+      const atTok = p; p++;
+      const s = p;
+      if (at('(')) { p++; parseExpression(); expect(')'); }
+      else {
+        if (T().type !== 'name') fail('Expected a decorator');
+        p++;
+        while (at('.') && T(1).type === 'name') p += 2;
+        if (at('<')) tryTypeArguments(false);
+        while (at('(')) parseArguments();
+      }
+      out.push(applyEditsInRange(tokens[s].start, tokens[p - 1].end));
+      blank(atTok, p);
+    }
+    return out;
+  }
+  function parseClass() {
+    const decl = nextClassDecl; nextClassDecl = null;
+    const classDecorators = pendingClassDecorators || []; pendingClassDecorators = null;
+    const classTok = p;
+    expectName('class');
+    let className = null;
+    if (T().type === 'name' && !isName(0, 'extends') && !isName(0, 'implements')) { className = T().value; valueNames.add(className); p++; }
+    if (at('<')) { const s = p; parseTypeParameters(); blank(s, p); }
+    if (isName(0, 'extends')) {
+      p++; parseLeftHandSide();
+      if (at('<')) { const s = p; parseTypeArgumentsInType(); blank(s, p); }
+    }
+    if (isName(0, 'implements')) { const s = p; p++; parseType(); while (at(',')) { p++; parseType(); } blank(s, p); }
+    classNames.push(className);
+    const ctx = { members: [], ctorParams: [] };
+    decoratorContexts.push(ctx);
+    try { parseClassBody(); } finally { classNames.pop(); decoratorContexts.pop(); }
+    if (!classDecorators.length && !ctx.members.length && !ctx.ctorParams.length) return;
+    if (!decl) { p = classTok; fail('Decorators on class expressions need the real TypeScript compiler (npm install typescript)'); }
+    const name = className || 'default_1';
+    usesDecorate = true;
+    if (ctx.ctorParams.length || ctx.members.some(m => m.decs.some(d => d.startsWith('__param('))) || classDecorators.some(d => d.startsWith('__param('))) usesParam = true;
+    let tail = '';
+    for (const m of ctx.members.filter(x => !x.isStatic).concat(ctx.members.filter(x => x.isStatic)))
+      tail += ' __decorate([' + m.decs.join(', ') + '], ' + (m.isStatic ? name : name + '.prototype') + ', ' + m.key + ', ' + (m.isField ? 'void 0' : 'null') + ');';
+    const all = classDecorators.concat(ctx.ctorParams);
+    if (all.length || !className) {
+      replace(tokens[decl.headTok].start, tokens[classTok].end, 'let ' + name + ' = class');
+      if (all.length) tail += ' ' + name + ' = __decorate([' + all.join(', ') + '], ' + name + ');';
+      if (decl.exportKind === 'named') tail += ' export { ' + name + ' };';
+      else if (decl.exportKind === 'default') tail += ' export default ' + name + ';';
+    }
+    insert(tokens[p - 1].end, ';' + tail);
+  }
+  let importEqualsKeyword = 'const';
+  const classNames = [];
+  const classBodyOpens = [];
+  function parseClassBody() {
+    classBodyOpens.push(p);
+    try { parseClassBodyInner(); } finally { classBodyOpens.pop(); }
+  }
+  function parseClassBodyInner() {
+    expect('{');
+    while (!at('}')) {
+      if (T().type === 'eof') fail("Expected '}'");
+      if (at(';')) { p++; continue; }
+      parseClassMember();
+    }
+    p++;
+  }
+  const MODIFIERS = new Set(['public', 'private', 'protected', 'readonly', 'override', 'abstract', 'declare', 'static', 'accessor', 'async']);
+  const TS_ONLY_MODIFIERS = new Set(['public', 'private', 'protected', 'readonly', 'override', 'abstract', 'declare']);
+  function modifierAhead() {
+    /* A modifier is followed by the member name on the same line. */
+    const next = T(1);
+    if (next.nl && T().value !== 'static') return false;
+    if (next.type === 'name' || next.type === 'str' || next.type === 'num') return true;
+    return next.type === 'punct' && (next.value === '[' || next.value === '*' || next.value === '{' || next.value === '#');
+  }
+  function parseClassMember() {
+    const memberStart = p;
+    const memberDecorators = at('@') ? parseDecorators() : [];
+    let isAbstract = false, isDeclare = false, isStatic = false, accessorTok = -1;
+    const tsModifierToks = [];
+    while (T().type === 'name' && MODIFIERS.has(T().value) && modifierAhead()) {
+      if (T().value === 'static' && at('{', 1)) { p++; parseBlockBody(); return; } // static block
+      if (T().value === 'abstract') isAbstract = true;
+      if (T().value === 'declare') isDeclare = true;
+      if (T().value === 'static') isStatic = true;
+      if (T().value === 'accessor') accessorTok = p;
+      if (TS_ONLY_MODIFIERS.has(T().value)) tsModifierToks.push(p);
+      p++;
+    }
+    for (const k of tsModifierToks) blank(k, k + 1);
+    /* index signature */
+    if (at('[') && T(1).type === 'name' && at(':', 2)) {
+      skipBalanced('[', ']'); if (at('?')) p++; if (at(':')) { p++; parseType(); } statementEnd(); blankStmt(memberStart, p); return;
+    }
+    if (at('*')) p++;
+    let name;
+    let nameTok = p;
+    if (at('[')) { p++; parseAssignment(); expect(']'); name = null; }
+    else if (T().type === 'name' || T().type === 'str' || T().type === 'num') { name = T().value; p++; }
+    else fail('Expected a class member');
+    /* get/set/async prefixes were consumed as names when followed by a name */
+    if ((name === 'get' || name === 'set' || name === 'async') && (T().type === 'name' || T().type === 'str' || T().type === 'num' || at('[') || at('*')) && !T().nl) {
+      if (at('*')) p++;
+      if (at('[')) { nameTok = p; p++; parseAssignment(); expect(']'); name = null; } else { nameTok = p; name = T().value; p++; }
+    }
+    const ctx = decoratorContexts[decoratorContexts.length - 1];
+    const decorateMember = (decs, isField) => {
+      if (!decs.length) return;
+      const nt = tokens[nameTok];
+      let key;
+      if (nt.type === 'name' && !nt.value.startsWith('#')) key = JSON.stringify(nt.value);
+      else if (nt.type === 'str') key = JSON.stringify(tsEraseStringValue(nt.value));
+      else if (nt.type === 'num') key = nt.value;
+      else if (nt.type === 'punct' && nt.value === '[' && tokens[nameTok + 1].type === 'str' && tokens[nameTok + 2].type === 'punct' && tokens[nameTok + 2].value === ']') key = JSON.stringify(tsEraseStringValue(tokens[nameTok + 1].value));
+      else { p = nameTok; fail('Decorators on private or computed members need the real TypeScript compiler (npm install typescript)'); }
+      ctx.members.push({ isStatic, key, isField, decs });
+    };
+    if (at('?') || (at('!') && (at(':', 1) || at(';', 1) || at('=', 1)))) { blank(p, p + 1); p++; }
+    if (at('<') || at('(')) {
+      const isCtor = name === 'constructor';
+      if (at('<')) { const s = p; parseTypeParameters(); blank(s, p); }
+      const paramDecs = [];
+      const props = parseParams({ constructorParams: isCtor, decorators: ctx ? paramDecs : null });
+      if (isCtor) { if (ctx) ctx.ctorParams.push(...paramDecs); if (memberDecorators.length) fail('Decorators are not valid on a constructor'); }
+      else if (ctx && !isAbstract && !isDeclare) decorateMember(memberDecorators.concat(paramDecs), false);
+      if (at(':')) eraseAnnotation();
+      if (!at('{')) { statementEnd(); blankStmt(memberStart, p); return; } // abstract method or overload
+      if (isAbstract) fail('An abstract method cannot have a body');
+      parseFunctionBody(props.length ? open => insertParameterProperties(open, props) : null);
+      /* ES2022 class fields (useDefineForClassFields): tsc declares parameter
+       * properties as fields before the other members. */
+      if (isCtor && props.length && classBodyOpens.length) insert(tokens[classBodyOpens[classBodyOpens.length - 1]].end, ' ' + props.map(n => n + ';').join(' '));
+      return;
+    }
+    /* field */
+    let fieldValueEnd = tokens[p - 1].end;
+    if (at(':')) eraseAnnotation();
+    if (at('=')) { p++; parseAssignment(); fieldValueEnd = tokens[p - 1].end; }
+    const endBeforeSemicolon = p;
+    const hadSemicolon = at(';');
+    statementEnd();
+    if (isAbstract || isDeclare) { blankStmt(memberStart, p); return; }
+    if (ctx) decorateMember(memberDecorators, true);
+    /* A kept field without `;` could join the next member once its type is
+     * gone (`set: F\nconstructor()` -> `set constructor()`), so add one. */
+    if (!hadSemicolon && accessorTok < 0) insert(fieldValueEnd, ';');
+    if (accessorTok >= 0) {
+      /* Auto-accessor: private storage plus get/set, as tsc emits for ES2022. */
+      if (name === null || tokens[nameTok].type !== 'name') fail('Auto-accessors with computed or quoted names need the real TypeScript compiler (npm install typescript)');
+      const storage = '#' + name.replace(/^#/, '') + '_accessor_storage';
+      const receiver = isStatic && classNames[classNames.length - 1] ? classNames[classNames.length - 1] : 'this';
+      const pre = isStatic ? 'static ' : '';
+      blank(accessorTok, accessorTok + 1);
+      replace(tokens[nameTok].start, tokens[nameTok].end, storage);
+      const at0 = tokens[endBeforeSemicolon - 1].end;
+      insert(at0, '; ' + pre + 'get ' + name + '() { return ' + receiver + '.' + storage + '; } ' + pre + 'set ' + name + '(value) { ' + receiver + '.' + storage + ' = value; }');
+    }
+  }
+  function insertParameterProperties(openTok, props) {
+    /* tsc assigns parameter properties right after super(...) when the class
+     * has one, otherwise at the start of the constructor body. */
+    const assign = ' ' + props.map(name => 'this.' + name + ' = ' + name + ';').join(' ');
+    let depth = 0, k = openTok + 1;
+    for (; k < tokens.length; k++) {
+      const t = tokens[k];
+      if (t.type === 'punct' && (t.value === '{' || t.value === '(' || t.value === '[')) depth++;
+      else if (t.type === 'punct' && (t.value === '}' || t.value === ')' || t.value === ']')) { if (depth === 0) break; depth--; }
+      else if (depth === 0 && t.type === 'name' && t.value === 'super' && tokens[k + 1].type === 'punct' && tokens[k + 1].value === '(') {
+        let d = 0, j = k + 1;
+        for (; j < tokens.length; j++) { const u = tokens[j]; if (u.type === 'punct' && u.value === '(') d++; else if (u.type === 'punct' && u.value === ')') { d--; if (d === 0) break; } }
+        const after = tokens[j + 1] && tokens[j + 1].type === 'punct' && tokens[j + 1].value === ';' ? tokens[j + 1].end : tokens[j].end;
+        insert(after, tokens[j + 1] && tokens[j + 1].type === 'punct' && tokens[j + 1].value === ';' ? assign : ';' + assign); return;
+      }
+    }
+    insert(tokens[openTok].end, assign);
+  }
+
+  function parseEnum(startTok, exported) {
+    if (isName(0, 'const')) p++;
+    expectName('enum');
+    const name = T().value; valueNames.add(name); p++;
+    expect('{');
+    const members = [];
+    while (!at('}')) {
+      const t = T(); p++;
+      const key = t.type === 'str' ? tsEraseStringValue(t.value) : t.value;
+      let init = null;
+      if (at('=')) {
+        p++; const s = p; parseAssignment();
+        /* Earlier members are in scope by their bare names, as in tsc. */
+        for (let k = s; k < p; k++) {
+          const u = tokens[k], before = tokens[k - 1], after = tokens[k + 1];
+          if (u.type === 'name' && members.some(x => x.key === u.value) && !(before.type === 'punct' && (before.value === '.' || before.value === '?.')) && !(after.type === 'punct' && after.value === ':'))
+            replace(u.start, u.end, name + '[' + JSON.stringify(u.value) + ']');
+        }
+        init = { start: tokens[s].start, end: tokens[p - 1].end };
+      }
+      members.push({ key, init });
+      if (at(',')) p++;
+    }
+    p++;
+    const endPos = tokens[p - 1].end;
+    let body = '', prev = null;
+    members.forEach((m, index) => {
+      const local = '__' + name + '_' + index;
+      let value;
+      if (m.init) value = applyEditsInRange(m.init.start, m.init.end);
+      else value = prev === null ? '0' : prev + ' + 1';
+      body += 'const ' + local + ' = ' + value + '; ' + name + '[' + JSON.stringify(m.key) + '] = ' + local + '; if (typeof ' + local + ' !== "string") ' + name + '[' + local + '] = ' + JSON.stringify(m.key) + '; ';
+      prev = local;
+    });
+    const text = (exported ? 'export ' : '') + (blockDepth ? 'let ' : 'var ') + name + '; (function (' + name + ') { ' + body + '})(' + name + ' || (' + name + ' = {}));';
+    replaceKeepingLines(tokens[startTok].start, endPos, text);
+  }
+  function parseNamespace(startTok, exported) {
+    p++;
+    const names = [T().value]; p++;
+    while (at('.')) { names.push(T(1).value); p += 2; }
+    const bodyOpen = p;
+    const exportsFound = [];
+    expect('{');
+    const innerStart = p;
+    blockDepth++;
+    try { parseNamespaceBody(exportsFound); } finally { blockDepth--; }
+    const closeTok = p; p++;
+    finishNamespace(startTok, names, bodyOpen, innerStart, closeTok, exported, exportsFound);
+  }
+  function parseNamespaceBody(exportsFound) {
+    while (!at('}')) {
+      if (T().type === 'eof') fail("Expected '}'");
+      if (at('@')) {
+        const decTok = p;
+        pendingClassDecorators = parseDecorators();
+        const exp = isName(0, 'export');
+        if (!(isName(exp ? 1 : 0, 'class') || (isName(exp ? 1 : 0, 'abstract') && isName(exp ? 2 : 1, 'class')))) { p = decTok; fail('Decorators are only supported on class declarations'); }
+        if (!exp) { parseStatement(); continue; }
+      }
+      if (isName(0, 'export')) {
+        const v = T(1).value;
+        if (['const', 'let', 'var'].includes(v) && !(v === 'const' && isName(2, 'enum'))) {
+          if (at('{', 2) || at('[', 2)) fail('Destructuring exports inside a namespace need the real TypeScript compiler (npm install typescript)');
+          blank(p, p + 1); p++;
+          /* let/var exports stay live in both directions, as tsc's rewrite to
+           * `NS.x` does; const exports are plain properties. */
+          for (const nm of parseVarDecl()) exportsFound.push(v === 'const' ? nm : { live: nm });
+          statementEnd(); continue;
+        }
+        const twoWord = (v === 'async' && isName(2, 'function')) || (v === 'abstract' && isName(2, 'class')) || (v === 'const' && isName(2, 'enum'));
+        if (v === 'function' || v === 'class' || twoWord || v === 'enum' || v === 'namespace' || (v === 'module' && T(2).type === 'name')) {
+          blank(p, p + 1); p++;
+          const nameTok = twoWord ? p + 2 : p + 1;
+          const nm = tokens[nameTok].value;
+          parseStatement(); exportsFound.push(nm); continue;
+        }
+        if (v === 'interface' || v === 'type' || v === 'declare') { const s = p; p++; parseStatement(); blank(s, s + 1); continue; }
+      }
+      parseStatement();
+    }
+  }
+  function finishNamespace(startTok, names, bodyOpen, innerStart, closeTok, exported, exportsFound) {
+    /* A namespace that holds only types emits nothing, as in tsc. */
+    const bodyStartPos = tokens[innerStart].start, bodyEndPos = tokens[closeTok].start;
+    const covered = edits.filter(e => e.text === null && e.start < bodyEndPos && e.end > bodyStartPos);
+    const allErased = tokens.slice(innerStart, closeTok).every(u => covered.some(e => u.start >= e.start && u.end <= e.end));
+    if (allErased) { blankStmt(startTok, p); return; }
+    const ns = names[0];
+    valueNames.add(ns);
+    const inner = names.slice(1);
+    let open = (exported ? 'export ' : '') + (blockDepth ? 'let ' : 'var ') + ns + '; (function (' + ns + ') {';
+    let close = '';
+    let current = ns;
+    for (const part of inner) { open += ' let ' + part + '; (function (' + part + ') {'; close = '})(' + part + ' = ' + current + '.' + part + ' || (' + current + '.' + part + ' = {})); ' + close; current = part; }
+    const assignments = exportsFound.map(nm => typeof nm === 'string'
+      ? ' ' + current + '.' + nm + ' = ' + nm + ';'
+      : ' Object.defineProperty(' + current + ', ' + JSON.stringify(nm.live) + ', { get() { return ' + nm.live + '; }, set(v) { ' + nm.live + ' = v; }, enumerable: true, configurable: true });').join('');
+    replace(tokens[startTok].start, tokens[bodyOpen].end, open);
+    replace(tokens[closeTok].start, tokens[closeTok].end, (assignments ? ';' + assignments : '') + ' ' + close + '})(' + ns + ' || (' + ns + ' = {}));');
+  }
+
+  /* expressions: enough structure to find every type position */
+  function parseExpression(opts = {}) {
+    parseAssignment(opts);
+    while (at(',')) { p++; parseAssignment(opts); }
+  }
+  const ASSIGN_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '|=', '^=', '&&=', '||=', '??=']);
+  const BINARY_OPS = new Set(['||', '&&', '??', '|', '^', '&', '==', '!=', '===', '!==', '<', '<=', '<<', '+', '-', '*', '/', '%', '**', '>']);
+  function parseAssignment(opts = {}) {
+    if (arrowAhead()) { parseArrow(); return; }
+    if (isName(0, 'yield') && !opts.notYield) { p++; if (at('*')) p++; if (!T().nl && !at(')') && !at(']') && !at('}') && !at(',') && !at(';') && !at(':') && T().type !== 'eof') parseAssignment(opts); return; }
+    parseConditional(opts);
+    if (T().type === 'punct' && ASSIGN_OPS.has(T().value)) { p++; parseAssignment(opts); }
+    else if (at('>') && at('>', 1) && at('=', 2)) { p += 3; parseAssignment(opts); }
+    else if (at('>') && at('>', 1) && at('>', 2) && at('=', 3)) { p += 4; parseAssignment(opts); }
+    else if (at('>') && at('=', 1) && T(1).start === T().end) { p += 2; parseAssignment(opts); }
+  }
+  function parseConditional(opts) {
+    parseBinary(opts);
+    if (at('?')) { p++; parseAssignment({ ...opts, noIn: false }); expect(':'); parseAssignment(opts); }
+  }
+  function parseBinary(opts) {
+    parseUnary(opts);
+    for (;;) {
+      const t = T();
+      if (t.type === 'punct' && t.value === '>') {
+        /* `>`, `>=`, `>>`, `>>>` arrive as single characters */
+        let k = 1; while (at('>', k) && T(k).start === T(k - 1).end) k++;
+        if (at('=', k) && T(k).start === T(k - 1).end) { if (k === 1 && !at('=', k + 1)) { p += 2; parseUnary(opts); continue; } return; }
+        p += k; parseUnary(opts); continue;
+      }
+      if (t.type === 'punct' && BINARY_OPS.has(t.value)) { p++; parseUnary(opts); continue; }
+      if (t.type === 'name' && (t.value === 'instanceof' || (t.value === 'in' && !opts.noIn))) { p++; parseUnary(opts); continue; }
+      if (t.type === 'name' && (t.value === 'as' || t.value === 'satisfies') && !t.nl) {
+        const s = p; p++;
+        if (isName(0, 'const')) p++; else parseType();
+        blank(s, p); continue;
+      }
+      return;
+    }
+  }
+  function parseUnary(opts) {
+    const t = T();
+    if (t.type === 'punct' && ['!', '~', '+', '-', '++', '--'].includes(t.value)) { p++; parseUnary(opts); return; }
+    if (t.type === 'name' && ['typeof', 'void', 'delete'].includes(t.value) && !isPropertyAccessName()) { p++; parseUnary(opts); return; }
+    if (t.type === 'name' && t.value === 'await' && !at('=>', 1) && !at(')', 1) && !at(',', 1) && !at(';', 1)) { p++; parseUnary(opts); return; }
+    if (t.type === 'punct' && t.value === '<') {
+      /* `<T>expr` type assertion (generic arrows are handled by arrowAhead) */
+      const s = p; p++; parseType(); expect('>'); blank(s, p); parseUnary(opts); return;
+    }
+    parsePostfix(opts);
+  }
+  function isPropertyAccessName() { return at('.', 1) || at('=', 1) || at(':', 1); }
+  function parsePostfix(opts) {
+    parseLeftHandSide(opts);
+    if (!T().nl && (at('++') || at('--'))) p++;
+  }
+  function parseLeftHandSide() {
+    if (isName(0, 'new') && !at('.', 1)) {
+      p++;
+      if (at('.')) { p += 2; return parseCallTail(); }
+      parseMemberOnly();
+      if (at('<')) tryTypeArguments(true);
+      if (at('(')) parseArguments();
+      return parseCallTail();
+    }
+    parsePrimary();
+    parseCallTail();
+  }
+  function parseMemberOnly() {
+    if (isName(0, 'new') && !at('.', 1)) { parseLeftHandSide(); return; }
+    parsePrimary();
+    for (;;) {
+      if (at('.') || at('?.')) { p++; if (T().type === 'name') p++; continue; }
+      if (at('[')) { p++; parseExpression(); expect(']'); continue; }
+      if (at('!') && !T().nl && !at('=', 1)) { blank(p, p + 1); p++; continue; }
       break;
     }
-    return j;
   }
-
-  function readIdentAt(text, j) {
-    if (!isIdStart(text[j])) return '';
-    let k = j;
-    while (k < text.length && isIdChar(text[k])) k++;
-    return text.slice(j, k);
+  function tryTypeArguments(isNew) {
+    /* `<…>` after an expression is a type argument list when it parses as one
+     * and the next token may follow type arguments - tsc's
+     * canFollowTypeArgumentsInExpression: `(` or a template always; `<`, `>`,
+     * `+`, `-` never; otherwise a line break, a binary operator or anything
+     * that cannot start an expression (instantiation expressions). */
+    void isNew;
+    const s = p;
+    const ok = tryParse(() => {
+      parseTypeArgumentsInType();
+      if (!canFollowTypeArguments()) throw new TsEraseError('not type arguments', 0);
+    });
+    if (ok) blank(s, p);
+    return ok;
   }
-
-  function readEnumBody(j, name) {
-    const bodyStart = j + 1;
-    const bodyEnd = readBalanced(j, '{', '}');
-    const body = src.slice(bodyStart, bodyEnd - 1);
-    const members = [];
-    let idx = 0;
+  const BINARY_WORDS = new Set(['in', 'instanceof', 'as', 'satisfies']);
+  const EXPR_START_PUNCT = new Set(['(', '[', '{', '!', '~', '++', '--', '#', '@', '...', '/', '/=']);
+  function canFollowTypeArguments() {
+    const t = T();
+    if (t.type === 'tmpl' || t.type === 'tmplHead') return true;
+    if (t.type === 'punct') {
+      if (t.value === '(') return true;
+      if (t.value === '<' || t.value === '>' || t.value === '+' || t.value === '-') return false;
+      if (t.nl) return true;
+      if (BINARY_OPS.has(t.value) || t.value === '>=' || t.value === '>>' || t.value === '>>>') return true;
+      return !EXPR_START_PUNCT.has(t.value);
+    }
+    if (t.type === 'eof') return true;
+    if (t.nl) return true;
+    if (t.type === 'name' && BINARY_WORDS.has(t.value)) return true;
+    return false; // names, numbers, strings, regexes start an expression
+  }
+  function parseCallTail() {
+    for (;;) {
+      const t = T();
+      if (t.type === 'punct') {
+        if (t.value === '.' || t.value === '?.') {
+          p++;
+          if (T().type === 'name') { p++; continue; }
+          if (t.value === '?.' && at('(')) { parseArguments(); continue; }
+          if (t.value === '?.' && at('[')) { p++; parseExpression(); expect(']'); continue; }
+          if (t.value === '?.' && at('<')) { if (tryTypeArguments()) continue; }
+          fail('Expected a property name');
+        }
+        if (t.value === '[') { p++; parseExpression(); expect(']'); continue; }
+        if (t.value === '(') { parseArguments(); continue; }
+        if (t.value === '!' && !t.nl && !(at('=', 1) && T(1).start === t.end)) { blank(p, p + 1); p++; continue; }
+        if (t.value === '<') { if (tryTypeArguments(false)) continue; return; }
+        return;
+      }
+      if (t.type === 'tmpl') { p++; continue; }
+      if (t.type === 'tmplHead') { parseTemplate(); continue; }
+      return;
+    }
+  }
+  function parseArguments() {
+    expect('(');
+    while (!at(')')) { if (at('...')) p++; parseAssignment(); if (at(',')) p++; else break; }
+    expect(')');
+  }
+  function parseTemplate() {
+    p++; // head
+    for (;;) {
+      parseExpression();
+      const t = T();
+      if (t.type === 'tmplMid') { p++; continue; }
+      if (t.type === 'tmplTail') { p++; return; }
+      fail('Unterminated template expression');
+    }
+  }
+  function parsePrimary() {
+    const t = T();
+    if (t.type === 'num' || t.type === 'str' || t.type === 'regex' || t.type === 'tmpl') { p++; return; }
+    if (t.type === 'tmplHead') { parseTemplate(); return; }
+    if (t.type === 'name') {
+      if (t.value === 'function' || (t.value === 'async' && isName(1, 'function') && !T(1).nl)) { parseFunction(p, false); return; }
+      if (t.value === 'class') { parseClass(); return; }
+      if (t.value === 'import' && at('(', 1)) { p++; parseArguments(); return; }
+      p++; return;
+    }
+    if (t.type === 'punct') {
+      if (t.value === '(') { p++; parseExpression(); expect(')'); return; }
+      if (t.value === '[') {
+        p++;
+        while (!at(']')) { if (at(',')) { p++; continue; } if (at('...')) p++; parseAssignment(); if (at(',')) p++; else break; }
+        expect(']'); return;
+      }
+      if (t.value === '{') { parseObjectLiteral(); return; }
+      if (t.value === '#') { p += 2; return; }
+      if (t.value === '@') fail('Decorators on class expressions need the real TypeScript compiler (npm install typescript)');
+    }
+    fail('Unexpected token' + (t.value ? " '" + t.value + "'" : ''));
+  }
+  function parseObjectLiteral() {
+    expect('{');
+    while (!at('}')) {
+      if (at('...')) { p++; parseAssignment(); }
+      else {
+        let isMethodPrefix = false;
+        if ((isName(0, 'get') || isName(0, 'set') || isName(0, 'async')) && !at(',', 1) && !at(':', 1) && !at('(', 1) && !at('}', 1) && !at('=', 1) && !at('<', 1)) { p++; isMethodPrefix = true; }
+        if (at('*')) p++;
+        if (at('[')) { p++; parseAssignment(); expect(']'); }
+        else p++;
+        if (at('(') || at('<')) {
+          if (at('<')) { const s = p; parseTypeParameters(); blank(s, p); }
+          parseParams({});
+          if (at(':')) eraseAnnotation();
+          parseFunctionBody();
+        } else if (at(':')) { p++; parseAssignment(); }
+        else if (at('=')) { p++; parseAssignment(); } // shorthand default in patterns
+        else if (isMethodPrefix) fail('Expected a method');
+      }
+      if (at(',')) p++; else break;
+    }
+    expect('}');
+  }
+  /* Arrow functions, with optional type parameters, typed parameters and a
+   * return type: `<T,>(a: T): T => a`, `async (x?: number) => x`, `x => x`. */
+  function arrowAhead() {
     let k = 0;
-    while (k < body.length) {
-      k = skipWsAndCommentsIn(body, k);
-      if (k >= body.length) break;
-      if (body[k] === ',') { k++; continue; }
-      let mname = '';
-      while (k < body.length && isIdChar(body[k])) { mname += body[k]; k++; }
-      if (!mname) { k++; continue; }
-      let mval;
-      let hasValue = false;
-      k = skipWsAndCommentsIn(body, k);
-      if (k < body.length && body[k] === '=') {
-        hasValue = true;
-        k++;
-        let valStr = '';
-        let d = 0;
-        while (k < body.length) {
-          const c = body[k];
-          if (c === '(' || c === '[' || c === '{') { d++; valStr += c; k++; continue; }
-          if (c === ')' || c === ']' || c === '}') { if (d === 0) break; d--; valStr += c; k++; continue; }
-          if (d === 0 && (c === ',' || c === '\n')) break;
-          valStr += c; k++;
+    if (isName(0, 'async') && !T(1).nl && (at('(', 1) || at('<', 1) || (T(1).type === 'name' && at('=>', 2)))) k = 1;
+    const t = T(k);
+    if (t.type === 'name' && at('=>', k + 1) && !T(k + 1).nl) return true;
+    if (t.type === 'punct' && (t.value === '(' || t.value === '<')) {
+      const save = p, saveEdits = edits.length;
+      p += k;
+      let ok = false;
+      try {
+        if (at('<')) parseTypeParameters();
+        if (at('(')) {
+          skipBalanced('(', ')');
+          if (at('=>') && !T().nl) ok = true;
+          else if (at(':')) { p++; inArrowReturn = true; try { parseType(); } finally { inArrowReturn = false; } ok = at('=>'); }
         }
-        mval = valStr.trim();
-      }
-      members.push({ name: mname, value: mval, hasValue });
+      } catch (e) { if (!(e instanceof TsEraseError)) throw e; }
+      p = save; edits.length = saveEdits;
+      return ok;
     }
-    const propParts = [];
-    const reverseParts = [];
-    let autoIdx2 = 0;
-    for (const m of members) {
-      let val;
-      if (m.hasValue) val = m.value;
-      else val = String(autoIdx2);
-      // For computed values, reference the enum object: `Add * 2` -> `Math.Add * 2`
-      if (m.hasValue && !/^-?\d+$/.test(val)) {
-        val = val.replace(/\b([a-zA-Z_$][\w$]*)\b/g, (match, ident) => {
-          const isMember = members.some(mm => mm.name === ident);
-          return isMember ? name + '.' + ident : match;
-        });
+    return false;
+  }
+  let inArrowReturn = false;
+  function parseArrow() {
+    if (isName(0, 'async')) p++;
+    if (T().type === 'name') { p++; }
+    else {
+      if (at('<')) { const s = p; parseTypeParameters(); blank(s, p); }
+      parseParams({});
+      if (at(':')) {
+        /* JS forbids a line break before `=>`. When the return type spans
+         * lines, blank it on one line and move its line breaks after `=>` so
+         * later line numbers stay the same. */
+        const from = tokens[p - 1].end; p++; parseType();
+        if (!at('=>')) fail("Expected '=>'");
+        const gap = src.slice(from, T().start), breaks = gap.match(/\r\n|[\n\r\u2028\u2029]/g);
+        if (breaks) { replace(from, T().start, ' '); insert(T().end, breaks.join('')); }
+        else blankRange(from, T().start);
       }
-      propParts.push(m.name + ': ' + val);
-      if (/^-?\d+$/.test(val)) {
-        reverseParts.push(val + ': ' + JSON.stringify(m.name));
-      }
-      autoIdx2 = (parseInt(val) || 0) + 1;
     }
-    const allProps = propParts.concat(reverseParts);
-    const hasComputed = members.some(m => m.hasValue && !/^-?\d+$/.test(m.value));
-    if (hasComputed) {
-      // Use IIFE so computed members can reference enum members without TDZ
-      const localParts = [];
-      let autoIdx3 = 0;
-      const returnParts = [];
-      for (const m of members) {
-        let val;
-        if (m.hasValue) val = m.value;
-        else val = String(autoIdx3);
-        if (m.hasValue && !/^-?\d+$/.test(val)) {
-          val = val.replace(/\b([a-zA-Z_$][\w$]*)\b/g, (match, ident) => {
-            const isMember = members.some(mm => mm.name === ident);
-            return isMember ? m.name : match;
-          });
-        }
-        localParts.push('var ' + m.name + ' = ' + val + ';');
-        returnParts.push(m.name + ': ' + m.name);
-        autoIdx3 = (parseInt(val) || 0) + 1;
-      }
-      // Add reverse mappings for numeric values
-      for (const m of members) {
-        const val = m.hasValue ? m.value : String(autoIdx3);
-        if (/^-?\d+$/.test(val)) {
-          returnParts.push(val + ': ' + JSON.stringify(m.name));
-        }
-      }
-      return 'var ' + name + ' = (function() { ' + localParts.join(' ') +
-        ' return { ' + returnParts.join(', ') + ' }; })();';
-    }
-    return 'const ' + name + ' = {' + allProps.join(', ') + '};';
+    expect('=>');
+    if (at('{')) parseFunctionBody(); else parseAssignment();
   }
 
-  // Read a TS enum body from a string (for export enum)
-  function readEnumBodyFromText(text, j, name) {
-    const bodyStart = j + 1;
-    let depth = 0;
-    let end = j;
-    while (end < text.length) {
-      const c = text[end];
-      if (c === '"' || c === "'" || c === '`') { end++; while (end < text.length && text[end] !== c) { if (text[end] === '\\') end++; end++; } end++; continue; }
-      if (c === '{') { depth++; end++; continue; }
-      if (c === '}') { if (depth === 0) { end++; break; } depth--; end++; continue; }
-      end++;
+  /* text of a source range with the edits inside it applied */
+  function applyEditsInRange(start, end) {
+    const inside = edits.filter(e => e.start >= start && e.end <= end).sort((a, b) => a.start - b.start);
+    let out = '', pos = start;
+    for (const e of inside) { out += src.slice(pos, e.start) + (e.text === null ? '' : e.text); pos = e.end; }
+    return out + src.slice(pos, end);
+  }
+  function replaceKeepingLines(start, end, text) {
+    const lines = (src.slice(start, end).match(/\n/g) || []).length;
+    for (let k = edits.length - 1; k >= 0; k--) if (edits[k].start >= start && edits[k].end <= end) edits.splice(k, 1);
+    edits.push({ start, end, text: text + '\n'.repeat(lines) });
+  }
+
+  parseProgram();
+
+  /* ---- import elision: bindings used only as types are dropped ---- */
+  const erased = edits.filter(e => e.text === null).sort((a, b) => a.start - b.start);
+  const isErased = pos => { let lo = 0, hi = erased.length - 1; while (lo <= hi) { const mid = (lo + hi) >> 1; const e = erased[mid]; if (pos < e.start) hi = mid - 1; else if (pos >= e.end) lo = mid + 1; else return true; } return false; };
+  const importTokRanges = importSpecs.map(s => [tokens[s.startTok].start, tokens[s.endTok - 1].end]);
+  const inImport = pos => importTokRanges.some(([a, b]) => pos >= a && pos < b);
+  const used = new Set();
+  const exportFromRanges = exportSpecLists.filter(l => l.fromModule).map(l => [tokens[l.startTok].start, tokens[l.endTok - 1].end]);
+  const inExportFrom = pos => exportFromRanges.some(([a, b]) => pos >= a && pos < b);
+  const isP = (u, v) => u && u.type === 'punct' && u.value === v;
+  /* tsc keeps an import referenced by a computed member name inside a type
+   * (`[DRAFT_STATE]: T`), because that name is a value reference. */
+  const computedTypeKey = k => {
+    const before = tokens[k - 1], member = tokens[k - 2];
+    if (!isP(before, '[') || !(isP(member, '{') || isP(member, ';') || isP(member, ',') || before.nl || (member && member.type === 'name' && member.value === 'readonly'))) return false;
+    let j = k + 1; while (isP(tokens[j], '.') && tokens[j + 1] && tokens[j + 1].type === 'name') j += 2;
+    return isP(tokens[j], ']') && (isP(tokens[j + 1], ':') || isP(tokens[j + 1], '?') || isP(tokens[j + 1], '(') || isP(tokens[j + 1], '<'));
+  };
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k];
+    if (t.type !== 'name' || inImport(t.start) || inExportFrom(t.start)) continue;
+    if (isErased(t.start) && !computedTypeKey(k)) continue;
+    const prev = tokens[k - 1];
+    if (prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.') ) continue;
+    used.add(t.value);
+  }
+  for (const list of exportSpecLists) if (!list.fromModule) for (const spec of list.specs) if (!spec.typeOnly) used.add(tokens[spec.localTok].value);
+  for (const stmt of importSpecs) {
+    const keepDefault = stmt.defaultLike.filter(d => used.has(tokens[d.tok].value));
+    const keepSpecs = stmt.specs.filter(s => !s.typeOnly && used.has(tokens[s.localTok].value));
+    const total = stmt.defaultLike.length + stmt.specs.length;
+    if (total > 0 && keepDefault.length + keepSpecs.length === 0) { blankStmt(stmt.startTok, stmt.endTok); continue; }
+    for (const s of stmt.specs) if (!keepSpecs.includes(s)) blank(s.specStart, s.endWithComma);
+    for (const d of stmt.defaultLike) if (!keepDefault.includes(d)) {
+      /* `import D, { x }` with D unused: drop `D,` */
+      const k = d.tok; const comma = tokens[k + 1] && tokens[k + 1].type === 'punct' && tokens[k + 1].value === ',' ? k + 2 : k + 1;
+      if (stmt.hadBraces) blank(k, comma);
     }
-    const body = text.slice(bodyStart, end - 1);
-    const members = [];
+  }
+  /* ---- export elision: specifiers naming only types are dropped ---- */
+  for (const list of exportSpecLists) {
+    if (list.fromModule) { for (const s of list.specs) if (s.typeOnly) blank(s.specStart, s.endWithComma); continue; }
+    const drop = list.specs.filter(s => s.typeOnly || (typeNames.has(tokens[s.localTok].value) && !valueNames.has(tokens[s.localTok].value) && !importSpecs.some(st => st.specs.some(x => tokens[x.localTok].value === tokens[s.localTok].value) || st.defaultLike.some(d => tokens[d.tok].value === tokens[s.localTok].value))));
+    if (drop.length === list.specs.length && list.specs.length) { blankStmt(list.startTok, list.endTok); continue; }
+    for (const s of drop) blank(s.specStart, s.endWithComma);
+  }
+
+  /* ---- ASI: an erased statement must not join its neighbours ----
+   * `a\ntype T = X\n(b)` would become `a(b)`. When the next kept token could
+   * continue the previous kept one, the erased range starts with `;`. */
+  {
+    const merged = [];
+    for (const e of edits.filter(x => x.text === null).sort((a, b) => a.start - b.start)) {
+      const last = merged[merged.length - 1];
+      if (last && e.start <= last.end) { if (e.end > last.end) last.end = e.end; } else merged.push({ start: e.start, end: e.end });
+    }
+    const tokErased = t => { let lo = 0, hi = merged.length - 1; while (lo <= hi) { const mid = (lo + hi) >> 1, e = merged[mid]; if (t.start < e.start) hi = mid - 1; else if (t.start >= e.end) lo = mid + 1; else return t.end <= e.end; } return false; };
+    const HAZARD = new Set(['(', '[', '+', '-', '/', '/=', '`', '++', '--', '<', '.', '?.', ',', '*', '=']);
+    for (const [a, b] of stmtErasures) {
+      let k = a - 1; while (k >= 0 && tokErased(tokens[k])) k--;
+      if (k < 0) continue;
+      const prev = tokens[k];
+      if (prev.type === 'punct' && (prev.value === ';' || prev.value === '{')) continue;
+      let j = b; while (j < tokens.length - 1 && tokErased(tokens[j])) j++;
+      const next = tokens[j];
+      const hazard = next.type === 'regex' || next.type === 'tmpl' || next.type === 'tmplHead' || (next.type === 'punct' && HAZARD.has(next.value));
+      if (hazard) replace(tokens[a].start, tokens[a].start + 1, ';');
+    }
+  }
+  /* ---- decorator helpers (tsc's __decorate / __param), on the first
+   * statement's line so later line numbers stay the same ---- */
+  if (usesDecorate || usesParam) {
     let k = 0;
-    while (k < body.length) {
-      k = skipWsAndCommentsIn(body, k);
-      if (k >= body.length) break;
-      if (body[k] === ',') { k++; continue; }
-      let mname = '';
-      while (k < body.length && isIdChar(body[k])) { mname += body[k]; k++; }
-      if (!mname) { k++; continue; }
-      let mval;
-      let hasValue = false;
-      k = skipWsAndCommentsIn(body, k);
-      if (k < body.length && body[k] === '=') {
-        hasValue = true;
-        k++;
-        let valStr = '';
-        let d = 0;
-        while (k < body.length) {
-          const c = body[k];
-          if (c === '(' || c === '[' || c === '{') { d++; valStr += c; k++; continue; }
-          if (c === ')' || c === ']' || c === '}') { if (d === 0) break; d--; valStr += c; k++; continue; }
-          if (d === 0 && (c === ',' || c === '\n')) break;
-          valStr += c; k++;
-        }
-        mval = valStr.trim();
-      }
-      members.push({ name: mname, value: mval, hasValue });
-    }
-    const propParts = [];
-    const reverseParts = [];
-    let autoIdx2 = 0;
-    for (const m of members) {
-      let val;
-      if (m.hasValue) val = m.value;
-      else val = String(autoIdx2);
-      // For computed values, reference the enum object: `Add * 2` -> `Math.Add * 2`
-      if (m.hasValue && !/^-?\d+$/.test(val)) {
-        val = val.replace(/\b([a-zA-Z_$][\w$]*)\b/g, (match, ident) => {
-          const isMember = members.some(mm => mm.name === ident);
-          return isMember ? name + '.' + ident : match;
-        });
-      }
-      propParts.push(m.name + ': ' + val);
-      if (/^-?\d+$/.test(val)) {
-        reverseParts.push(val + ': ' + JSON.stringify(m.name));
-      }
-      autoIdx2 = (parseInt(val) || 0) + 1;
-    }
-    const allProps = propParts.concat(reverseParts);
-    const hasComputed = members.some(m => m.hasValue && !/^-?\d+$/.test(m.value));
-    if (hasComputed) {
-      // Use IIFE so computed members can reference enum members without TDZ
-      const localParts = [];
-      let autoIdx3 = 0;
-      const returnParts = [];
-      for (const m of members) {
-        let val;
-        if (m.hasValue) val = m.value;
-        else val = String(autoIdx3);
-        if (m.hasValue && !/^-?\d+$/.test(val)) {
-          val = val.replace(/\b([a-zA-Z_$][\w$]*)\b/g, (match, ident) => {
-            const isMember = members.some(mm => mm.name === ident);
-            return isMember ? m.name : match;
-          });
-        }
-        localParts.push('var ' + m.name + ' = ' + val + ';');
-        returnParts.push(m.name + ': ' + m.name);
-        autoIdx3 = (parseInt(val) || 0) + 1;
-      }
-      // Add reverse mappings for numeric values
-      for (const m of members) {
-        const val = m.hasValue ? m.value : String(autoIdx3);
-        if (/^-?\d+$/.test(val)) {
-          returnParts.push(val + ': ' + JSON.stringify(m.name));
-        }
-      }
-      return 'var ' + name + ' = (function() { ' + localParts.join(' ') +
-        ' return { ' + returnParts.join(', ') + ' }; })();';
-    }
-    return 'const ' + name + ' = {' + allProps.join(', ') + '};';
+    while (tokens[k].type === 'str' && (isP(tokens[k + 1], ';') || tokens[k + 1].nl || tokens[k + 1].type === 'eof')) k += isP(tokens[k + 1], ';') ? 2 : 1;
+    let helpers = '';
+    if (usesDecorate) helpers += 'var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) { var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d; if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc); else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r; return c > 3 && r && Object.defineProperty(target, key, r), r; }; ';
+    if (usesParam) helpers += 'var __param = (this && this.__param) || function (paramIndex, decorator) { return function (target, key) { decorator(target, key, paramIndex); }; }; ';
+    insert(tokens[k].start, helpers);
   }
-
-  function readDecorators(j) {
-    let decorators = [];
-    while (j < n) {
-      j = skipWsAndComments(j);
-      if (src[j] === '@' && isIdStart(src[j+1])) {
-        j++;
-        let expr = '';
-        while (j < n && isIdChar(src[j])) { expr += src[j]; j++; }
-        let d = 0;
-        while (j < n) {
-          const c = src[j];
-          if (c === '.') { expr += c; j++; while (j < n && isIdChar(src[j])) { expr += src[j]; j++; } continue; }
-          if (c === '(') { d++; expr += c; j++; while (j < n && d) { if (src[j] === '(') d++; else if (src[j] === ')') d--; expr += src[j]; j++; } continue; }
-          if (c === '[') { d++; expr += c; j++; while (j < n && d) { if (src[j] === '[') d++; else if (src[j] === ']') d--; expr += src[j]; j++; } continue; }
-          break;
-        }
-        decorators.push(expr);
-        continue;
-      }
-      break;
-    }
-    return { decorators, newJ: j };
+  /* ---- apply ---- */
+  edits.sort((a, b) => a.start - b.start || a.end - b.end);
+  let out = '', pos = 0;
+  for (const e of edits) {
+    if (e.start < pos) { if (e.end <= pos) continue; e.start = pos; }
+    out += src.slice(pos, e.start);
+    out += e.text === null ? src.slice(e.start, e.end).replace(/[^\n\r]/g, ' ') : e.text;
+    pos = e.end;
   }
-
-  // Check if the keyword at position i matches the expected word
-  function keywordAt(i, word) {
-    if (src.substr(i, word.length) !== word) return false;
-    const after = src[i + word.length];
-    return after === undefined || after === ' ' || after === '\t' || after === '\n' || after === '\r' || after === '<' || after === '=';
-  }
-
-  // Check if we're at a keyword position (not part of an identifier)
-  function isAtKeyword(i) {
-    // Check the character before - if it's an identifier char, we're not at a keyword
-    // But since we emit char by char, the last char in `out` tells us
-    const prev = out.length > 0 ? out[out.length - 1] : '';
-    return !isIdChar(prev);
-  }
-
-  while (i < n) {
-    const c = src[i];
-
-    // Strings — emit verbatim
-    if (c === '"' || c === "'" || c === '`') {
-      const start = i;
-      i = skipString(i);
-      out += src.slice(start, i);
-      continue;
-    }
-
-    // Comments — emit verbatim
-    if (c === '/' && src[i+1] === '/') {
-      const e = src.indexOf('\n', i);
-      out += src.slice(i, e < 0 ? n : e);
-      i = e < 0 ? n : e;
-      continue;
-    }
-    if (c === '/' && src[i+1] === '*') {
-      const e = src.indexOf('*/', i);
-      out += src.slice(i, e < 0 ? n : e + 2);
-      i = e < 0 ? n : e + 2;
-      continue;
-    }
-
-    // ---- `const enum` — skip `const`, let enum handler emit `const name = ...` ----
-    if (isAtKeyword(i) && c === 'c' && keywordAt(i, 'const')) {
-      const afterConst = skipWsAndComments(i + 5);
-      if (afterConst < n && src.substr(afterConst, 4) === 'enum' && (src[afterConst + 4] === ' ' || src[afterConst + 4] === '\t' || src[afterConst + 4] === '\n')) {
-        i = afterConst;
-        continue;
-      }
-    }
-
-    // ---- enum declarations ----
-    if (isAtKeyword(i) && c === 'e' && keywordAt(i, 'enum')) {
-      // `enum Name { ... }` or `export enum Name { ... }` or `declare enum Name { ... }`
-      // For `declare enum`, the `declare` was already handled (stripped).
-      // For `export enum`, the `export` was already emitted.
-      let j = skipWsAndComments(i + 4);
-      const ename = readIdent(j);
-      if (ename) {
-        j += ename.length;
-        j = skipWsAndComments(j);
-        if (src[j] === '{') {
-          const enumCode = readEnumBody(j, ename);
-          // If preceded by `export`, emit `export const` instead of `const`
-          const trimmed = out.trimEnd();
-          if (/export\s+$/.test(trimmed)) {
-            out = trimmed.replace(/export\s+$/, 'export ') + enumCode;
-          } else {
-            out += enumCode;
-          }
-          i = readBalanced(j, '{', '}');
-          i = skipWsAndComments(i);
-          if (src[i] === ';') i++;
-          continue;
-        }
-      }
-    }
-
-    // ---- namespace / module declarations ----
-    if (isAtKeyword(i) && c === 'n' && keywordAt(i, 'namespace')) {
-      let j = skipWsAndComments(i + 9);
-      const nsname = readIdent(j);
-      if (nsname) {
-        j += nsname.length;
-        j = skipWsAndComments(j);
-        if (src[j] === '{') {
-          const bodyStart = j + 1;
-          const bodyEnd = readBalanced(j, '{', '}');
-          const body = src.slice(bodyStart, bodyEnd - 1);
-          // Strip `export` keywords inside namespace bodies (they're TS-only
-          // inside namespaces; the namespace object handles visibility).
-          const strippedBody = stripTypes(body.replace(/\bexport\s+/g, ''));
-          const exportNames = [...body.matchAll(/\bexport\s+(?:const|let|var|function|class|enum)\s+(\w+)/g)].map(m => m[1]);
-          const exportAssigns = exportNames.map(n => 'exports.' + n + ' = ' + n + ';').join(' ');
-          out += 'var ' + nsname + ' = ' + nsname + ' || {};(function(exports){' + strippedBody + exportAssigns + '})(typeof ' + nsname + ' !== "undefined" ? ' + nsname + ' : (globalThis.' + nsname + ' = {}));';
-          i = bodyEnd;
-          i = skipWsAndComments(i);
-          if (src[i] === ';') i++;
-          continue;
-        }
-      }
-    }
-    if (isAtKeyword(i) && c === 'm' && keywordAt(i, 'module')) {
-      let j = skipWsAndComments(i + 6);
-      const nsname = readIdent(j);
-      if (nsname) {
-        j += nsname.length;
-        j = skipWsAndComments(j);
-        if (src[j] === '{') {
-          const bodyStart = j + 1;
-          const bodyEnd = readBalanced(j, '{', '}');
-          const body = src.slice(bodyStart, bodyEnd - 1);
-          const strippedBody = stripTypes(body.replace(/\bexport\s+/g, ''));
-          const exportNames = [...body.matchAll(/\bexport\s+(?:const|let|var|function|class|enum)\s+(\w+)/g)].map(m => m[1]);
-          const exportAssigns = exportNames.map(n => 'exports.' + n + ' = ' + n + ';').join(' ');
-          out += 'var ' + nsname + ' = ' + nsname + ' || {};(function(exports){' + strippedBody + exportAssigns + '})(typeof ' + nsname + ' !== "undefined" ? ' + nsname + ' : (globalThis.' + nsname + ' = {}));';
-          i = bodyEnd;
-          i = skipWsAndComments(i);
-          if (src[i] === ';') i++;
-          continue;
-        }
-      }
-    }
-
-    // ---- decorators ----
-    if (c === '@' && isIdStart(src[i+1])) {
-      const dec = readDecorators(i);
-      if (dec.decorators.length > 0) {
-        const decs = dec.decorators.map(d => '(typeof ' + d + ' === "function" ? ' + d + ' : ' + d + ')').join(', ');
-        out += '/*DECORATORS:' + decs + '*/';
-        i = dec.newJ;
-        continue;
-      }
-    }
-
-    // ---- `export type/interface/enum/declare` ----
-    if (isAtKeyword(i) && c === 'e' && keywordAt(i, 'export')) {
-      const j = skipWsAndComments(i + 6);
-      const next = readIdent(j);
-      if ((next === 'type' || next === 'interface') && src[j + next.length] !== '=') {
-        // Skip `export type/interface Name ...`
-        out += src.slice(i, j);
-        i = j + next.length;
-        i = skipWsAndComments(i);
-        const name = readIdent(i);
-        if (name) i += name.length;
-        i = skipWsAndComments(i);
-        if (src[i] === '<') { i = readBalanced(i, '<', '>'); }
-        i = skipWsAndComments(i);
-        if (src[i] === '=') {
-          i++;
-          let d = 0;
-          while (i < n) {
-            const sc = src[i];
-            if (sc === '"' || sc === "'" || sc === '`') { i = skipString(i); continue; }
-            if (sc === '{') { d++; i++; continue; }
-            if (sc === '}') { if (d === 0) { i++; break; } d--; i++; continue; }
-            if (d === 0 && sc === ';') { i++; break; }
-            i++;
-          }
-        } else if (src[i] === '{') {
-          i = readBalanced(i, '{', '}');
-          i = skipWsAndComments(i);
-          if (src[i] === ';') i++;
-        } else {
-          let d = 0;
-          while (i < n) {
-            const sc = src[i];
-            if (sc === '"' || sc === "'" || sc === '`') { i = skipString(i); continue; }
-            if (sc === '{') { d++; i++; continue; }
-            if (sc === '}') { if (d === 0) { i++; break; } d--; i++; continue; }
-            if (d === 0 && sc === ';') { i++; break; }
-            if (d === 0 && sc === '\n') { i++; break; }
-            i++;
-          }
-        }
-        continue;
-      }
-      if (next === 'enum' && src[j + next.length] !== '=') {
-        // `export enum Name { ... }` — emit `export ` and let the enum handler pick it up
-        out += src.slice(i, j) + next;
-        i = j + next.length;
-        continue;
-      }
-      if (next === 'declare') {
-        out += src.slice(i, j);
-        i = j + next.length;
-        let d = 0;
-        while (i < n) {
-          const sc = src[i];
-          if (sc === '"' || sc === "'" || sc === '`') { i = skipString(i); continue; }
-          if (sc === '{') { d++; i++; continue; }
-          if (sc === '}') { if (d === 0) { i++; break; } d--; i++; continue; }
-          if (d === 0 && sc === ';') { i++; break; }
-          if (d === 0 && sc === '\n') { i++; break; }
-          i++;
-        }
-        continue;
-      }
-    }
-
-    // ---- `declare` ----
-    if (isAtKeyword(i) && c === 'd' && keywordAt(i, 'declare')) {
-      i += 7;
-      let d = 0;
-      while (i < n) {
-        const sc = src[i];
-        if (sc === '"' || sc === "'" || sc === '`') { i = skipString(i); continue; }
-        if (sc === '{') { d++; i++; continue; }
-        if (sc === '}') { if (d === 0) { i++; break; } d--; i++; continue; }
-        if (d === 0 && sc === ';') { i++; break; }
-        if (d === 0 && sc === '\n') { i++; break; }
-        i++;
-      }
-      continue;
-    }
-
-    // ---- `abstract` ----
-    if (isAtKeyword(i) && c === 'a' && keywordAt(i, 'abstract')) {
-      i += 8;
-      continue;
-    }
-
-    // ---- `readonly` ----
-    if (isAtKeyword(i) && c === 'r' && keywordAt(i, 'readonly')) {
-      i += 8;
-      continue;
-    }
-
-    // ---- `public` / `private` / `protected` ----
-    if (isAtKeyword(i) && c === 'p') {
-      if (keywordAt(i, 'public')) { i += 6; continue; }
-      if (keywordAt(i, 'private')) { i += 7; continue; }
-      if (keywordAt(i, 'protected')) { i += 9; continue; }
-    }
-
-    // ---- `override` ----
-    if (isAtKeyword(i) && c === 'o' && keywordAt(i, 'override')) {
-      i += 8;
-      continue;
-    }
-
-    // ---- `satisfies` operator ----
-    if (isAtKeyword(i) && c === 's' && keywordAt(i, 'satisfies')) {
-      i += 9;
-      i = skipWsAndComments(i);
-      let tk = i;
-      let d2 = 0;
-      while (tk < n) {
-        const tc = src[tk];
-        if (tc === '<' || tc === '(' || tc === '[') { d2++; tk++; continue; }
-        if (tc === '>' || tc === ')' || tc === ']') { if (d2 === 0) break; d2--; tk++; continue; }
-        if (d2 === 0) {
-          if (tc === ',' || tc === '=' || tc === ';' || tc === '{' || tc === '}' || tc === '\n' || tc === '?') break;
-        }
-        if (tc === '"' || tc === "'" || tc === '`') { tk = skipString(tk); continue; }
-        tk++;
-      }
-      i = tk;
-      continue;
-    }
-
-    // ---- `using` declarations ----
-    if (isAtKeyword(i) && c === 'u' && keywordAt(i, 'using')) {
-      i += 5;
-      out += ' const';
-      continue;
-    }
-
-    // ---- `import type` ----
-    if (isAtKeyword(i) && c === 'i' && keywordAt(i, 'import')) {
-      const j = skipWsAndComments(i + 6);
-      if (src.substr(j, 4) === 'type' && (src[j+4] === ' ' || src[j+4] === '\t' || src[j+4] === '\n')) {
-        let d = 0;
-        while (i < n) {
-          const sc = src[i];
-          if (sc === '"' || sc === "'" || sc === '`') { i = skipString(i); continue; }
-          if (sc === '{') { d++; i++; continue; }
-          if (sc === '}') { if (d === 0) { i++; break; } d--; i++; continue; }
-          if (d === 0 && sc === ';') { i++; break; }
-          if (d === 0 && sc === '\n') { i++; break; }
-          i++;
-        }
-        continue;
-      }
-    }
-
-    // ---- Type annotation `:` ----
-    // When we see `:`, check if it's a type annotation (not ternary, object literal, label)
-    if (c === ':') {
-      const j = skipWsAndComments(i + 1);
-      if (j < n && (isIdStart(src[j]) || src[j] === '{' || src[j] === '[' || src[j] === '<' || src[j] === '(' || src[j] === 'i' || src[j] === 's')) {
-        const beforeOut = out.trimEnd();
-        const lastOut = beforeOut[beforeOut.length - 1] || '';
-        // Check for ternary: `cond ? a : b`
-        let bl = beforeOut.length - 1;
-        while (bl >= 0 && /\s/.test(beforeOut[bl])) bl--;
-        if (beforeOut[bl] === '?') {
-          out += c; i++; continue;
-        }
-        // Check if preceded by identifier, `)`, `]`, `'`, `"`, or `}`
-        if (/[\w$\)\]'"}]/.test(lastOut)) {
-          // Parse the type expression
-          let tk = j;
-          let d2 = 0;
-          while (tk < n) {
-            const tc = src[tk];
-            if (tc === '<' || tc === '(' || tc === '[') { d2++; tk++; continue; }
-            if (tc === '>' || tc === ')' || tc === ']') { if (d2 === 0) break; d2--; tk++; continue; }
-            if (d2 === 0) {
-              if (tc === ',' || tc === '=' || tc === ';' || tc === '{' || tc === '}' || tc === '\n' || tc === '?' || tc === ':') break;
-            }
-            if (tc === '"' || tc === "'" || tc === '`') { tk = skipString(tk); continue; }
-            if (d2 === 0 && tc === '/' && (src[tk+1] === '/' || src[tk+1] === '*')) {
-              tk = src[tk+1] === '/' ? src.indexOf('\n', tk) : src.indexOf('*/', tk);
-              if (tk < 0) { tk = n; break; }
-              tk = src[tk+1] === '/' ? tk + 1 : tk + 2;
-              continue;
-            }
-            tk++;
-          }
-          const typeText = src.slice(j, tk).trim();
-          // If the type text contains a dot, parens, or brackets, it's a value
-          // expression (property access, function call, array access), not a type.
-          const hasDotAccess = /^[A-Za-z_$][\w$]*\.[A-Za-z_$]/.test(typeText);
-          // `[]` (empty brackets) is a type (array type). `[x]` or `(x)` with content is a value.
-          const hasValueAccess = /\[[^\]]+/.test(typeText) || /\(.+/.test(typeText);
-          if (!hasDotAccess && !hasValueAccess && (isTypeLike(typeText) || (typeText.length > 0 && /^[A-Za-z_$][\w$.]*$/.test(typeText) && tk < n && (src[tk] === '=' || src[tk] === ',' || src[tk] === ')' || src[tk] === '}' || src[tk] === ';')))) {
-            // Strip the annotation: skip the `:` and the type
-            i = tk;
-            continue;
-          }
-        }
-      }
-      out += c; i++; continue;
-    }
-
-    // ---- `as` expressions ----
-    if (c === 'a' && src[i+1] === 's') {
-      const after = src[i+2];
-      if (after === ' ' || after === '\t' || after === '\n' || after === '\r' || after === '<' || after === '_') {
-        const prev = out.length > 0 ? out[out.length - 1] : '';
-        if (!isIdChar(prev)) {
-          // Skip `as Type`
-          i += 2;
-          i = skipWsAndComments(i);
-          let tk = i;
-          let d2 = 0;
-          while (tk < n) {
-            const tc = src[tk];
-            if (tc === '<' || tc === '(' || tc === '[') { d2++; tk++; continue; }
-            if (tc === '>' || tc === ')' || tc === ']') { if (d2 === 0) break; d2--; tk++; continue; }
-            if (d2 === 0) {
-              if (tc === ',' || tc === '=' || tc === ';' || tc === '{' || tc === '}' || tc === '\n' || tc === '?' || tc === ':') break;
-            }
-            if (tc === '"' || tc === "'" || tc === '`') { tk = skipString(tk); continue; }
-            tk++;
-          }
-          i = tk;
-          continue;
-        }
-      }
-    }
-
-    // ---- Non-null assertion `!` ----
-    if (c === '!' && src[i+1] !== '=') {
-      const prevOut = out.trimEnd();
-      const lastOut = prevOut[prevOut.length - 1] || '';
-      if (/[\w$\)\]'"}]/.test(lastOut)) {
-        const j = skipWsAndComments(i + 1);
-        if (j < n && !/[A-Za-z0-9_$=]/.test(src[j])) {
-          i++;
-          continue;
-        }
-      }
-    }
-
-    // ---- Definite assignment `!:` in class fields ----
-    if (c === '!' && src[i+1] === ':') {
-      i++;
-      continue;
-    }
-
-    // ---- Generic call `<T>(args)` ----
-    if (c === '<' && isIdStart(src[i+1])) {
-      let tk = i + 1;
-      let d3 = 0;
-      let reachedClose = false;
-      while (tk < n) {
-        if (src[tk] === '<') { d3++; tk++; continue; }
-        if (src[tk] === '>') {
-          if (d3 === 0) { tk++; reachedClose = true; break; }
-          d3--; tk++; continue;
-        }
-        if (src[tk] === '(' || src[tk] === ',' || src[tk] === ';' || src[tk] === '=' || src[tk] === '\n') break;
-        if (src[tk] === '"' || src[tk] === "'" || src[tk] === '`') { tk = skipString(tk); continue; }
-        tk++;
-      }
-      if (reachedClose && tk > i + 1) {
-        const after = skipWsAndComments(tk);
-        if (after < n && (src[after] === '(' || src[after] === '.' || src[after] === '[' || src[after] === '=')) {
-          i = tk;
-          continue;
-        }
-      }
-    }
-
-    // Default: emit
-    out += c;
-    i++;
-  }
-
-  // ---- Post-processing ----
-
-  // Remove leftover interface/type declarations
-  out = out
-    .replace(/\b(interface|type)\s+\w+(?:\s+extends[^;\n{]*)?(?:\s*=\s*[^;\n]*;?|\s*\{[^}]*\};?)?/g, '')
-    .replace(/\bexport\s+(interface|type)\s+\w+(?:\s+extends[^;\n{]*)?(?:\s*=\s*[^;\n]*;?|\s*\{[^}]*\};?)?/g, '');
-
-  // Fix abstract methods: `speak();` inside class bodies is invalid JS.
-  // Convert abstract method declarations (`name();` with no body) to throw stubs.
-  // Only applies inside class bodies — we track brace depth and class context.
-  out = fixAbstractMethods(out);
-
-  // Fix parameter properties: `constructor( id, name)` needs `this.id = id; this.name = name;`
-  // We detect constructor params that were originally parameter properties by looking
-  // at the original source. For the post-processed output, we insert assignments.
-  // Pattern: constructor(params) { -> constructor(params) { this.x = x; ... }
-  // We need to know which params were parameter properties. Since we stripped the
-  // modifiers, we check the original source for the constructor's param list.
-  out = fixParameterProperties(out, src);
-
-  // Apply decorators: /*DECORATORS:dec1, dec2*/ class X { ... }
-  // -> __decorate([dec1, dec2], class X { ... })
-  out = out.replace(/\/\*DECORATORS:([^*]*)\*\/\s*(class\s+\w+|class\s*\{|function\s+\w*\s*\([^)]*\)\s*\{)/g, function(match, decs, target) {
-    const trimmedDecs = decs.trim();
-    // For named class: `class Calculator` -> `var Calculator = __decorate([decs], class Calculator`
-    // For anonymous: `class {` -> `__decorate([decs], class {`
-    const classMatch = target.match(/^class\s+(\w+)/);
-    if (classMatch) {
-      return 'var ' + classMatch[1] + ' = __decorate([' + trimmedDecs + '], ' + target;
-    }
-    return '__decorate([' + trimmedDecs + '], ' + target;
-  });
-
-  // Close __decorate calls: find `__decorate([...` and add closing `)` after
-  // the class/function body's closing brace.
-  out = closeDecorateCalls(out);
-
-  // Clean up trailing whitespace
-  out = out.replace(/\s+$/gm, '');
-
-  return out;
+  return out + src.slice(pos);
 }
 
-// Fix parameter properties in transpiled output by checking the original source.
+/* stripTypes keeps its name for the callers above; the erasure itself is
+ * the parser-based tsEraseTypes (NTF-186: the old character-level stripper
+ * produced invalid JavaScript for generic arrows, `new Map<K, V>()`,
+ * overloads, `<T>x` assertions and other common constructs). */
+function stripTypes(src) { return tsEraseTypes(String(src)); }
 /* Boot checkpoint: the kernel shows the last one reached if a boot stalls (NTF-225). */ try { postMessage({ type: 'boot-phase', phase: 'eval-5' }); } catch {}
-function fixParameterProperties(js, original) {
-  // Find all constructor declarations in the original source and extract
-  // parameter properties (params with public/private/protected/readonly).
-  const ctorPattern = /constructor\s*\(([^)]*)\)/g;
-  const assignments = [];
-  let m;
-  while ((m = ctorPattern.exec(original)) !== null) {
-    const params = m[1];
-    const propAssignments = [];
-    // Split params by comma (top-level, not inside nested parens/brackets)
-    let depth = 0;
-    const paramParts = [];
-    let current = '';
-    for (let i = 0; i < params.length; i++) {
-      const c = params[i];
-      if (c === '(' || c === '[' || c === '{') depth++;
-      else if (c === ')' || c === ']' || c === '}') depth--;
-      if (c === ',' && depth === 0) { paramParts.push(current); current = ''; continue; }
-      current += c;
-    }
-    paramParts.push(current);
-    for (const p of paramParts) {
-      const trimmed = p.trim();
-      if (!trimmed) continue;
-      // Check if this param has an access modifier or readonly
-      if (/\b(public|private|protected|readonly)\b/.test(trimmed)) {
-        // Extract the param name (first identifier after the modifier)
-        const nameMatch = trimmed.match(/(?:public|private|protected|readonly)\s+([a-zA-Z_$][\w$]*)/);
-        if (nameMatch) {
-          propAssignments.push('this.' + nameMatch[1] + ' = ' + nameMatch[1] + ';');
-        }
-      }
-    }
-    if (propAssignments.length > 0) {
-      assignments.push(propAssignments.join(' '));
-    }
-  }
-  if (assignments.length === 0) return js;
-  // For each constructor in the JS output, insert the assignments after the opening brace
-  // We apply all collected assignments to each constructor (heuristic: most files
-  // have one constructor per class, and the assignments are the same pattern).
-  // More precisely: match `constructor(...) {` in JS and insert assignments.
-  let result = js;
-  let idx = 0;
-  const ctorJsPattern = /constructor\s*\(([^)]*)\)\s*\{/g;
-  let m2;
-  while ((m2 = ctorJsPattern.exec(result)) !== null) {
-    const ctorAssignments = assignments[idx] || assignments[assignments.length - 1];
-    const bodyStart = m2.index + m2[0].length;
-    const bodyEnd = result.indexOf('}', bodyStart);
-    const body = bodyEnd > bodyStart ? result.slice(bodyStart, bodyEnd) : '';
-    const filtered = ctorAssignments.split(';').filter(a => {
-      a = a.trim();
-      if (!a) return false;
-      return !body.includes(a);
-    }).join('; ');
-    if (filtered) {
-      result = result.slice(0, bodyStart) + ' ' + filtered + result.slice(bodyStart);
-    }
-    idx++;
-  }
-  return result;
-}
-
-// Close __decorate calls: find `__decorate([...` and add closing `)` after
-// the class/function body's closing brace.
-function fixAbstractMethods(js) {
-  // Track whether we're inside a class body. A class body starts with
-  // `class Name {` or `class {`. We track brace depth relative to the class.
-  let inClass = false;
-  let braceDepth = 0;
-  let result = '';
-  let i = 0;
-  while (i < js.length) {
-    const c = js[i];
-    // Detect class body start: `class Name {` or `class {`
-    if (c === 'c' && js.substr(i, 5) === 'class') {
-      const rest = js.substr(i + 5, 20);
-      // Check this isn't a keyword like `classify`
-      const afterClass = rest.match(/^\s/);
-      if (afterClass || rest.match(/^[A-Za-z_$]/) === null) {
-        // Find the opening `{` of the class body
-        let j = i + 5;
-        while (j < js.length && js[j] !== '{') j++;
-        if (j < js.length) {
-          // Check for `extends Class {` pattern
-          result += js.slice(i, j + 1);
-          i = j + 1;
-          inClass = true;
-          braceDepth = 1;
-          continue;
-        }
-      }
-    }
-    if (inClass) {
-      if (c === '{') braceDepth++;
-      else if (c === '}') {
-        braceDepth--;
-        if (braceDepth === 0) {
-          inClass = false;
-          result += c;
-          i++;
-          continue;
-        }
-      }
-      // Inside class body — check for `name();` pattern (abstract method)
-      // Match: identifier followed by `()` followed by `;`
-      // Must be at the top level of the class body (braceDepth === 1)
-      // Must not be preceded by `new`, `=`, `return`, or be a control-flow keyword
-      if (braceDepth === 1) {
-        const m = js.substr(i).match(/^([a-zA-Z_$][\w$]*)\s*\(\s*\)\s*;/);
-        if (m) {
-          const name = m[1];
-          const keywords = ['for', 'while', 'if', 'switch', 'return', 'typeof', 'void', 'delete', 'await', 'yield', 'do', 'new', 'super', 'this'];
-          if (!keywords.includes(name)) {
-            // Check that the identifier is at statement position (preceded by `{`, `;`, `}`, or newline+whitespace)
-            // and not by `=`, `(`, `,`, `:` (which indicate it's a value expression, not a method declaration)
-            const prev = result.trimEnd();
-            if (prev === '' || prev.endsWith('{') || prev.endsWith(';') || prev.endsWith('}')) {
-              result += name + '() { throw new Error("Abstract method not implemented"); }';
-              i += m[0].length;
-              continue;
-            }
-          }
-        }
-      }
-    }
-    result += c;
-    i++;
-  }
-  return result;
-}
-
-function closeDecorateCalls(js) {
-  const marker = '__decorate([';
-  let result = '';
-  let searchStart = 0;
-  while (true) {
-    const idx = js.indexOf(marker, searchStart);
-    if (idx === -1) { result += js.slice(searchStart); break; }
-    result += js.slice(searchStart, idx);
-    const openParen = js.indexOf('(', idx);
-    if (openParen === -1) { result += js.slice(idx); break; }
-    // Skip past the [decorators] array to find the comma
-    let k = openParen + 1;
-    while (k < js.length && js[k] !== ']') {
-      if (js[k] === '"' || js[k] === "'" || js[k] === '`') {
-        const q = js[k]; k++;
-        while (k < js.length && js[k] !== q) { if (js[k] === '\\') k++; k++; }
-        k++; continue;
-      }
-      k++;
-    }
-    k++; // skip ]
-    // Skip to comma
-    while (k < js.length && js[k] !== ',') k++;
-    k++; // skip comma
-    // Now k is at the start of the target (class/function expression)
-    // Track brace depth. When it returns to 0, we've hit the end of the
-    // class/function body — insert ')' there.
-    let braceDepth = 0;
-    let targetEnd = -1;
-    while (k < js.length) {
-      const c = js[k];
-      if (c === '"' || c === "'" || c === '`') {
-        const q = c; k++;
-        while (k < js.length && js[k] !== q) { if (js[k] === '\\') k++; k++; }
-        k++; continue;
-      }
-      if (c === '{') { braceDepth++; k++; continue; }
-      if (c === '}') {
-        braceDepth--;
-        if (braceDepth === 0) { targetEnd = k + 1; break; }
-        k++; continue;
-      }
-      k++;
-    }
-    if (targetEnd > 0) {
-      result += js.slice(idx, targetEnd) + ');';
-      searchStart = targetEnd;
-    } else {
-      result += js.slice(idx);
-      break;
-    }
-  }
-  return result;
-}
-
-// __decorate helper for legacy decorators
-var __decorate = function(decorators, target, key, desc) {
-  var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
-  if (typeof Reflect === 'object' && typeof Reflect.decorate === 'function') r = Reflect.decorate(decorators, target, key, desc);
-  else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
-  return c > 3 && r && Object.defineProperty(r, 'toString', { value: function() { return r.toString(); } }), r;
-};
-var __param = function(index, decorator) {
-  return function(target, key) { decorator(target, key, index); }
-};
 function transpileJSX(src){
   // Minimal but real JSX -> h() compiler (handles nesting, attrs, expressions, fragments, spread)
   let i = 0;
@@ -17283,7 +17622,8 @@ function writeStdinModule(source) {
   if (!FS['/.webnoder']) FS['/.webnoder'] = { d: true, m: Date.now() };
   if (!FS['/.webnoder/run']) FS['/.webnoder/run'] = { d: true, m: Date.now() };
   const file = '/.webnoder/run/stdin.js';
-  FS[file] = { c: String(source), m: Date.now() };
+  /* Text that happens to start with the binary marker stays text (NTF-198). */
+  FS[file] = { c: packTextContent(String(source)), m: Date.now() };
   delete activeModuleCache()[file];
   return file;
 }
@@ -19031,7 +19371,9 @@ function getRuntimeAPI() {
       run: argv => runNpm(['run', ...argv]).then(code => ({ code })),
       view: name => fetchMeta(name).then(meta => ({ name: meta.name, latest: meta['dist-tags']?.latest, description: meta.description })),
       ls: () => Promise.resolve(collectDependencyList()).then(list => ({ declared: Object.keys(list.declared), rows: list.rows })),
-      uninstall: names => runNpm(['uninstall', ...names]).then(code => ({ code })),
+      /* One name (the documented form) or a list (NTF-211: a string was spread
+       * into its letters). */
+      uninstall: names => runNpm(['uninstall', ...(Array.isArray(names) ? names : [names]).map(String)]).then(code => ({ code })),
       exec: argv => runCommandInline(argv.map(shellQuote).join(' ')).then(code => ({ code })),
     },
     fs: {
@@ -21478,9 +21820,7 @@ async function executeParallelPackageInstalls(jobs, { verifyVersion = true } = {
       staleBases.push(base);
     }
   }
-  for (let i = 0; i < staleBases.length; i++) {
-    if (typeof rmrf === 'function') rmrf(staleBases[i]);
-  }
+  for (let i = 0; i < staleBases.length; i++) removeInstalledPackage(staleBases[i]);
   if (typeof rmrf === 'function') rmrf('/project/node_modules/.bin');
 
   const reusedSet = new Set(reused.map(r => r.base));
@@ -21606,6 +21946,32 @@ async function executeParallelPackageInstalls(jobs, { verifyVersion = true } = {
     };
     await Promise.all(Array.from({ length: workerCount }, worker));
   }
+}
+/* Removes registry-installed packages (they carry the installer's
+ * .webnoder-package.json receipt) whose directory is not in `keep`. Packages
+ * copied in by hand, local file: copies and substitution bridges have no
+ * receipt and are never touched. Returns the number removed. */
+function pruneExtraneousPackages(keep) {
+  const marker = '/.webnoder-package.json';
+  const extraneous = Object.keys(FS)
+    .filter(path => path.startsWith('/project/node_modules/') && path.endsWith(marker))
+    .map(path => path.slice(0, -marker.length))
+    .filter(base => !keep.has(base))
+    .sort((a, b) => a.length - b.length);
+  let removed = 0;
+  for (const base of extraneous) {
+    if (!FS[base]) continue;
+    removeInstalledPackage(base);
+    removed++;
+  }
+  return removed;
+}
+/* Removes one installed package folder; like npm, the scope folder goes too
+ * once its last package is gone. */
+function removeInstalledPackage(base) {
+  rmrf(base);
+  const scope = base.slice(0, base.lastIndexOf('/'));
+  if (/\/node_modules\/@[^/]+$/.test(scope) && FS[scope] && !Object.keys(FS).some(path => path.startsWith(scope + '/'))) rmrf(scope);
 }
 function collectLock(pkg) {
   const packages = { '': { name: pkg.name || 'app', version: pkg.version || '1.0.0', dependencies: pkg.dependencies || {}, devDependencies: pkg.devDependencies || {} } };
@@ -21741,6 +22107,11 @@ async function npmInstall(args = [], { update = false } = {}) {
         if (rec) linkPackageBins(loc.base, rec);
         installCount++;
       }
+      /* Like npm, an install leaves only the resolved tree on disk: registry
+       * packages this plan no longer contains (an `npm uninstall`, a dropped
+       * dependency, --omit=dev) are removed (NTF-210). */
+      const pruned = pruneExtraneousPackages(new Set([...plan.nodes.map(n => n.base), ...plan.localNodes.map(n => n.base)]));
+      if (pruned) out(PRESENT.hint('Removed ' + pruned + ' package(s) that are no longer needed.'));
       for (const sub of plan.substitutions) {
         writeSubstitutionBridge(sub.orig, sub.alt, sub.version);
         out(PRESENT.hint(PRESENT.paint('↳ Substituted browser-compatible ' + sub.alt + '@' + sub.version + ' for native package ' + sub.orig, 'cyan')));
@@ -25704,7 +26075,7 @@ async function expandSubstitutions(text) {
       const output = await runCommandSubstitution(text.slice(i + 2, end), true);
       const path = '/tmp/.webnoder-procsub-' + (++shellProcSubSeq);
       if (!FS['/tmp']) FS['/tmp'] = { d: true, m: Date.now() };
-      FS[path] = { c: output, m: Date.now() };
+      FS[path] = { c: packTextContent(output), m: Date.now() };
       SHELL.procSubFiles.push(path);
       result += path;
       i = end;

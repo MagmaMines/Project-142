@@ -128,7 +128,10 @@ are a separate API and deliberately do not include file contents/environment.
   (20,000 entries, 16 MiB per file, 64 MiB total) for untrusted imports;
   pass `{ limits: 'max' }` or explicit `{ bytes, perFile, entries }` to raise
   it. Binary files use the VFS `__WEBNODER_WASM64__:` encoding, so base64
-  overhead counts against those budgets.
+  overhead counts against those budgets. A text file written through the
+  runtime or the SDK whose content itself begins with that marker is stored
+  the same way (as its UTF-8 bytes), so it
+  restores as the exact text instead of being decoded.
 - A workspace can still grow past 384 MiB (the live workspace budget scales
   with browser quota). Back such projects up by `paths`, or keep large build
   output and data files outside the backup; the call fails with

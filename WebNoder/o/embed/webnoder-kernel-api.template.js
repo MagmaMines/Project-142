@@ -42,6 +42,16 @@
    * decodes it via unpackFileData; the client mirror keeps it verbatim, so the
    * readFile/readFileBytes pair must strip it before returning content. */
   const BINARY_PREFIX = '__WEBNODER_WASM64__:';
+  /* A command's exit status. A missing or non-numeric code is not success
+   * (NTF-171): a signal maps to 128 + its number, as a shell reports it, and
+   * anything else (a protocol mismatch) to 1. */
+  const SIGNAL_NUMBERS = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15 };
+  function commandExitCode(message) {
+    const raw = message && message.code;
+    if (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw))) return Math.trunc(Number(raw));
+    const signal = message && typeof message.signal === 'string' ? SIGNAL_NUMBERS[message.signal.toUpperCase()] : undefined;
+    return signal ? 128 + signal : 1;
+  }
   /* Boot handshake hardening (NTF-225): an init is re-sent at most every
    * INIT_RETRY_MS while the kernel keeps saying hello without answering, and
    * the page-side DecompressionStream gets GUNZIP_STREAM_MS before the
@@ -703,6 +713,15 @@
     /** Writes one file, creating parent directories. */
     async writeFile(path, content) {
       if (typeof content !== 'string') throw codedTypeError('ERR_INVALID_ARG_TYPE', 'writeFile requires a string. Use writeFileBytes for binary content.');
+      /* Text that happens to begin with the binary-record marker is stored as
+       * a binary record of its UTF-8 bytes, so it is never mistaken for base64
+       * (NTF-094/198); readFile still returns it as text. */
+      if (content.startsWith(BINARY_PREFIX)) return this.writeFileBytes(path, new TextEncoder().encode(content));
+      return this._writeRecord(path, content);
+    }
+
+    /** Stores one record as it travels on the wire (text, or a binary record). */
+    async _writeRecord(path, content) {
       const target = assertWritablePath(normalisePath(path));
       const map = withParents({ [target]: { c: content } });
       const pStart = this._profiler.enabled ? (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()) : 0;
@@ -722,7 +741,7 @@
       else buffer = Uint8Array.from(atob(String(bytes)), character => character.charCodeAt(0));
       let text = '';
       for (let index = 0; index < buffer.length; index += 0x8000) text += String.fromCharCode.apply(null, buffer.subarray(index, index + 0x8000));
-      return this.writeFile(path, '__WEBNODER_WASM64__:' + btoa(text));
+      return this._writeRecord(path, BINARY_PREFIX + btoa(text));
     }
 
     /** Current content of a file from the client-side mirror, or null.
@@ -733,7 +752,14 @@
       if (!entry || entry.d) return null;
       const c = entry.c;
       if (typeof c !== 'string') return null;
-      if (c.startsWith(BINARY_PREFIX)) return null;
+      if (c.startsWith(BINARY_PREFIX)) {
+        /* Binary records stay null, except text that itself begins with the
+         * marker, which writeFile stores as its UTF-8 bytes (NTF-094/198). */
+        try {
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(decode64(c.slice(BINARY_PREFIX.length)));
+          return text.startsWith(BINARY_PREFIX) ? text : null;
+        } catch { return null; }
+      }
       return c;
     }
 
@@ -1578,9 +1604,10 @@
           if (!pending) break;
           clearTimeout(pending.timer); pending.cleanup?.();
           this._commands.delete(message.id);
-          if (this._profiler.enabled && pending.perfStart) this._recordHostSpan('kernel.run', 'shell', pending.perfStart, { command: String(pending.command || '').slice(0, 120), code: Number(message.code) || 0 });
-          this._emit('exit', { id: message.id, code: Number(message.code) || 0, stdout: pending.stdout, stderr: pending.stderr });
-          pending.resolve({ code: Number(message.code) || 0, stdout: pending.stdout, stderr: pending.stderr, cwd: message.cwd, outputTruncated: Boolean(pending.outputTruncated) });
+          const code = commandExitCode(message);
+          if (this._profiler.enabled && pending.perfStart) this._recordHostSpan('kernel.run', 'shell', pending.perfStart, { command: String(pending.command || '').slice(0, 120), code });
+          this._emit('exit', { id: message.id, code, stdout: pending.stdout, stderr: pending.stderr });
+          pending.resolve({ code, stdout: pending.stdout, stderr: pending.stderr, cwd: message.cwd, outputTruncated: Boolean(pending.outputTruncated) });
           break;
         }
         case 'httpres': {

@@ -100,7 +100,7 @@ preview loads (`detail.phase: 'preview'`), not runtime boot readiness.
 | `writeFileBytes(path, bytes)` | Promise `{ path }`; Uint8Array/ArrayBuffer/view or supported binary-wire string |
 | `setFiles(map)` | Promise `{ files }`; **replaces** the workspace selection, not a patch. Missing host files are removed; do not call on every keystroke |
 | `removeFile(path)` | Promise `{ path }`; recursively remove directory entries |
-| `readFile(path)` | Text from host mirror, or null for missing/binary files |
+| `readFile(path)` | Text from host mirror, or null for missing/binary files. Text that happens to begin with the binary-wire marker `__WEBNODER_WASM64__:` is stored as bytes and read back unchanged |
 | `readFileBytes(path)` | Uint8Array from host mirror, or null |
 | `exists(path)` | Boolean from the host mirror |
 | `files` | Detached copy of the host mirror, not a mutable live VFS |
@@ -128,7 +128,9 @@ unsubscribe();
 
 `run(command, options)` resolves `WebNoderRunResult`: `{ code, stdout, stderr,
 cwd?, outputTruncated }`. Nonzero shell exit is a resolved result; protocol,
-timeout, and abort failures reject. Capture defaults to 1 Mi characters; max
+timeout, and abort failures reject. A command that ends without a numeric exit
+code reports `1` (`128 + n` when it was stopped by signal `n`, e.g. `143` for
+`SIGTERM`), never `0`. Capture defaults to 1 Mi characters; max
 is 16 Mi. `onData({ stream, data })` is an alternative streaming callback; do
 not also print the same chunks from stdout/stderr events unless desired.
 
@@ -160,6 +162,11 @@ not also print the same chunks from stdout/stderr events unless desired.
   `--no-package-lock` resolve fresh; a lock entry outside the declared range,
   an unreadable lockfile or a v1 lockfile is ignored. `npm ci` installs the
   lockfile exactly and fails if it disagrees with `package.json`.
+- Like npm, `npm install` leaves only the resolved tree on disk: installed
+  packages the plan no longer contains (after `npm uninstall`, a dependency
+  removed from `package.json`, or `--omit=dev`) are deleted, together with an
+  empty `@scope` folder. Folders the installer did not create (no
+  `.webnoder-package.json` receipt) are left alone.
 - `kill(pid, signal = 'SIGTERM', { all? })` resolves a boolean acknowledging
   submission, not confirmed process exit. For all child processes use
   `kill(0, 'SIGKILL', { all: true })` and wait for relevant ports to close.
