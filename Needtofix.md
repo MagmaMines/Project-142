@@ -90,6 +90,7 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
   - WebKit Linux passed 18 of 18 runs since the fix.
   - Browser evidence was refreshed from run 50486198394; `npm test` passes 690/690 with that evidence; `check`, `typecheck` and `docs:check` are clean.
   - After the NTF-223 and NTF-204/205 work, every engine passed 15/15 in both runs for `9561d6d` (50502917499, 50502926432: Chromium, Firefox, WebKit Linux and macOS, Chrome, Edge); WebKit Linux has now passed 22 of 22 runs since the NTF-225 fix. Evidence refreshed from run 50502917499; `npm run verify` passes 718/718, the Node differential 137/137, and `check`, `typecheck` and `docs:check` are clean.
+  - After the S3/S4 batch (`8674811`, evidence `957d953`): `npm run verify` passes 727/727 with the refreshed evidence (run 50515140623), the Node differential 137/137, and `check`, `typecheck` and `docs:check` are clean. CI at `957d953`: `verify` and every engine passed in both runs except one WebKit macOS suite (`sql-example`, page process crash after all checks passed). Chromium, Firefox, Chrome and Edge passed 15/15 in all four runs of the batch. WebKit Linux and macOS each passed 3 of 4, each with one different, unreproduced failure that is recorded in BROWSER_SUPPORT.md.
 
 Not fixed yet: NTF-093's archive limits, the partly fixed NTF-003/022/047/048/049/061, and the rest of the S3/S4 backlog.
 
