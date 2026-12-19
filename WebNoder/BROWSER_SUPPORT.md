@@ -31,7 +31,8 @@ here instead of repeating counts.
   50022622485 (`7bb13cd`, 14/14). With the 15th suite (`boot-handshake`):
   50482462492 and 50482455646 (`8ae6c74`) 15/15; 50484318639 (`f0ef1f0`)
   15/15; 50486198394 and 50486205858 (`831a162`) 15/15; 50495389840 and
-  50495398081 (`e97d3df`, `process.nextTick` order) 15/15, the first recorded
+  50495398081 (`e97d3df`, `process.nextTick` order) 15/15; 50502917499 and
+  50502926432 (`9561d6d`, bash features and `awk`) 15/15, the ones recorded
   in BROWSER_TEST_RESULTS.json. Failure 50484311474 (`f0ef1f0`, `sql-example`)
   was message wording only: an HMR save landed first, so the late-cycle error
   named `/src/cycle-a.js?t=<timestamp>`. The message now drops the dev
@@ -78,16 +79,17 @@ here instead of repeating counts.
   **Since the fix:** WebKit 27.2 on Linux 15/15 in every run: 50482462492 and
   50482455646 (`8ae6c74`, plus 6 extra repeats), 50484311474 and 50484318639
   (`f0ef1f0`, plus 6 repeats), 50486198394 and 50486205858 (`831a162`),
-  50495389840 and 50495398081 (`e97d3df`; the first recorded in
-  BROWSER_TEST_RESULTS.json): 20 of 20 runs, with no watchdog restart. WebKit on macOS: 15/15 in 50482462492, 50484311474, 50484318639,
-  50486198394, 50486205858, 50495389840 and 50495398081. Its one failure, 50482455646 (`loading`, 14/15),
+  50495389840 and 50495398081 (`e97d3df`), 50502917499 and 50502926432
+  (`9561d6d`; recorded in BROWSER_TEST_RESULTS.json): 22 of 22 runs, with no
+  watchdog restart. WebKit on macOS: 15/15 in 50482462492, 50484311474, 50484318639,
+  50486198394, 50486205858, 50495389840, 50495398081, 50502917499 and 50502926432. Its one failure, 50482455646 (`loading`, 14/15),
   was a test race: the IDE preview's backend replied after 1.2 s and the
   loader was gone before the test looked. It now replies after 6 s
   (`f0ef1f0`).
 - **Branded browsers (first run 50022622485, `7bb13cd`, same SDK):** Google
   Chrome 159.0.8154.107 and Microsoft Edge 159.0.4402.55 passed 14/14 on
   Linux; Chrome 159.0.8154.112 and Edge 159.0.4402.72 passed 15/15 in every
-  run since `8ae6c74` (latest 50495389840 and 50495398081, `e97d3df`). These
+  run since `8ae6c74` (latest 50502917499 and 50502926432, `9561d6d`). These
   are evidence-only and are not merged into the README table.
 - **Synchronous child processes on Safari (new at `1a48dec`):** WebKit's kernel
   frame cannot carry a SharedArrayBuffer (see below). But the workers it
