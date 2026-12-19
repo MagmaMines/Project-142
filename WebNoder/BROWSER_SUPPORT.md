@@ -28,7 +28,13 @@ here instead of repeating counts.
   (`ee89f36`, 14/14 with the new `sdk-embed` and `sdk-api-contract` suites),
   49587440856 (`456c002`, 14/14), 49600804856 (`b3f664f`, 14/14 with
   lockfile-pinned framework installs), 49747505409 (`fdc26f6`, 14/14),
-  50022622485 (`7bb13cd`, 14/14; recorded in BROWSER_TEST_RESULTS.json).
+  50022622485 (`7bb13cd`, 14/14). With the 15th suite (`boot-handshake`):
+  50482462492 and 50482455646 (`8ae6c74`) 15/15; 50484318639 (`f0ef1f0`)
+  15/15; 50486198394 and 50486205858 (`831a162`) 15/15, the first recorded in
+  BROWSER_TEST_RESULTS.json. Failure 50484311474 (`f0ef1f0`, `sql-example`)
+  was message wording only: an HMR save landed first, so the late-cycle error
+  named `/src/cycle-a.js?t=<timestamp>`. The message now drops the dev
+  server's cache-buster (`831a162`).
   Failure 49302906235 (`12a9e47`, loading suite) was a test race, not a
   runtime fault. The IDE's static markup already said "Ready" before boot had
   defined `window.WebNoder`. The IDE now says "Starting…" until the runtime is
@@ -52,20 +58,36 @@ here instead of repeating counts.
   COOP/COEP, so the IDE's designed one-time isolation reload destroyed the page
   during the first axe pass. All 11 runtime suites passed in that run. The suite
   now serves the deployment headers and asserts `crossOriginIsolated`.
-- **WebKit since `e0d417d`: not green, so the README lists no WebKit row for
-  the current SDK.** Each run fails different suites, and different ones
-  from run to run: 50008255296 (`e0d417d`, before the session-6 runtime
-  changes): `sdk-api-contract`, `http-socket`, `sql-example`, `recovery`,
-  `starter`; 50022609560 (`7bb13cd`): `sdk-api-contract` (kernel frame did not
-  report within 120 s; the run was then cancelled); 50022622485 (`7bb13cd`):
-  `sql-example` (terminal locator timeout) and `sync-process` (relay sync
-  child `ETIMEDOUT`), 12/14. WebKit on macOS in the new `branded-browsers` job
-  (50022622485): 12/14, `sdk-api-contract` and `recovery` with the same
-  kernel-boot timeout. Diagnosing this intermittent WebKit kernel-boot and
-  relay timeout is open work; WebKit returns to the table after a 14/14 run.
+- **WebKit from `e0d417d` to `7e6de5b`: not green (NTF-225), fixed in
+  `8ae6c74`.** Runs failed different suites each time (for example 50008255296
+  at `e0d417d`; 50022609560 and 50022622485 at `7bb13cd`, 12/14; WebKit on
+  macOS 12/14). Every failure was a runtime worker that stopped partway
+  through evaluating the runtime, with no error event: the first boot never
+  connected (kernel-boot timeout) or a relay sync child hit `ETIMEDOUT`.
+  **Root cause:** while a worker started, the runtime probed the web-stream
+  classes by creating streams and issuing a BYOB read that it cancelled at
+  once. After that, the starting WebKit worker hung for good in a later
+  stream operation, and a fresh worker on the same page hung at the same
+  place. Bisection on the same CI runners: the current runtime without that
+  probe passed all suites 4/4 with no restart (50480222668, 50480216112), and
+  with it every stall came after the probe's read and cancel. `stream/web` is
+  now built on first use and reads from no stream. A startup watchdog in the
+  kernel now replaces a worker that makes no startup progress (at most twice),
+  and CI annotates any such restart even on passing suites.
+  **Since the fix:** WebKit 27.2 on Linux 15/15 in every run: 50482462492 and
+  50482455646 (`8ae6c74`, plus 6 extra repeats), 50484311474 and 50484318639
+  (`f0ef1f0`, plus 6 repeats), 50486198394 and 50486205858 (`831a162`; the
+  first recorded in BROWSER_TEST_RESULTS.json): 18 of 18 runs, with no
+  watchdog restart. WebKit on macOS: 15/15 in 50482462492, 50484311474, 50484318639,
+  50486198394 and 50486205858. Its one failure, 50482455646 (`loading`, 14/15),
+  was a test race: the IDE preview's backend replied after 1.2 s and the
+  loader was gone before the test looked. It now replies after 6 s
+  (`f0ef1f0`).
 - **Branded browsers (first run 50022622485, `7bb13cd`, same SDK):** Google
   Chrome 159.0.8154.107 and Microsoft Edge 159.0.4402.55 passed 14/14 on
-  Linux. These are evidence-only and are not merged into the README table.
+  Linux; Chrome 159.0.8154.112 and Edge 159.0.4402.72 passed 15/15 in every
+  run since `8ae6c74` (latest 50486198394 and 50486205858, `831a162`). These
+  are evidence-only and are not merged into the README table.
 - **Synchronous child processes on Safari (new at `1a48dec`):** WebKit's kernel
   frame cannot carry a SharedArrayBuffer (see below). But the workers it
   creates share memory with each other: the engine probe's `workerShare.direct`

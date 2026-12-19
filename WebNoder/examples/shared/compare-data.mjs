@@ -29,7 +29,7 @@ export const COMMON_ROWS = [
     webcontainers: { state: 'na', note: 'Commercial licence needed for for-profit production use' },
     nodepod: { state: 'na', note: 'MIT + Commons Clause (source-available; selling it as a product is restricted)' } },
   { feature: 'Browser coverage',
-    webnoder: { state: 'partial', note: 'Headless Chromium, Firefox and WebKit pass 14/14 suites on Linux CI; no real-device Safari sign-off yet' },
+    webnoder: { state: 'partial', note: 'Headless Chromium, Firefox and WebKit pass 15/15 suites on Linux CI; no real-device Safari sign-off yet' },
     webcontainers: { state: 'docs', note: 'Full support on desktop Chromium; Firefox and Safari are beta' },
     nodepod: { state: 'docs', note: 'Evergreen browsers; full features need cross-origin isolation' } },
   { feature: 'WebNoder Node differential suite (137 checks)',
