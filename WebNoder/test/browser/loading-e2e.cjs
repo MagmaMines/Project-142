@@ -97,13 +97,16 @@ const { launchBrowser, browserName, visible, laidOut } = require('./helpers/laun
     console.log('PASS: IDE page startup never mounts the app loading screen');
     await ide.evaluate(async () => {
       await WebNoder.newProject('script');
-      WebNoder.write('loading-server.cjs', "require('http').createServer((req,res)=>{res.setHeader('content-type','text/html');setTimeout(()=>res.end('<h1>IDE port loaded</h1>'),1200);}).listen(3138);");
+      WebNoder.write('loading-server.cjs', "require('http').createServer((req,res)=>{res.setHeader('content-type','text/html');setTimeout(()=>res.end('<h1>IDE port loaded</h1>'),6000);}).listen(3138);");
       await WebNoder.run('node loading-server.cjs &');
       document.getElementById('port').value = '3138';
       document.getElementById('previewPath').value = '/';
       window.previewWait = WebNoder.preview();
     });
-    await ide.frameLocator('#preview').locator('[data-webnoder-boot]').getByText('Powered by Beyoneer.xyz').waitFor();
+    // The in-VM server holds its reply for 6 s so the loader stays up long
+    // enough to observe (a 1.2 s hold was missed once on webkit-macos, run
+    // 50482455646); visible() adds a visibility report if it is not seen.
+    await visible(ide.frameLocator('#preview').locator('[data-webnoder-boot]').getByText('Powered by Beyoneer.xyz'), { frame: '#preview', page: ide });
     assert.equal(await ide.locator('[data-webnoder-boot]').count(), 0);
     await ide.frameLocator('#preview').getByRole('heading', { name: 'IDE port loaded' }).waitFor();
     assert.equal(await ide.frameLocator('#preview').locator('[data-webnoder-boot]').count(), 0);
