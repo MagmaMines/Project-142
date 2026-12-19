@@ -107,6 +107,13 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 - **Breaking:** unknown options to `ls cat wc grep sort uniq cut tr tee du
   mkdir rm cp mv ln sed stat` are errors (as in coreutils) instead of being
   ignored; piped `ls` prints one plain name per line.
+- Shell: bash arrays (indexed and associative, `declare -a/-A`, `read -a`),
+  brace expansion, `(( … ))`, C-style `for`, `$'…'`, process substitution
+  (`<(cmd)`, `>(cmd)`), `pushd`/`popd`/`dirs`, `alias`/`unalias` and `shopt`
+  (aliases are off in scripts unless `shopt -s expand_aliases`, as in bash).
+- New `awk` (POSIX awk) and `od` (GNU `od` formats). `echo -e`, `printf`
+  (format and `%b`) and `tr` share one escape decoder: `\xHH`, octal, `\u`,
+  `\c`.
 
 ## 3.0.0-rc.6
 

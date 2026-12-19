@@ -22124,7 +22124,7 @@ for (const [name, value] of Object.entries({
  * expansion, pipelines, per-stage redirections, globbing, and real exit codes. */
 const SHELL = { stdin: '', history: [], lastCode: 0, lastStorage: null, prevCwd: null, positional: [],
   // Compound-command state: functions, loop/function/source nesting, `local` frames, the stdin `read` consumes.
-  functions: new Map(), loopDepth: 0, funcDepth: 0, sourceDepth: 0, conditionDepth: 0, localFrames: [], stdinStream: null,
+  functions: new Map(), aliases: new Map(), aliasUnits: new Map(), parseUnit: 0, expandAliases: true, arrays: new Map(), dirStack: [], procSubFiles: [], procSubOutputs: [], loopDepth: 0, funcDepth: 0, sourceDepth: 0, conditionDepth: 0, localFrames: [], stdinStream: null,
   /* Whether the running stage's stdout / stderr reach the terminal, or a
    * pipe, file or $(...) capture instead. process.stdout.isTTY follows it, so
    * `jest | tail` or `vite build > log` print plain output as under a real
@@ -22145,6 +22145,226 @@ function shellParameter(name) {
   if (name === 'RANDOM') return String(Math.floor(Math.random() * 32768));
   const value = processObj.env[name];
   return value === undefined ? undefined : String(value);
+}
+/* ---- Arrays (NTF-205) ------------------------------------------------------
+ * bash indexed (`a=(x y)`, `a[3]=z`) and associative (`declare -A m`) arrays.
+ * Element 0 (key "0") lives in processObj.env[NAME], exactly where $NAME
+ * reads it, so a plain NAME=value assignment sets element 0 and keeps the
+ * rest, as bash does. The other elements live in SHELL.arrays. */
+function shellArrayRecord(name, create, assoc) {
+  let record = SHELL.arrays.get(name);
+  if (!record && create) { record = { assoc: Boolean(assoc), items: new Map() }; SHELL.arrays.set(name, record); }
+  return record || null;
+}
+function shellCloneArrays(arrays) {
+  return new Map([...arrays].map(([name, record]) => [name, { assoc: record.assoc, items: new Map(record.items) }]));
+}
+function shellArrayKeys(name) {
+  const record = SHELL.arrays.get(name), keys = record ? [...record.items.keys()] : [];
+  if (processObj.env[name] !== undefined) keys.push('0');
+  if (!record || !record.assoc) keys.sort((a, b) => Number(a) - Number(b));
+  return keys;
+}
+function shellArrayGet(name, key) {
+  if (key === '0') return processObj.env[name] === undefined ? undefined : String(processObj.env[name]);
+  return SHELL.arrays.get(name)?.items.get(key);
+}
+function shellArraySet(name, key, value) {
+  if (key === '0') processObj.env[name] = String(value);
+  else shellArrayRecord(name, true).items.set(key, String(value));
+}
+function shellArrayUnsetKey(name, key) {
+  if (key === '0') delete processObj.env[name];
+  else SHELL.arrays.get(name)?.items.delete(key);
+}
+function shellArrayValues(name) { return shellArrayKeys(name).map(key => shellArrayGet(name, key)); }
+function shellArrayIsAssoc(name) { return Boolean(SHELL.arrays.get(name)?.assoc); }
+function shellUnquoteKey(text) {
+  const match = /^(["'])([^]*)\1$/.exec(text);
+  return match ? match[2] : text;
+}
+/* A subscript as a key: associative keys are strings, indexed subscripts are
+ * arithmetic and a negative one counts back from the end. `expand` is false
+ * when the words were already expanded (assignment words). */
+function shellArrayKey(name, subscript, expand = true, reading = false) {
+  if (shellArrayIsAssoc(name)) {
+    const key = shellUnquoteKey(expand ? expandVariables(subscript) : subscript);
+    if (key === '') throw new Error(name + ': bad array subscript');
+    return key;
+  }
+  if (!String(subscript).trim()) throw new Error(name + '[]: bad array subscript');
+  let index = Number(evaluateArithmetic(subscript));
+  if (index < 0) {
+    const keys = shellArrayKeys(name);
+    index += keys.length ? Number(keys[keys.length - 1]) + 1 : 0;
+    if (index < 0) {
+      /* Reading a[-N] past the start is reported but not fatal in bash. */
+      if (reading) { errOut(PRESENT.error(name + ': bad array subscript')); return null; }
+      throw new Error(name + '[' + subscript + ']: bad array subscript');
+    }
+  }
+  return String(index);
+}
+function shellArrayNextIndex(name) {
+  const keys = shellArrayKeys(name);
+  return keys.length ? Number(keys[keys.length - 1]) + 1 : 0;
+}
+/* NAME=(…) and NAME+=(…): `elements` are expanded words; `[key]=value`
+ * elements set that key, the others take the next index. */
+function shellArrayAssign(name, elements, append, assoc) {
+  const record = SHELL.arrays.get(name);
+  const isAssoc = record ? record.assoc : Boolean(assoc);
+  if (!append) { SHELL.arrays.delete(name); delete processObj.env[name]; }
+  shellArrayRecord(name, true, isAssoc);
+  for (const element of elements) {
+    const keyed = /^\[([^]*?)\](\+?)=([^]*)$/.exec(element);
+    if (keyed) {
+      const key = shellArrayKey(name, keyed[1], false);
+      shellArraySet(name, key, (keyed[2] ? shellArrayGet(name, key) ?? '' : '') + keyed[3]);
+    } else if (isAssoc) {
+      throw new Error(name + ': ' + element + ': must use subscript when assigning associative array');
+    } else {
+      shellArraySet(name, String(shellArrayNextIndex(name)), element);
+    }
+  }
+}
+/* Compound assignment words are lifted out of a command before it is split:
+ * `a=(x "y z")` becomes `a=` plus a marker that names the expanded element
+ * list (glob and brace expansion apply to each element, as in bash). */
+const shellArrayLiterals = new Map();
+let shellArrayLiteralSeq = 0;
+function shellCompoundAssignEnd(line, i) {
+  if (line[i] !== '(' || line[i - 1] !== '=') return -1;
+  if (!/(^|[\s;&|(])[A-Za-z_]\w*\+?=$/.test(line.slice(Math.max(0, i - 512), i))) return -1;
+  const end = findMatchingParen(line, i);
+  /* bash: `a=(1 2` is a syntax error, not a command named 2. */
+  if (end < 0) throw Object.assign(new Error("syntax error: unexpected EOF while looking for matching `)'"), { __shellSyntax: true });
+  return end;
+}
+function extractArrayLiterals(line, ids) {
+  if (line.indexOf('=(') < 0) return line;
+  let result = '', quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '\\' && quote !== "'") { result += ch + (line[i + 1] ?? ''); i++; continue; }
+    if (quote) { if (ch === quote) quote = null; result += ch; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; result += ch; continue; }
+    const end = shellCompoundAssignEnd(line, i);
+    if (end > 0) {
+      const inner = line.slice(i + 1, end);
+      const words = splitArgs(expandBraces(inner.replace(/\n/g, ' ')));
+      const quoted = words.quoted || [];
+      const elements = words.flatMap((word, index) => (quoted[index] || /^\[[^\]]*\]\+?=/.test(word) ? [word] : expandGlob(word)));
+      const id = ++shellArrayLiteralSeq;
+      shellArrayLiterals.set(id, elements);
+      ids.push(id);
+      result += '\uE000' + id + '\uE001';
+      i = end;
+      continue;
+    }
+    result += ch;
+  }
+  return result;
+}
+/* NAME=value, NAME+=value, NAME[sub]=value and NAME=(…) (a marker). */
+const SHELL_ASSIGNMENT_WORD = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/;
+function shellAssignWord(token, options = {}) {
+  const match = /^([A-Za-z_]\w*)(?:\[([^]*?)\])?(\+?)=([^]*)$/.exec(token);
+  if (!match) throw new Error("`" + token + "': not a valid identifier");
+  const [, name, subscript, append, value] = match;
+  const literal = /^\uE000(\d+)\uE001$/.exec(value);
+  if (literal) {
+    if (subscript !== undefined) throw new Error(name + '[' + subscript + ']: cannot assign list to array member');
+    shellArrayAssign(name, shellArrayLiterals.get(Number(literal[1])) || [], Boolean(append), options.assoc);
+    return;
+  }
+  if (subscript !== undefined) {
+    const key = shellArrayKey(name, subscript, false);
+    shellArraySet(name, key, (append ? shellArrayGet(name, key) ?? '' : '') + value);
+    return;
+  }
+  if (shellArrayIsAssoc(name)) { shellArraySet(name, '0', (append ? shellArrayGet(name, '0') ?? '' : '') + value); return; }
+  processObj.env[name] = (append ? String(processObj.env[name] ?? '') : '') + value;
+}
+/* ${a[@]} with an operator: the operator applies to every element, and
+ * ${a[@]:offset:length} selects elements by index. */
+function shellArrayFields(name, rest) {
+  const keys = shellArrayKeys(name);
+  if (!rest) return keys.map(key => shellArrayGet(name, key));
+  const op = SHELL_PARAMETER_OP.exec(rest);
+  if (!op) throw new Error('${' + name + '[@]' + rest + '}: bad substitution');
+  if (op[1] === ':') {
+    const [offsetText, lengthText] = op[2].split(':');
+    let offset = Number(evaluateArithmetic(offsetText.trim() || '0'));
+    let selected;
+    if (shellArrayIsAssoc(name)) {
+      if (offset < 0) offset = Math.max(0, keys.length + offset);
+      selected = keys.slice(offset);
+    } else {
+      if (offset < 0) offset += keys.length ? Number(keys[keys.length - 1]) + 1 : 0;
+      selected = offset < 0 ? [] : keys.filter(key => Number(key) >= offset);
+    }
+    if (lengthText !== undefined) {
+      const length = Number(evaluateArithmetic(lengthText.trim() || '0'));
+      if (length < 0) throw new Error(name + '[@]: substring expression < 0');
+      selected = selected.slice(0, length);
+    }
+    return selected.map(key => shellArrayGet(name, key));
+  }
+  if (/^:?[-=?+]$/.test(op[1])) {
+    const values = keys.map(key => shellArrayGet(name, key));
+    const isNull = !values.length || (op[1][0] === ':' && values.length === 1 && values[0] === '');
+    if (op[1].endsWith('=') && isNull) throw new Error(name + '[@]: cannot assign in this way');
+    const word = shellApplyParameterOp(name, isNull ? undefined : values.join(' '), op[1], op[2], () => {});
+    return isNull || op[1].endsWith('+') ? (word === '' ? [] : [word]) : values;
+  }
+  return keys.map(key => shellApplyParameterOp(name, shellArrayGet(name, key), op[1], op[2], () => {}));
+}
+function shellJoinChar() {
+  const ifs = processObj.env.IFS;
+  return ifs === undefined ? ' ' : String(ifs).slice(0, 1);
+}
+function shellArrayParameter(prefix, name, subscript, rest) {
+  if (subscript === '@' || subscript === '*') {
+    const join = subscript === '*' ? shellJoinChar() : ' ';
+    if (prefix === '#') { if (rest) throw new Error('${#' + name + '[' + subscript + ']' + rest + '}: bad substitution'); return String(shellArrayKeys(name).length); }
+    if (prefix === '!') { if (rest) throw new Error('${!' + name + '[' + subscript + ']' + rest + '}: bad substitution'); return shellArrayKeys(name).join(join); }
+    return shellArrayFields(name, rest).join(join);
+  }
+  if (prefix === '!') throw new Error('${!' + name + '[' + subscript + ']}: indirect expansion is not supported');
+  const key = shellArrayKey(name, subscript, true, true);
+  const value = key === null ? undefined : shellArrayGet(name, key);
+  if (prefix === '#') { if (rest) throw new Error('${#' + name + '[' + subscript + ']' + rest + '}: bad substitution'); return String(Array.from(value || '').length); }
+  if (!rest) {
+    if (value === undefined && SHELL.nounset) throw new Error(name + '[' + subscript + ']: unbound variable');
+    return value ?? '';
+  }
+  const op = SHELL_PARAMETER_OP.exec(rest);
+  if (!op) throw new Error('${' + name + '[' + subscript + ']' + rest + '}: bad substitution');
+  return shellApplyParameterOp(name, value, op[1], op[2], assigned => { if (key !== null) shellArraySet(name, key, assigned); });
+}
+/* "$@", "${a[@]}", "${!a[@]}" and "${a[@]:1}" inside double quotes expand
+ * to one field per element: the first such unit in `text`. */
+function shellQuotedListAt(text) {
+  if (typeof SHELL !== 'object' || !SHELL || !Array.isArray(SHELL.positional)) return null;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== '$') continue;
+    if (text[i + 1] === '@') return { index: i, length: 2, fields: SHELL.positional.slice(1).map(String) };
+    if (text[i + 1] !== '{') continue;
+    let depth = 0, close = -1;
+    for (let j = i + 1; j < text.length; j++) {
+      if (text[j] === '\\') { j++; continue; }
+      if (text[j] === '{') depth++;
+      else if (text[j] === '}' && --depth === 0) { close = j; break; }
+    }
+    if (close < 0) return null;
+    const inner = text.slice(i + 2, close);
+    if (inner === '@') return { index: i, length: close + 1 - i, fields: SHELL.positional.slice(1).map(String) };
+    const list = /^(!?)([A-Za-z_]\w*)\[@\]([^]*)$/.exec(inner);
+    if (list && !(list[1] && list[3])) return { index: i, length: close + 1 - i, fields: list[1] ? shellArrayKeys(list[2]) : shellArrayFields(list[2], list[3]) };
+    i = close;
+  }
+  return null;
 }
 /* POSIX parameter expansion with operators: ${V:-w} ${V-w} ${V:=w} ${V=w}
  * ${V:?w} ${V?w} ${V:+w} ${V+w} ${#V} ${V%p} ${V%%p} ${V#p} ${V##p}, plus the
@@ -22169,24 +22389,33 @@ function expandParameterOperators(word) {
   return result;
 }
 function shellParameterOperator(inner) {
+  const subscripted = /^([#!]?)([A-Za-z_]\w*)\[([^\]]*)\]([^]*)$/.exec(inner);
+  if (subscripted) return shellArrayParameter(subscripted[1], subscripted[2], subscripted[3], subscripted[4]);
   if (/^#([A-Za-z_]\w*|\d+)$/.test(inner)) {
     const value = shellParameter(inner.slice(1));
     if (value === undefined && SHELL.nounset) throw new Error(inner.slice(1) + ': parameter not set');
     return String((value || '').length);
   }
-  const match = /^([A-Za-z_]\w*|\d+|[@*#?$])(:?[-=?+]|%%?|##?|:(?=[\s\d-])|\/\/?)([^]*)$/.exec(inner);
+  const match = /^([A-Za-z_]\w*|\d+|[@*#?$])(:?[-=?+]|%%?|##?|:(?=[\s\d-])|\/\/?|\^\^?|,,?)([^]*)$/.exec(inner);
   if (!match) return null;
   const [, name, op, rest] = match;
-  const value = shellParameter(name);
+  return shellApplyParameterOp(name, shellParameter(name), op, rest, assigned => {
+    if (!/^[A-Za-z_]\w*$/.test(name)) throw new Error('$' + name + ': cannot assign in this way');
+    processObj.env[name] = assigned;
+  });
+}
+const SHELL_PARAMETER_OP = /^(:?[-=?+]|%%?|##?|:(?=[\s\d-])|\/\/?|\^\^?|,,?)([^]*)$/;
+/* One operator applied to a value already looked up; `assign` stores the
+ * word for ${V:=w} and ${V=w}. */
+function shellApplyParameterOp(name, value, op, rest, assign) {
   const isNull = value === undefined || (op[0] === ':' && value === '');
   const word = () => { const quotedWord = /^"([^"]*)"$/.exec(rest); return expandVariables(quotedWord ? quotedWord[1] : rest); };
   switch (op) {
     case ':-': case '-': return isNull ? word() : value;
     case ':=': case '=': {
       if (!isNull) return value;
-      if (!/^[A-Za-z_]\w*$/.test(name)) throw new Error('$' + name + ': cannot assign in this way');
       const assigned = word();
-      processObj.env[name] = assigned;
+      assign(assigned);
       return assigned;
     }
     case ':?': case '?': {
@@ -22225,6 +22454,16 @@ function shellParameterOperator(inner) {
       if (!pattern) return text;
       const source = shellGlobRegex(pattern).source.slice(1, -1);
       return text.replace(new RegExp(source, op === '//' ? 'g' : ''), () => replacement);
+    }
+    /* bash case modification: ${V^^} ${V^} ${V,,} ${V,}, optionally only for
+     * characters matching a pattern (${V^^[aeiou]}). */
+    case '^': case '^^': case ',': case ',,': {
+      const text = value || '';
+      const pattern = rest ? expandVariables(rest) : '?';
+      const matcher = shellGlobRegex(pattern);
+      const change = ch => (matcher.test(ch) ? (op[0] === '^' ? ch.toUpperCase() : ch.toLowerCase()) : ch);
+      const chars = Array.from(text);
+      return op.length === 2 ? chars.map(change).join('') : (chars.length ? change(chars[0]) + chars.slice(1).join('') : '');
     }
     default: return null;
   }
@@ -22268,9 +22507,9 @@ function splitArgs(line) {
   const result = [], quoted = [];
   let current = '', seg = '', quote = null, started = false, anyQuote = false, hadLiteral = false;
   const assignmentContext = () => {
-    if (!/^[A-Za-z_]\w*\+?=/.test(current)) return false;
+    if (!SHELL_ASSIGNMENT_WORD.test(current)) return false;
     if (result.length && SHELL_DECLARATION_WORDS.has(result[0])) return true;
-    return result.every(word => /^[A-Za-z_]\w*\+?=/.test(word));
+    return result.every(word => SHELL_ASSIGNMENT_WORD.test(word));
   };
   const pushField = () => {
     result.push(current);
@@ -22319,12 +22558,13 @@ function splitArgs(line) {
     if (last < text.length) { current += expandVariables(text.slice(last)); hadLiteral = true; }
   };
   const expandDoubleQuoted = text => {
-    /* "$@" and "${@}" expand to one field per positional parameter. */
-    const at = /\$\{@\}|\$@/.exec(text);
-    if (!at || typeof SHELL !== 'object' || !SHELL || !Array.isArray(SHELL.positional)) { current += expandVariables(text); return; }
-    const params = SHELL.positional.slice(1).map(String);
+    /* "$@" and "${@}" expand to one field per positional parameter, and
+     * "${a[@]}" to one per array element. */
+    const at = shellQuotedListAt(text);
+    if (!at) { current += expandVariables(text); return; }
+    const params = at.fields;
     const before = expandVariables(text.slice(0, at.index));
-    const after = text.slice(at.index + at[0].length);
+    const after = text.slice(at.index + at.length);
     if (!params.length) { current += before; expandDoubleQuoted(after); return; }
     current += before + params[0];
     for (let index = 1; index < params.length; index++) { pushField(); anyQuote = true; current = params[index]; }
@@ -22355,7 +22595,7 @@ function splitArgs(line) {
     if (quote) {
       if (ch === quote) {
         /* A bare "$@" with no positional parameters produces no field. */
-        if (quote === '"' && /^(\$@|\$\{@\})$/.test(seg) && current === '' && !hadLiteral && typeof SHELL === 'object' && SHELL && Array.isArray(SHELL.positional) && SHELL.positional.length <= 1) atOnly = true;
+        if (quote === '"' && current === '' && !hadLiteral && /^\$(@|\{)/.test(seg)) { const list = shellQuotedListAt(seg); if (list && list.index === 0 && list.length === seg.length && !list.fields.length) atOnly = true; }
         flushSeg(); quote = null;
       }
       else seg += ch;
@@ -22371,7 +22611,7 @@ function splitArgs(line) {
     }
     /* Tilde expansion: an unquoted ~ that starts a word (or follows NAME= in
      * an assignment) and is followed by / or the end of the word. */
-    if (ch === '~' && !seg && (!started || (/^[A-Za-z_]\w*\+?=$/.test(current) && !anyQuote)) && (i + 1 >= line.length || /[\s\/:]/.test(line[i + 1]))) {
+    if (ch === '~' && !seg && (!started || (/^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/.test(current) && !anyQuote)) && (i + 1 >= line.length || /[\s\/:]/.test(line[i + 1]))) {
       current += String(processObj.env.HOME || '/').replace(/\/$/, '') || '/';
       if (line[i + 1] === '/' && current.endsWith('/') && current !== '/') current = current.slice(0, -1);
       hadLiteral = true; started = true;
@@ -22429,8 +22669,32 @@ function substitutionEnd(line, i) {
   }
   return -1;
 }
+/* `(( … ))` in command position (an arithmetic command, or the header of a
+ * C-style for) and process substitution `<(…)`: the index of the closing
+ * parenthesis, so `;`, `|` and `&` inside never split the command. */
+function shellArithCommandEnd(line, i) {
+  if (line[i] !== '(' || line[i + 1] !== '(') return -1;
+  const before = line.slice(0, i).replace(/[ \t]+$/, '');
+  if (before && !/[;&|\n(]$/.test(before) && !/(^|[\s;&|(])(for|while|until|if|elif|then|do|else|!|\{)$/.test(before)) return -1;
+  const close = findMatchingParen(line, i);
+  if (close < 0 || findMatchingParen(line, i + 1) !== close - 1) return -1;
+  return close;
+}
+function shellProcessSubstitutionEnd(line, i) {
+  if ((line[i] !== '<' && line[i] !== '>') || line[i + 1] !== '(') return -1;
+  if (i > 0 && !/[\s;&|(]/.test(line[i - 1])) return -1;
+  return findMatchingParen(line, i + 1);
+}
 function skipSubstitution(line, i, quote) {
   if (quote === "'") return i;
+  if (!quote) {
+    const arith = shellArithCommandEnd(line, i);
+    if (arith > 0) return arith;
+    const procsub = shellProcessSubstitutionEnd(line, i);
+    if (procsub > 0) return procsub;
+    const compound = shellCompoundAssignEnd(line, i);
+    if (compound > 0) return compound;
+  }
   if ((line[i] === '$' && line[i + 1] === '(') || (line[i] === '`' && quote !== '"')) {
     const end = substitutionEnd(line, i);
     if (end < 0) throw new Error(line[i] === '`' ? 'Unclosed ` in command substitution.' : 'Unclosed $( in command substitution.');
@@ -22565,7 +22829,9 @@ function parseShellList(state, terminators, inCaseItem) {
     if (inCaseItem && chunk.operator === ';;') break;
     if (!chunk.text.trim()) { state.pos++; continue; }
     if (terminators && terminators.has(shellFirstWord(chunk.text))) break;
-    nodes.push(parseShellItem(state));
+    const start = state.chunks[state.pos].start, item = parseShellItem(state);
+    if (item.start === undefined) item.start = start;
+    nodes.push(item);
   }
   return nodes;
 }
@@ -22582,12 +22848,17 @@ function parseShellItem(state) {
     const body = parseShellItem(state);
     if (body.type === 'simple' || body.type === 'funcdef') throw shellSyntaxError(shellFirstWord(body.text || '') || definition[1]);
     node = { type: 'funcdef', name: definition[1], body, end: body.end };
-  } else if (/^[A-Za-z_]\w*\+?=\(/.test(lead)) {
-    /* sh has no arrays (dash: Syntax error: "(" unexpected); say so instead
-     * of running the elements as commands. */
-    throw new Error('Arrays (NAME=(…)) are not supported; use a space-separated string with for, or set -- a b c and "$@".');
-  } else if (lead.startsWith('((')) {
-    throw new Error('(( … )) arithmetic commands are not supported; use [ "$((expr))" -ne 0 ] or test.');
+  } else if (lead.startsWith('((') && shellArithCommandEnd(state.source, chunk.start + skipped) > 0) {
+    /* (( expr )): status 0 when expr is non-zero, 1 when it is zero. */
+    const open = chunk.start + skipped, close = shellArithCommandEnd(state.source, open);
+    let last = state.pos;
+    while (last < state.chunks.length && state.chunks[last].start + state.chunks[last].text.length <= close) last++;
+    const closing = state.chunks[last];
+    if (!closing) throw shellSyntaxError('((');
+    const suffix = state.source.slice(close + 1, closing.start + closing.text.length);
+    if (suffix.trim() && !/^\s*(\||[0-9&]?>|<)/.test(suffix)) throw shellSyntaxError(shellFirstWord(suffix) || suffix.trim());
+    state.pos = last + 1;
+    node = { type: 'arith', expr: state.source.slice(open + 2, close - 1), suffix, background: Boolean(closing.background), end: closing.start + closing.text.length };
   } else if (lead.startsWith('(')) {
     const open = chunk.start + skipped, close = findMatchingParen(state.source, open);
     if (close < 0) throw shellSyntaxError('(');
@@ -22619,7 +22890,7 @@ function parseShellItem(state) {
     }
     if (!node) {
       state.pos++;
-      return { type: 'simple', operator: chunk.operator, text, background: Boolean(chunk.background) };
+      return { type: 'simple', operator: chunk.operator, text, background: Boolean(chunk.background), end: chunk.start + chunk.text.length };
     }
   }
   node.operator = chunk.operator;
@@ -22649,7 +22920,16 @@ function parseShellCompound(state, word) {
   }
   if (word === 'for') {
     const header = chunk.text.slice(offset);
-    if (/^\s*\(\(/.test(header)) throw new Error('C-style for (( … )) loops are not supported; use for i in $(seq 1 N) or a while loop.');
+    const cStyle = /^\s*\(\(([\s\S]*)\)\)\s*$/.exec(header);
+    if (cStyle) {
+      // for (( init; cond; step )); do …; done
+      const parts = splitTopLevel(cStyle[1], ch => ch === ';');
+      if (parts.length !== 3) throw shellSyntaxError('((');
+      state.pos++;
+      const start = shellExpectKeyword(state, 'do'); shellRestChunk(state, start.chunk, start.offset);
+      const body = shellNonEmpty(parseShellList(state, SHELL_UNTIL_DONE, false), 'done');
+      return { type: 'cfor', init: parts[0], cond: parts[1], step: parts[2], body, ...shellCloseKeyword(state, 'done') };
+    }
     const match = /^\s*([A-Za-z_]\w*)(?:\s+in(?:\s+([\s\S]*?))?)?\s*$/.exec(header);
     if (!match) throw shellSyntaxError(header.trim().split(/\s+/)[0] || 'for');
     state.pos++;
@@ -22968,24 +23248,28 @@ const USAGE = {
   mv: 'mv [-fnv] <source…> <destination>', ln: 'ln [-sfnv] <target> <link>', chmod: 'chmod <mode> <path…>',
   echo: 'echo [-ne] <text…>', printf: 'printf <format> [arguments…]', basename: 'basename <path> [suffix]',
   dirname: 'dirname <path>', realpath: 'realpath <path…>', date: 'date [+format]', sleep: 'sleep <seconds>',
-  xargs: 'xargs [-0] [-n N] [-I REPLACE] [-d DELIM] [command…]', env: 'env [-i] [-u NAME] [NAME=value…] [command [args…]]', export: 'export NAME=value…', unset: 'unset NAME…',
-  seq: 'seq [first [increment]] last', read: 'read [-r] [-s] [-p prompt] [NAME…] (one line of stdin; IFS splits fields)',
+  xargs: 'xargs [-0] [-n N] [-I REPLACE] [-d DELIM] [command…]', env: 'env [-i] [-u NAME] [NAME=value…] [command [args…]]', export: 'export NAME=value…', unset: 'unset [-v|-f] NAME… | unset \'a[i]\'',
+  seq: 'seq [first [increment]] last', read: 'read [-r] [-s] [-a array] [-p prompt] [NAME…] (one line of stdin; IFS splits fields)',
   command: 'command [-v|-V] <command> [args…] (bypasses shell functions)', type: 'type <name…>', eval: 'eval <words…>',
-  local: 'local NAME[=value]… (inside a function)', shift: 'shift [n]', return: 'return [n]', break: 'break [n]', continue: 'continue [n]',
+  local: 'local [-aA] NAME[=value|=(…)]… (inside a function)', declare: 'declare [-aAgpx] [NAME[=value|=(…)]…]', typeset: 'typeset [-aAgpx] [NAME[=value|=(…)]…]', shift: 'shift [n]', return: 'return [n]', break: 'break [n]', continue: 'continue [n]',
   source: 'source <script> [args…]', sh: 'sh [-ex] (-c "commands" [name args…] | script.sh [args…])', bash: 'bash [-ex] (-c "commands" [name args…] | script.sh [args…])', set: 'set [-+euxo pipefail] [-- args…]', which: 'which <command>', curl: 'curl [-I] [-s] [-f] [-i] [-X METHOD] [-H header] [-d data] [-o file] <url>',
   wget: 'wget [-q] [-O file] <url>', node: 'node <file> | node -e "code" | node -p "expression"',
   npm: 'npm install|ci|run <script>|ls|init', pnpm: 'pnpm install|add|run <script>|dlx|exec', yarn: 'yarn [install|add|remove|run <script>|dlx|exec]', bun: 'bun [install|add|remove|run <script|file>|x <pkg>]', bunx: 'bunx <tool> [arguments…]', npx: 'npx <tool> [arguments…]', esbuild: 'esbuild <entry> --bundle --outfile=<file>',
   ps: 'ps', kill: 'kill [-SIGNAL] <pid>', ports: 'ports', open: 'open <port|url>', 'close-port': 'close-port <port>', reset: 'reset',
   history: 'history', test: 'test <expression>', time: 'time <command…>', offline: 'offline [status|clear]',
+  awk: "awk [-F fs] [-v var=value]… ('program' | -f progfile) [file | var=value]…",
+  od: 'od [-A d|o|x|n] [-t a|c|d|o|u|x[SIZE][z]]… [-abcdilosx] [-N bytes] [-j bytes] [-w[N]] [-v] [file…]',
+  pushd: 'pushd [-n] [dir|+N|-N]', popd: 'popd [-n] [+N|-N]', dirs: 'dirs [-clpv] [+N|-N]',
+  alias: 'alias [-p] [name[=value]…]', unalias: 'unalias [-a] name…', shopt: 'shopt [-s|-u|-q|-p] [optname…]',
 };
 function shellHelpText() {
   const P = PRESENT;
   const groups = [
     ['Run code', ['node <file> | node -e "code" | node -p "expression"', 'npm / pnpm / yarn / bun install [pkg] | run <script>', 'npx / bunx vite | serve --port 3000 | esbuild <entry>']],
-    ['Files', ['ls cd pwd cat head tail wc grep sort uniq sed find stat', 'touch mkdir rm cp mv ln chmod du df storage tree']],
+    ['Files', ['ls cd pwd cat head tail wc grep sort uniq sed awk find stat', 'cut tr tee paste tac rev od readlink', 'touch mkdir rm cp mv ln chmod du df storage tree']],
     ['Utilities', ['echo printf basename dirname realpath date sleep xargs', 'env export unset source history time test clear']],
     ['Processes & ports', ['ps kill ports open close-port', 'curl wget']],
-    ['Scripting', ['if/elif/else/fi · for/while/until … do … done · case … esac', 'f() { …; } · { …; } · ( … ) · read seq command type eval local shift return break continue']],
+    ['Scripting', ['if/elif/else/fi · for/while/until … do … done · case … esac', 'f() { …; } · { …; } · ( … ) · (( … )) · for (( ; ; )) · read seq command type eval local shift return break continue', 'alias unalias pushd popd dirs shopt · {a,b} {1..9} brace expansion · $\'…\' · <(command)', 'arrays: a=(x y) a+=(z) a[i]=v ${a[@]} ${#a[@]} ${!a[@]} · declare -a/-A · read -a']],
   ];
   const lines = [P.style('WebNoder shell · POSIX-style terminal for your workspace', 'bold', 'cyan'), ''];
   for (const [heading, items] of groups) {
@@ -23093,11 +23377,26 @@ async function executeLine(line) {
 }
 /* Runs shell source text - one terminal line, `source file`, `sh -c` or a
  * `sh script.sh` body - in the current entry (executeLine opens a new one). */
+/* bash expands aliases while it parses, and it parses a whole input line (or
+ * a whole compound command) before running any of it, so an alias defined on
+ * a line is used from the next line on (NTF-204). Top-level commands that
+ * share a line get one parse unit; an alias expands only in a later unit. */
+let shellParseUnitSeq = 0;
+function tagShellParseUnits(source, nodes) {
+  let previous = null;
+  for (const node of nodes) {
+    if (!previous || previous.end === undefined || node.start === undefined || source.slice(previous.end, node.start).includes('\n')) shellParseUnitSeq++;
+    node.unit = shellParseUnitSeq;
+    previous = node;
+  }
+}
 async function runShellSource(raw) {
   let code = 0;
-  const heredocMark = heredocSeq;
+  const heredocMark = heredocSeq, procSubMark = SHELL.procSubFiles.length, savedUnit = SHELL.parseUnit;
   try {
-    const nodes = parseShellProgram(stripShellComments(extractHeredocs(raw)));
+    const source = stripShellComments(convertAnsiCQuotes(extractHeredocs(raw)));
+    const nodes = parseShellProgram(source);
+    tagShellParseUnits(source, nodes);
     code = await withShellStdinStream(() => runShellNodes(nodes, false));
   } catch (error) {
     if (error && error.__shellExit !== undefined) {
@@ -23110,6 +23409,8 @@ async function runShellSource(raw) {
     throw error;
   } finally {
     for (const key of HEREDOCS.keys()) if (Number(key.slice(19, -2)) > heredocMark) HEREDOCS.delete(key);
+    for (const path of SHELL.procSubFiles.splice(procSubMark)) delete FS[path];
+    SHELL.parseUnit = savedUnit;
   }
   return code;
 }
@@ -23123,6 +23424,7 @@ async function runShellNodes(nodes, nested) {
   for (let index = 0; index < nodes.length; index++) {
     const node = nodes[index];
     const { operator } = node;
+    if (node.unit !== undefined) SHELL.parseUnit = node.unit;
     if (operator === '&&' && code !== 0) continue;
     if (operator === '||' && code === 0) continue;
     /* `set -e`: stop at a failing command unless it is tested by && / ||. */
@@ -23167,15 +23469,36 @@ async function runShellCondition(list) {
   try { return await runShellNodes(list, true); }
   finally { SHELL.conditionDepth--; }
 }
+function expandShellAlias(text) {
+  let current = text;
+  const seen = new Set();
+  for (let n = 0; n < 32; n++) {
+    const match = /^(\s*)([^\s'"\\$`=|&;<>(){}]+)(?=\s|$)/.exec(current);
+    if (!match || seen.has(match[2]) || !SHELL.aliases.has(match[2]) || (SHELL.aliasUnits.get(match[2]) ?? -1) >= SHELL.parseUnit) break;
+    seen.add(match[2]);
+    current = match[1] + SHELL.aliases.get(match[2]) + current.slice(match[0].length);
+  }
+  return current;
+}
 async function runShellNode(node) {
   if (node.type === 'simple') {
     const negated = /^\s*!\s+/.exec(node.text);
+    if (!negated && SHELL.aliases.size && SHELL.expandAliases) {
+      const expanded = expandShellAlias(node.text);
+      if (expanded !== node.text) {
+        const nodes = parseShellProgram(stripShellComments(expanded));
+        if (nodes.length === 1 && nodes[0].type === 'simple' && !nodes[0].background) return executeChunk(nodes[0].text);
+        return runShellNodes(nodes, true);
+      }
+    }
     if (!negated) return executeChunk(node.text);
     SHELL.conditionDepth = (SHELL.conditionDepth || 0) + 1;
     try { return (await executeChunk(node.text.slice(negated[0].length))) === 0 ? 1 : 0; }
     finally { SHELL.conditionDepth--; }
   }
-  if (node.type === 'funcdef') { SHELL.functions.set(node.name, node); return 0; }
+  /* The body keeps the parse unit it was defined in (aliases are expanded
+   * when bash parses the definition, not when it calls it). */
+  if (node.type === 'funcdef') { SHELL.functions.set(node.name, { ...node, unit: SHELL.parseUnit }); return 0; }
   return runShellBlock(node);
 }
 
@@ -23274,7 +23597,7 @@ async function expandShellWords(text) {
   if (trimmed === '"$@"' || trimmed === '$@' || trimmed === '$*' || trimmed === '"$*"') {
     return trimmed === '"$*"' ? [SHELL.positional.slice(1).join(' ')] : SHELL.positional.slice(1).map(String);
   }
-  const words = splitArgs(await expandSubstitutions(text));
+  const words = splitArgs(expandBraces(await expandSubstitutions(text)));
   const quoted = words.quoted || [];
   return words.flatMap((word, index) => (quoted[index] ? [word] : word.split(/[ \t\n]+/).filter(Boolean).flatMap(field => expandGlob(field))));
 }
@@ -23295,9 +23618,28 @@ function shellGlobRegex(glob) {
   }
   return new RegExp('^' + source + '$');
 }
+async function shellArithValue(expr) {
+  return Number(evaluateArithmetic(await expandArithmeticText(expr)));
+}
 async function runShellCompound(node) {
   switch (node.type) {
     case 'group': return runShellNodes(node.body, true);
+    case 'arith': return (await shellArithValue(node.expr)) !== 0 ? 0 : 1;
+    case 'cfor': {
+      let code = 0;
+      if (node.init.trim()) await shellArithValue(node.init);
+      SHELL.loopDepth++;
+      try {
+        for (;;) {
+          await shellLoopTick();
+          if (node.cond.trim() && (await shellArithValue(node.cond)) === 0) break;
+          try { code = await runShellNodes(node.body, true); }
+          catch (error) { if (shellLoopFlow(error) === 'break') break; }
+          if (node.step.trim()) await shellArithValue(node.step);
+        }
+      } finally { SHELL.loopDepth--; }
+      return code;
+    }
     case 'if': {
       for (const clause of node.clauses) {
         if (await runShellCondition(clause.cond) === 0) return runShellNodes(clause.body, true);
@@ -23348,12 +23690,13 @@ async function runShellCompound(node) {
       /* `( … )`: cd, variables, functions, options and `exit` stay inside. */
       const savedCwd = CWD, savedEnv = { ...processObj.env }, savedPositional = SHELL.positional, savedFunctions = SHELL.functions;
       const savedFlags = { errexit: SHELL.errexit, xtrace: SHELL.xtrace, nounset: SHELL.nounset, pipefail: SHELL.pipefail };
-      SHELL.functions = new Map(savedFunctions);
+      const savedAliases = SHELL.aliases, savedDirStack = SHELL.dirStack, savedArrays = SHELL.arrays, savedAliasUnits = SHELL.aliasUnits, savedExpandAliases = SHELL.expandAliases;
+      SHELL.functions = new Map(savedFunctions); SHELL.aliases = new Map(savedAliases); SHELL.aliasUnits = new Map(savedAliasUnits); SHELL.dirStack = savedDirStack.slice(); SHELL.arrays = shellCloneArrays(savedArrays);
       try { return await runShellNodes(node.body, true); }
       catch (error) { if (error && error.__shellExit !== undefined) return Number(error.__shellExit) || 0; throw error; }
       finally {
         Object.assign(SHELL, savedFlags);
-        SHELL.positional = savedPositional; SHELL.functions = savedFunctions;
+        SHELL.positional = savedPositional; SHELL.functions = savedFunctions; SHELL.aliases = savedAliases; SHELL.dirStack = savedDirStack; SHELL.arrays = savedArrays; SHELL.aliasUnits = savedAliasUnits; SHELL.expandAliases = savedExpandAliases;
         if (CWD !== savedCwd && FS[savedCwd]?.d) CWD = savedCwd;
         for (const key of Object.keys(processObj.env)) if (!(key in savedEnv)) delete processObj.env[key];
         Object.assign(processObj.env, savedEnv); processObj.env.PWD = CWD;
@@ -23365,14 +23708,16 @@ async function runShellCompound(node) {
 async function callShellFunction(name, args) {
   const definition = SHELL.functions.get(name);
   if (SHELL.funcDepth >= 256) throw new Error(name + ': maximum function nesting level exceeded (256)');
-  const savedPositional = SHELL.positional, frame = new Map();
+  const savedPositional = SHELL.positional, frame = new Map(), savedUnit = SHELL.parseUnit;
   SHELL.positional = [SHELL.positional[0] ?? 'sh', ...args];
+  if (definition.unit !== undefined) SHELL.parseUnit = definition.unit;
   SHELL.funcDepth++; SHELL.localFrames.push(frame);
   try { return await withShellStdinStream(() => runShellNode(definition.body)); }
   catch (error) { if (error && error.__shellFlow === 'return') return error.code; throw error; }
   finally {
-    SHELL.localFrames.pop(); SHELL.funcDepth--; SHELL.positional = savedPositional;
+    SHELL.localFrames.pop(); SHELL.funcDepth--; SHELL.positional = savedPositional; SHELL.parseUnit = savedUnit;
     for (const [key, value] of frame) { if (value === undefined) delete processObj.env[key]; else processObj.env[key] = value; }
+    if (frame.arrays) for (const [key, record] of frame.arrays) { if (record) SHELL.arrays.set(key, record); else SHELL.arrays.delete(key); }
   }
 }
 /* Field splitting for `read`: IFS whitespace collapses, other IFS characters
@@ -23398,14 +23743,1596 @@ function shellSplitFields(line, count, ifs) {
   while (fields.length < count) fields.push('');
   return fields.slice(0, count);
 }
+/* od (NTF-204/205): GNU od's output for -A d|o|x|n, -t a|c|d|o|u|x[1|2|4|8|C|S|I|L][z],
+ * the traditional -b -c -d -o -s -x -i -l -a, -N, -j, -v, -w[N] and `*` for
+ * repeated lines. Text files are read as their UTF-8 bytes. */
+function shellOd(args) {
+  const SIZES = { C: 1, S: 2, I: 4, L: 8 };
+  const WIDTH = { d: { 1: 4, 2: 6, 4: 11, 8: 20 }, u: { 1: 3, 2: 5, 4: 10, 8: 20 }, o: { 1: 3, 2: 6, 4: 11, 8: 22 }, x: { 1: 2, 2: 4, 4: 8, 8: 16 } };
+  const specs = [], files = [];
+  let radix = 'o', limit = Infinity, skip = 0, verbose = false, width = 16, options = true;
+  const number = (text, flag) => {
+    const match = /^(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9]\d*)(b|k|m|K|M|kB|MB)?$/.exec(String(text ?? ''));
+    if (!match) throw Object.assign(new Error('od: invalid ' + flag + ' argument ' + JSON.stringify(String(text ?? ''))), { shellStatus: 1 });
+    const base = /^0[xX]/.test(match[1]) ? parseInt(match[1], 16) : /^0\d/.test(match[1]) ? parseInt(match[1], 8) : Number(match[1]);
+    const scale = { b: 512, k: 1024, K: 1024, m: 1048576, M: 1048576, kB: 1000, MB: 1000000 }[match[2]] || 1;
+    return base * scale;
+  };
+  const addType = text => {
+    let rest = String(text ?? '');
+    if (!rest) throw Object.assign(new Error('od: missing type argument'), { shellStatus: 1 });
+    while (rest) {
+      const kind = rest[0];
+      if (kind === 'a' || kind === 'c') { rest = rest.slice(1); const z = rest[0] === 'z'; if (z) rest = rest.slice(1); specs.push({ kind, size: 1, width: 3, z }); continue; }
+      if (!'doux'.includes(kind)) throw Object.assign(new Error(kind === 'f' ? 'od: floating-point types (-t f) are not supported by this shell' : 'od: invalid character ' + JSON.stringify(kind) + ' in type string ' + JSON.stringify(String(text))), { shellStatus: 1 });
+      rest = rest.slice(1);
+      let size = kind === 'x' || kind === 'o' || kind === 'u' || kind === 'd' ? 4 : 1;
+      const sized = /^(\d+|[CSIL])/.exec(rest);
+      if (sized) { size = SIZES[sized[1]] || Number(sized[1]); rest = rest.slice(sized[1].length); }
+      if (![1, 2, 4, 8].includes(size)) throw Object.assign(new Error('od: invalid type string ' + JSON.stringify(String(text)) + ';\nthis system doesn\'t provide a ' + size + '-byte integral type'), { shellStatus: 1 });
+      const z = rest[0] === 'z'; if (z) rest = rest.slice(1);
+      specs.push({ kind, size, width: WIDTH[kind][size], z });
+    }
+  };
+  const TRADITIONAL = { a: 'a', b: 'o1', c: 'c', d: 'u2', i: 'dI', l: 'dL', o: 'o2', s: 'd2', x: 'x2' };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!options || arg === '-' || !arg.startsWith('-')) { files.push(arg); continue; }
+    if (arg === '--') { options = false; continue; }
+    if (arg === '-v' || arg === '--output-duplicates') { verbose = true; continue; }
+    let match;
+    if ((match = /^(?:-A|--address-radix=?)(.*)$/.exec(arg))) {
+      const value = match[1] || args[++i];
+      if (!['d', 'o', 'x', 'n'].includes(value)) throw Object.assign(new Error('od: invalid output address radix ' + JSON.stringify(String(value ?? '')) + '; it must be one character from [doxn]'), { shellStatus: 1 });
+      radix = value; continue;
+    }
+    if ((match = /^(?:-t|--format=?)(.*)$/.exec(arg))) { addType(match[1] || args[++i]); continue; }
+    if ((match = /^(?:-N|--read-bytes=?)(.*)$/.exec(arg))) { limit = number(match[1] || args[++i], '-N'); continue; }
+    if ((match = /^(?:-j|--skip-bytes=?)(.*)$/.exec(arg))) { skip = number(match[1] || args[++i], '-j'); continue; }
+    if ((match = /^(?:-w|--width=?)(.*)$/.exec(arg))) { width = match[1] ? number(match[1], '-w') : 32; continue; }
+    if (/^-[abcdilosx]+$/.test(arg)) { for (const flag of arg.slice(1)) addType(TRADITIONAL[flag]); continue; }
+    throw Object.assign(new Error('od: unrecognized option ' + JSON.stringify(arg) + ' (supported: -A -t -N -j -v -w -a -b -c -d -i -l -o -s -x)'), { shellStatus: 1 });
+  }
+  if (!specs.length) addType('o2');
+  const lcm = specs.reduce((acc, spec) => { let a = acc, b = spec.size; while (b) [a, b] = [b, a % b]; return acc * spec.size / a; }, 1);
+  if (width <= 0 || width % lcm) throw Object.assign(new Error('od: invalid -w argument ' + JSON.stringify(String(width))), { shellStatus: 1 });
+  const encode = text => new TextEncoder().encode(text);
+  const chunks = [];
+  if (!files.length) files.push('-');
+  for (const file of files) {
+    if (file === '-') { chunks.push(encode(stdinText())); continue; }
+    const { path: target, entry } = lookupPath(file);
+    if (target === '/dev/null') continue;
+    if (!entry) throw Object.assign(new Error('od: ' + file + ': No such file or directory'), { shellStatus: 1 });
+    if (entry.d) throw Object.assign(new Error('od: ' + file + ': read error: Is a directory'), { shellStatus: 1 });
+    chunks.push(typeof entry.c === 'string' ? encode(entry.c) : new Uint8Array(entry.c ?? []));
+  }
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const all = new Uint8Array(total);
+  { let at = 0; for (const chunk of chunks) { all.set(chunk, at); at += chunk.length; } }
+  if (skip > all.length) throw Object.assign(new Error('od: cannot skip past end of combined input'), { shellStatus: 1 });
+  const data = all.subarray(skip, Math.min(all.length, skip + limit));
+  const address = offset => (radix === 'n' ? '' : radix === 'x' ? offset.toString(16).padStart(6, '0') : radix === 'd' ? String(offset).padStart(7, '0') : offset.toString(8).padStart(7, '0'));
+  let perBlock = 0;
+  for (const spec of specs) perBlock = Math.max(perBlock, (spec.width + 1) * (width / spec.size));
+  for (const spec of specs) spec.pad = perBlock - (spec.width + 1) * (width / spec.size);
+  const NAMES = ['nul', 'soh', 'stx', 'etx', 'eot', 'enq', 'ack', 'bel', 'bs', 'ht', 'nl', 'vt', 'ff', 'cr', 'so', 'si', 'dle', 'dc1', 'dc2', 'dc3', 'dc4', 'nak', 'syn', 'etb', 'can', 'em', 'sub', 'esc', 'fs', 'gs', 'rs', 'us', 'sp'];
+  const ESCAPES = { 0: '\\0', 7: '\\a', 8: '\\b', 9: '\\t', 10: '\\n', 11: '\\v', 12: '\\f', 13: '\\r' };
+  const formatField = (spec, bytes, at) => {
+    if (spec.kind === 'a') { const b = bytes[at] & 0x7f; return b < 33 ? NAMES[b] : b === 127 ? 'del' : String.fromCharCode(b); }
+    if (spec.kind === 'c') { const b = bytes[at]; return ESCAPES[b] ?? (b >= 32 && b < 127 ? String.fromCharCode(b) : b.toString(8).padStart(3, '0')); }
+    let value = 0n;
+    for (let k = spec.size - 1; k >= 0; k--) value = (value << 8n) | BigInt(at + k < bytes.length ? bytes[at + k] : 0);
+    if (spec.kind === 'd' && value >= 1n << BigInt(spec.size * 8 - 1)) value -= 1n << BigInt(spec.size * 8);
+    if (spec.kind === 'x') return value.toString(16).padStart(spec.width, '0');
+    if (spec.kind === 'o') return value.toString(8).padStart(spec.width, '0');
+    return value.toString();
+  };
+  const lines = [];
+  let previous = null, starred = false;
+  for (let offset = 0; offset < data.length; offset += width) {
+    const block = data.subarray(offset, Math.min(data.length, offset + width));
+    if (!verbose && previous && block.length === width && previous.length === width && block.every((b, k) => b === previous[k])) {
+      if (!starred) { lines.push('*'); starred = true; }
+      continue;
+    }
+    starred = false; previous = block;
+    specs.forEach((spec, index) => {
+      const fields = width / spec.size, used = Math.ceil(block.length / spec.size);
+      let text = index === 0 ? address(skip + offset) : ' '.repeat(address(0).length);
+      let padRemaining = spec.pad;
+      for (let i = fields, n = 0; n < used; i--, n++) {
+        const nextPad = Math.floor(spec.pad * (i - 1) / fields);
+        text += formatField(spec, block, n * spec.size).padStart(padRemaining - nextPad + spec.width + 1);
+        padRemaining = nextPad;
+      }
+      if (spec.z) {
+        const full = (spec.width + 1) * fields + spec.pad;
+        const drawn = text.length - (index === 0 ? address(0).length : address(0).length);
+        text += ' '.repeat(Math.max(0, full - drawn)) + '  >' + Array.from(block, b => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('') + '<';
+      }
+      lines.push(text);
+    });
+  }
+  if (radix !== 'n') lines.push(address(skip + data.length));
+  if (lines.length) out(lines.join('\n') + '\n');
+  return 0;
+}
+/* Backslash escapes for printf formats ('printf'), printf %b ('b'), echo -e
+ * ('echo') and tr ('tr') (NTF-205). \xHH and octal escapes name bytes, kept
+ * as placeholders until shellJoinEscapedBytes decodes each run as UTF-8, so
+ * printf '\xc3\xa9' prints é and a %3b width counts bytes as bash does.
+ * echo takes octal only as \0NNN; %b takes \NNN and \0NNN; \c ends all
+ * output for echo and %b (`stop`). Unknown escapes keep their backslash. */
+function shellByteChar(byte) { return byte < 0x80 ? String.fromCharCode(byte) : String.fromCharCode(0xDC00 + byte); }
+function shellJoinEscapedBytes(text) {
+  if (!/[\uDC80-\uDCFF]/.test(text)) return text;
+  return text.replace(/(?<![\uD800-\uDBFF])[\uDC80-\uDCFF]+/g, run => new TextDecoder().decode(Uint8Array.from(run, ch => ch.charCodeAt(0) - 0xDC00)));
+}
+function shellDecodeEscapes(text, mode) {
+  const simple = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\' };
+  if (mode !== 'tr') { simple.e = '\x1b'; simple.E = '\x1b'; }
+  if (mode === 'printf') { simple['"'] = '"'; simple["'"] = "'"; simple['?'] = '?'; }
+  const octal = mode === 'echo' ? /^0([0-7]{0,3})/ : mode === 'b' ? /^0([0-7]{0,3})|^([1-7][0-7]{0,2})/ : /^([0-7]{1,3})/;
+  let result = '';
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== '\\' || i + 1 >= text.length) { result += text[i]; continue; }
+    const rest = text.slice(i + 1);
+    let match;
+    if ((match = octal.exec(rest))) { result += shellByteChar(parseInt(match[1] || match[2] || '0', 8) & 0xff); i += match[0].length; continue; }
+    if (mode !== 'tr' && (match = /^x([0-9a-fA-F]{1,2})/.exec(rest))) { result += shellByteChar(parseInt(match[1], 16)); i += match[0].length; continue; }
+    if (mode !== 'tr' && (match = /^u([0-9a-fA-F]{1,4})|^U([0-9a-fA-F]{1,8})/.exec(rest))) {
+      const code = parseInt(match[1] ?? match[2], 16);
+      result += code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : match[0];
+      i += match[0].length; continue;
+    }
+    if ((mode === 'echo' || mode === 'b') && rest[0] === 'c') return { text: result, stop: true };
+    if (rest[0] in simple) { result += simple[rest[0]]; i++; continue; }
+    if (mode !== 'tr') result += '\\';
+  }
+  return { text: result, stop: false };
+}
+/* ---- awk (NTF-204/205) -----------------------------------------------------
+ * A POSIX awk: BEGIN/END, patterns and pattern ranges, fields and the special
+ * variables (NF NR FNR FS OFS ORS RS FILENAME SUBSEP RSTART RLENGTH CONVFMT
+ * OFMT ENVIRON ARGC ARGV), associative arrays (multi-subscripts, `in`,
+ * delete), user functions with array parameters passed by reference,
+ * printf/sprintf, getline in all its forms, output redirection to files and
+ * pipes, and the builtins length substr index split sub gsub match sprintf
+ * tolower toupper int sqrt exp log sin cos atan2 rand srand system close
+ * fflush. Regular expressions are POSIX EREs (with [[:class:]] brackets),
+ * compiled to JavaScript regular expressions. `io` connects it to the shell:
+ * readFile, writeFile, runCommand (captured), system, out and errOut. */
+const AWK_KEYWORDS = new Set(['BEGIN', 'END', 'function', 'func', 'if', 'else', 'while', 'for', 'do', 'break', 'continue', 'next', 'nextfile', 'exit', 'return', 'delete', 'in', 'getline', 'print', 'printf']);
+const AWK_BUILTINS = new Set(['length', 'substr', 'index', 'split', 'sub', 'gsub', 'match', 'sprintf', 'sin', 'cos', 'atan2', 'exp', 'log', 'sqrt', 'int', 'rand', 'srand', 'tolower', 'toupper', 'system', 'close', 'fflush']);
+const AWK_NUMERIC = /^[ \t\n\r\f\v]*[+-]?(?:\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)[ \t\n\r\f\v]*$/;
+const AWK_LEADING_NUMBER = /^[ \t\n\r\f\v]*[+-]?(?:\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)/;
+class AwkStrNum { constructor(s) { this.s = s; this.n = Number(s.trim()); } }
+class AwkUninitRef { constructor(map, name) { this.map = map; this.name = name; } }
+class AwkJump { constructor(kind, value) { this.kind = kind; this.value = value; } }
+class AwkError extends Error {}
+const awkStrnum = s => (AWK_NUMERIC.test(s) ? new AwkStrNum(s) : s);
+function awkUnescape(text, regex) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch !== '\\' || i + 1 >= text.length) { out += ch; continue; }
+    const next = text[++i];
+    const simple = { n: '\n', t: '\t', r: '\r', '\\': '\\', '"': '"', '/': '/', a: '\x07', b: '\b', f: '\f', v: '\v' };
+    if (/[0-7]/.test(next)) {
+      let digits = next;
+      while (digits.length < 3 && /[0-7]/.test(text[i + 1] || '')) digits += text[++i];
+      out += String.fromCharCode(parseInt(digits, 8));
+    } else if (next in simple && !(regex && next === '\\')) out += simple[next];
+    else out += (regex ? '\\' : '\\') + next;
+  }
+  return out;
+}
+
+/* ---- lexer ---- */
+function awkLex(src) {
+  const tokens = [];
+  let i = 0, line = 1;
+  const last = () => tokens[tokens.length - 1];
+  const regexAllowed = () => {
+    const t = last();
+    if (!t) return true;
+    if (['number', 'string', 'ere', 'name', 'funcname', 'builtin'].includes(t.type)) return false;
+    if (t.type === 'op' && [')', ']', '++', '--', '$'].includes(t.value)) return t.value === '$';
+    if (t.type === 'kw' && t.value === 'getline') return false;
+    return true;
+  };
+  const OPS = ['**=', '**', '^=', '+=', '-=', '*=', '/=', '%=', '==', '<=', '>=', '!=', '!~', '++', '--', '&&', '||', '>>', '{', '}', '(', ')', '[', ']', ';', ',', '+', '-', '*', '/', '%', '^', '!', '>', '<', '|', '?', ':', '~', '$', '='];
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\\' && src[i + 1] === '\n') { i += 2; line++; continue; }
+    if (ch === '\\' && src[i + 1] === '\r' && src[i + 2] === '\n') { i += 3; line++; continue; }
+    if (ch === ' ' || ch === '\t' || ch === '\r') { i++; continue; }
+    if (ch === '#') { while (i < src.length && src[i] !== '\n') i++; continue; }
+    if (ch === '\n') {
+      const t = last();
+      const joins = t && ((t.type === 'op' && ['&&', '||', ',', '{', ';'].includes(t.value)) || (t.type === 'kw' && (t.value === 'do' || t.value === 'else')) || t.type === 'newline');
+      if (!joins && tokens.length) tokens.push({ type: 'newline', line });
+      line++; i++; continue;
+    }
+    if (ch === '"') {
+      let j = i + 1, raw = '';
+      while (j < src.length && src[j] !== '"') {
+        if (src[j] === '\n') throw new AwkError('newline in string at source line ' + line);
+        if (src[j] === '\\' && j + 1 < src.length) { raw += src[j] + src[j + 1]; j += 2; continue; }
+        raw += src[j++];
+      }
+      if (j >= src.length) throw new AwkError('runaway string constant "' + raw.slice(0, 10) + ' ... at source line ' + line);
+      tokens.push({ type: 'string', value: awkUnescape(raw, false), line });
+      i = j + 1; continue;
+    }
+    if (ch === '/' && regexAllowed()) {
+      let j = i + 1, raw = '', bracket = false;
+      while (j < src.length && (src[j] !== '/' || bracket)) {
+        if (src[j] === '\n') throw new AwkError('newline in regex at source line ' + line);
+        if (src[j] === '\\' && j + 1 < src.length) { raw += src[j] + src[j + 1]; j += 2; continue; }
+        if (src[j] === '[' && !bracket) { bracket = true; raw += src[j++]; if (src[j] === '^') raw += src[j++]; if (src[j] === ']') raw += src[j++]; continue; }
+        if (src[j] === '[' && bracket && src[j + 1] === ':') { const close = src.indexOf(':]', j + 2); if (close > 0) { raw += src.slice(j, close + 2); j = close + 2; continue; } }
+        if (src[j] === ']' && bracket) bracket = false;
+        raw += src[j++];
+      }
+      if (j >= src.length) throw new AwkError('runaway regular expression /' + raw.slice(0, 10) + ' ... at source line ' + line);
+      tokens.push({ type: 'ere', value: raw.replace(/\\\//g, '/'), line });
+      i = j + 1; continue;
+    }
+    const num = /^(?:\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)/.exec(src.slice(i, i + 64));
+    if (num && (/\d/.test(ch) || (ch === '.' && /\d/.test(src[i + 1] || '')))) { tokens.push({ type: 'number', value: Number(num[0]), line }); i += num[0].length; continue; }
+    const word = /^[A-Za-z_]\w*/.exec(src.slice(i, i + 256));
+    if (word) {
+      const name = word[0];
+      i += name.length;
+      if (AWK_KEYWORDS.has(name)) tokens.push({ type: 'kw', value: name === 'func' ? 'function' : name, line });
+      else if (AWK_BUILTINS.has(name)) tokens.push({ type: 'builtin', value: name, line });
+      else if (src[i] === '(') tokens.push({ type: 'funcname', value: name, line });
+      else tokens.push({ type: 'name', value: name, line });
+      continue;
+    }
+    const op = OPS.find(candidate => src.startsWith(candidate, i));
+    if (!op) throw new AwkError('syntax error at source line ' + line + ': unexpected character ' + JSON.stringify(ch));
+    tokens.push({ type: 'op', value: op === '**' ? '^' : op === '**=' ? '^=' : op, line });
+    i += op.length;
+  }
+  tokens.push({ type: 'eof', line });
+  return tokens;
+}
+
+/* ---- parser ---- */
+function awkParse(src) {
+  const tokens = awkLex(src);
+  let pos = 0;
+  const peek = (k = 0) => tokens[pos + k];
+  const is = (type, value) => peek().type === type && (value === undefined || peek().value === value);
+  const isOp = value => is('op', value);
+  const take = () => tokens[pos++];
+  const fail = token => { const t = token || peek(); throw new AwkError('syntax error at source line ' + t.line + (t.type === 'eof' ? ': unexpected end of program' : ': unexpected ' + JSON.stringify(String(t.value ?? t.type)))); };
+  const expectOp = value => { if (!isOp(value)) fail(); return take(); };
+  const skipNewlines = () => { while (is('newline')) pos++; };
+  const skipTerminators = () => { while (is('newline') || isOp(';')) pos++; };
+  let noGt = 0, noIn = 0;
+  const isLvalue = node => node && (node.type === 'var' || node.type === 'index' || node.type === 'field');
+  const program = { begins: [], ends: [], rules: [], functions: new Map() };
+
+  function parseBlock() {
+    expectOp('{');
+    const body = parseStatementList('}');
+    expectOp('}');
+    return { type: 'block', body };
+  }
+  function parseStatementList(end) {
+    const list = [];
+    skipTerminators();
+    while (!isOp(end) && !is('eof')) { list.push(parseStatement()); skipTerminators(); }
+    return list;
+  }
+  function endSimple() {
+    if (isOp(';') || is('newline')) { take(); return; }
+    if (isOp('}') || is('eof')) return;
+    fail();
+  }
+  function parseStatement() {
+    const t = peek();
+    if (t.type === 'op' && t.value === '{') { const block = parseBlock(); return block; }
+    if (t.type === 'op' && t.value === ';') { take(); return { type: 'block', body: [] }; }
+    if (t.type === 'kw') {
+      switch (t.value) {
+        case 'if': {
+          take(); expectOp('('); const cond = parseExpr(); expectOp(')'); skipNewlines();
+          const then = parseStatement();
+          const save = pos; skipTerminators();
+          if (is('kw', 'else')) { take(); skipNewlines(); return { type: 'if', cond, then, otherwise: parseStatement() }; }
+          pos = save;
+          return { type: 'if', cond, then, otherwise: null };
+        }
+        case 'while': {
+          take(); expectOp('('); const cond = parseExpr(); expectOp(')');
+          if (isOp(';')) { take(); return { type: 'while', cond, body: { type: 'block', body: [] } }; }
+          skipNewlines();
+          return { type: 'while', cond, body: parseStatement() };
+        }
+        case 'do': {
+          take(); skipNewlines(); const body = parseStatement(); skipTerminators();
+          if (!is('kw', 'while')) fail();
+          take(); expectOp('('); const cond = parseExpr(); expectOp(')'); endSimple();
+          return { type: 'do', body, cond };
+        }
+        case 'for': {
+          take(); expectOp('(');
+          if (is('name') && peek(1).type === 'kw' && peek(1).value === 'in' && peek(2).type === 'name' && peek(3).type === 'op' && peek(3).value === ')') {
+            const name = take().value; take(); const array = take().value; take(); skipNewlines();
+            return { type: 'forin', name, array, body: parseStatement() };
+          }
+          if (isOp('(') && peek(1).type === 'name' && peek(2).type === 'kw' && peek(2).value === 'in' && peek(3).type === 'name' && peek(4).type === 'op' && peek(4).value === ')' && peek(5).type === 'op' && peek(5).value === ')') {
+            take(); const name = take().value; take(); const array = take().value; take(); take(); skipNewlines();
+            return { type: 'forin', name, array, body: parseStatement() };
+          }
+          const init = isOp(';') ? null : parseSimpleStatement();
+          expectOp(';'); skipNewlines();
+          const cond = isOp(';') ? null : parseExpr();
+          expectOp(';'); skipNewlines();
+          const step = isOp(')') ? null : parseSimpleStatement();
+          expectOp(')');
+          if (isOp(';')) { take(); return { type: 'for', init, cond, step, body: { type: 'block', body: [] } }; }
+          skipNewlines();
+          return { type: 'for', init, cond, step, body: parseStatement() };
+        }
+        case 'break': case 'continue': case 'next': case 'nextfile': take(); endSimple(); return { type: t.value };
+        case 'exit': case 'return': {
+          take();
+          const value = isOp(';') || isOp('}') || is('newline') || is('eof') ? null : parseExpr();
+          endSimple();
+          return { type: t.value, value };
+        }
+        default: break;
+      }
+    }
+    const statement = parseSimpleStatement();
+    endSimple();
+    return statement;
+  }
+  function parseSimpleStatement() {
+    const t = peek();
+    if (t.type === 'kw' && (t.value === 'print' || t.value === 'printf')) {
+      take();
+      let args = [];
+      noGt++;
+      try {
+        if (!(isOp(';') || isOp('}') || isOp('>') || isOp('>>') || isOp('|') || is('newline') || is('eof'))) {
+          args = parseExprList();
+          if (args.length === 1 && args[0].type === 'grouping') args = args[0].items;
+        }
+      } finally { noGt--; }
+      let redirect = null;
+      if (isOp('>') || isOp('>>') || isOp('|')) {
+        const kind = take().value;
+        noGt++;
+        try { redirect = { kind, target: parseConcat() }; } finally { noGt--; }
+      }
+      if (t.value === 'printf' && !args.length) throw new AwkError('syntax error at source line ' + t.line + ': printf: no format');
+      return { type: t.value, args, redirect };
+    }
+    if (t.type === 'kw' && t.value === 'delete') {
+      take();
+      const name = take();
+      if (name.type !== 'name') fail(name);
+      if (isOp('[')) { take(); const subs = parseExprList(); expectOp(']'); return { type: 'delete', name: name.value, subs }; }
+      return { type: 'delete', name: name.value, subs: null };
+    }
+    return { type: 'expr', expr: parseExpr() };
+  }
+  function parseExprList() {
+    const list = [parseExpr()];
+    while (isOp(',')) { take(); skipNewlines(); list.push(parseExpr()); }
+    return list;
+  }
+  function parseExpr() { return parseTernary(); }
+  function parseTernary() {
+    const cond = parseOr();
+    if (isOp('?')) {
+      take(); skipNewlines();
+      const yes = parseTernary(); skipNewlines();
+      expectOp(':'); skipNewlines();
+      const no = parseTernary();
+      return { type: 'cond', cond, yes, no };
+    }
+    if (isLvalue(cond) && is('op') && ['=', '+=', '-=', '*=', '/=', '%=', '^='].includes(peek().value)) {
+      const op = take().value; skipNewlines();
+      return { type: 'assign', op, target: cond, value: parseTernary() };
+    }
+    return cond;
+  }
+  function parseOr() {
+    let left = parseAnd();
+    while (isOp('||')) { take(); skipNewlines(); left = { type: 'or', left, right: parseAnd() }; }
+    return left;
+  }
+  function parseAnd() {
+    let left = parseIn();
+    while (isOp('&&')) { take(); skipNewlines(); left = { type: 'and', left, right: parseIn() }; }
+    return left;
+  }
+  function parseIn() {
+    let left = parseMatch();
+    while (!noIn && is('kw', 'in')) {
+      take();
+      const name = take(); if (name.type !== 'name') fail(name);
+      left = { type: 'in', subs: left.type === 'grouping' ? left.items : [left], name: name.value };
+    }
+    return left;
+  }
+  function parseMatch() {
+    let left = parseRelational();
+    while (isOp('~') || isOp('!~')) { const op = take().value; left = { type: 'match', negate: op === '!~', left, right: parseRelational() }; }
+    return left;
+  }
+  function parseRelational() {
+    let left = parsePipeGetline();
+    for (;;) {
+      if (!is('op')) break;
+      const op = peek().value;
+      if (!['<', '<=', '!=', '==', '>=', '>'].includes(op) || (op === '>' && noGt)) break;
+      take();
+      left = { type: 'compare', op, left, right: parsePipeGetline() };
+    }
+    return left;
+  }
+  function parsePipeGetline() {
+    let left = parseConcat();
+    while (isOp('|') && peek(1).type === 'kw' && peek(1).value === 'getline') {
+      take(); take();
+      const target = startsLvalue() ? parseLvalue() : null;
+      left = { type: 'getline', mode: 'cmd', source: left, target };
+    }
+    return left;
+  }
+  /* Juxtaposition concatenates; only a token that cannot continue the left
+   * operand starts the right one (`a -1` stays a subtraction). */
+  function startsOperand() {
+    const t = peek();
+    if (['number', 'string', 'ere', 'name', 'funcname', 'builtin'].includes(t.type)) return true;
+    return t.type === 'op' && (t.value === '$' || t.value === '(');
+  }
+  function parseConcat() {
+    let left = parseAdditive();
+    while (startsOperand()) left = { type: 'concat', left, right: parseAdditive() };
+    return left;
+  }
+  function parseAdditive() {
+    let left = parseMultiplicative();
+    while (isOp('+') || isOp('-')) { const op = take().value; left = { type: 'binary', op, left, right: parseMultiplicative() }; }
+    return left;
+  }
+  function parseMultiplicative() {
+    let left = parseUnary();
+    while (isOp('*') || isOp('/') || isOp('%')) { const op = take().value; left = { type: 'binary', op, left, right: parseUnary() }; }
+    return left;
+  }
+  function parseUnary() {
+    if (isOp('!')) { take(); return { type: 'not', value: parseUnary() }; }
+    if (isOp('-')) { take(); return { type: 'neg', value: parseUnary() }; }
+    if (isOp('+')) { take(); return { type: 'plus', value: parseUnary() }; }
+    return parsePower();
+  }
+  function parsePower() {
+    const base = parsePostfix();
+    if (isOp('^')) { take(); return { type: 'binary', op: '^', left: base, right: parseUnaryExponent() }; }
+    return base;
+  }
+  function parseUnaryExponent() {
+    if (isOp('-')) { take(); return { type: 'neg', value: parseUnaryExponent() }; }
+    if (isOp('+')) { take(); return { type: 'plus', value: parseUnaryExponent() }; }
+    if (isOp('!')) { take(); return { type: 'not', value: parseUnaryExponent() }; }
+    return parsePower();
+  }
+  function startsLvalue() { return is('name') || isOp('$'); }
+  function parseLvalue() {
+    if (isOp('$')) { take(); return { type: 'field', index: parseFieldIndex() }; }
+    const name = take();
+    if (name.type !== 'name') fail(name);
+    if (isOp('[')) { take(); const subs = parseExprList(); expectOp(']'); return { type: 'index', name: name.value, subs }; }
+    return { type: 'var', name: name.value };
+  }
+  function parseFieldIndex() {
+    if (isOp('++') || isOp('--')) { const op = take().value; return { type: 'preinc', op, target: parseLvalue() }; }
+    if (isOp('-')) { take(); return { type: 'neg', value: parseFieldIndex() }; }
+    if (isOp('+')) { take(); return { type: 'plus', value: parseFieldIndex() }; }
+    if (isOp('!')) { take(); return { type: 'not', value: parseFieldIndex() }; }
+    return parsePrimary();
+  }
+  function parsePostfix() {
+    if (isOp('++') || isOp('--')) {
+      const op = take().value;
+      const target = parseLvalue();
+      return { type: 'preinc', op, target };
+    }
+    const node = parsePrimary();
+    if (isLvalue(node) && (isOp('++') || isOp('--'))) { const op = take().value; return { type: 'postinc', op, target: node }; }
+    return node;
+  }
+  function parsePrimary() {
+    const t = peek();
+    switch (t.type) {
+      case 'number': take(); return { type: 'num', value: t.value };
+      case 'string': take(); return { type: 'str', value: t.value };
+      case 'ere': take(); return { type: 'ere', value: t.value };
+      case 'funcname': {
+        take(); expectOp('(');
+        const args = isOp(')') ? [] : (skipNewlines(), parseExprList());
+        skipNewlines(); expectOp(')');
+        return { type: 'call', name: t.value, args, line: t.line };
+      }
+      case 'builtin': {
+        take();
+        if (isOp('(')) {
+          take();
+          const args = isOp(')') ? [] : (skipNewlines(), parseExprList());
+          skipNewlines(); expectOp(')');
+          return { type: 'builtin', name: t.value, args, line: t.line };
+        }
+        if (t.value === 'length') return { type: 'builtin', name: 'length', args: [], line: t.line };
+        fail(peek());
+        break;
+      }
+      case 'name': return parseLvalue();
+      case 'kw':
+        if (t.value === 'getline') {
+          take();
+          const target = startsLvalue() ? parseLvalue() : null;
+          if (isOp('<')) { take(); return { type: 'getline', mode: 'file', source: parseGetlineFile(), target }; }
+          return { type: 'getline', mode: 'main', target };
+        }
+        break;
+      case 'op':
+        if (t.value === '$') { take(); const index = parseFieldIndex(); return { type: 'field', index }; }
+        if (t.value === '(') {
+          take();
+          /* Inside parentheses `>` compares again and `in` is allowed. */
+          const savedGt = noGt, savedIn = noIn;
+          noGt = 0; noIn = 0;
+          let items;
+          try { skipNewlines(); items = parseExprList(); skipNewlines(); }
+          finally { noGt = savedGt; noIn = savedIn; }
+          expectOp(')');
+          return items.length > 1 ? { type: 'grouping', items } : { type: 'group', value: items[0] };
+        }
+        if (t.value === '-') { take(); return { type: 'neg', value: parseUnary() }; }
+        if (t.value === '+') { take(); return { type: 'plus', value: parseUnary() }; }
+        if (t.value === '!') { take(); return { type: 'not', value: parseUnary() }; }
+        break;
+      default: break;
+    }
+    return fail(t);
+  }
+  function parseGetlineFile() {
+    if (isOp('$')) { take(); return { type: 'field', index: parseFieldIndex() }; }
+    if (isOp('(')) return parsePrimary();
+    const node = parsePrimary();
+    return node;
+  }
+
+  skipTerminators();
+  while (!is('eof')) {
+    const t = peek();
+    const startPos = pos;
+    if (t.type === 'kw' && t.value === 'function') {
+      take();
+      const nameToken = take();
+      if (nameToken.type !== 'name' && nameToken.type !== 'funcname') fail(nameToken);
+      if (program.functions.has(nameToken.value)) throw new AwkError('function ' + nameToken.value + ' redefined at source line ' + nameToken.line);
+      expectOp('(');
+      const params = [];
+      while (!isOp(')')) {
+        const p = take(); if (p.type !== 'name') fail(p);
+        params.push(p.value);
+        if (isOp(',')) { take(); skipNewlines(); } else if (!isOp(')')) fail();
+      }
+      take(); skipNewlines();
+      program.functions.set(nameToken.value, { params, body: parseBlock() });
+    } else if (t.type === 'kw' && (t.value === 'BEGIN' || t.value === 'END')) {
+      take(); skipNewlines();
+      if (!isOp('{')) fail();
+      (t.value === 'BEGIN' ? program.begins : program.ends).push(parseBlock());
+    } else if (isOp('{')) {
+      program.rules.push({ pattern: null, action: parseBlock() });
+    } else {
+      const pattern = parseExpr();
+      let pattern2 = null;
+      if (isOp(',')) { take(); skipNewlines(); pattern2 = parseExpr(); }
+      const action = isOp('{') ? parseBlock() : null;
+      program.rules.push({ pattern, pattern2, action, inRange: false });
+    }
+    /* An item that ends with `}` needs no separator before the next one. */
+    const endedWithBlock = pos > startPos && tokens[pos - 1].type === 'op' && tokens[pos - 1].value === '}';
+    if (!(endedWithBlock || is('eof') || is('newline') || isOp(';'))) fail();
+    skipTerminators();
+  }
+  for (const rule of program.rules) {
+    const check = node => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type === 'call' && !program.functions.has(node.name)) throw new AwkError('calling undefined function ' + node.name + ' at source line ' + node.line);
+      for (const value of Object.values(node)) { if (Array.isArray(value)) value.forEach(check); else if (value && typeof value === 'object') check(value); }
+    };
+    check(rule);
+  }
+  for (const fn of program.functions.values()) {
+    const check = node => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type === 'call' && !program.functions.has(node.name)) throw new AwkError('calling undefined function ' + node.name + ' at source line ' + node.line);
+      for (const value of Object.values(node)) { if (Array.isArray(value)) value.forEach(check); else if (value && typeof value === 'object') check(value); }
+    };
+    check(fn.body);
+  }
+  for (const block of [...program.begins, ...program.ends]) {
+    const check = node => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type === 'call' && !program.functions.has(node.name)) throw new AwkError('calling undefined function ' + node.name + ' at source line ' + node.line);
+      for (const value of Object.values(node)) { if (Array.isArray(value)) value.forEach(check); else if (value && typeof value === 'object') check(value); }
+    };
+    check(block);
+  }
+  return program;
+}
+
+/* ---- regular expressions ---- */
+const AWK_CLASSES = { alpha: 'A-Za-z', digit: '0-9', alnum: '0-9A-Za-z', upper: 'A-Z', lower: 'a-z', space: ' \\t\\n\\r\\f\\v', blank: ' \\t', punct: '!-\\/:-@\\[-`{-~', print: ' -~', graph: '!-~', cntrl: '\\x00-\\x1f\\x7f', xdigit: '0-9A-Fa-f', word: '0-9A-Za-z_' };
+function awkRegexSource(ere) {
+  let out = '';
+  for (let i = 0; i < ere.length; i++) {
+    const ch = ere[i];
+    if (ch === '\\') {
+      const next = ere[i + 1];
+      if (next === undefined) { out += '\\\\'; continue; }
+      i++;
+      if (next === '/') out += '\\/';
+      else if (next === '"') out += '"';
+      else if (next === 'y') out += '\\b';
+      else if (next === '<' || next === '>') out += '\\b';
+      else if (next === '`') out += '^';
+      else if (next === "'") out += '$';
+      else if (/[0-7]/.test(next)) {
+        let digits = next;
+        while (digits.length < 3 && /[0-7]/.test(ere[i + 1] || '')) digits += ere[++i];
+        out += '\\x' + parseInt(digits, 8).toString(16).padStart(2, '0');
+      } else if ('ntrfvab'.includes(next)) out += { n: '\\n', t: '\\t', r: '\\r', f: '\\f', v: '\\v', a: '\\x07', b: '\\x08' }[next];
+      else if (/[A-Za-z0-9]/.test(next) && !'sSwWdD'.includes(next)) out += next;
+      else out += '\\' + next;
+      continue;
+    }
+    if (ch === '[') {
+      let j = i + 1, cls = '[';
+      if (ere[j] === '^') { cls += '^'; j++; }
+      if (ere[j] === ']') { cls += '\\]'; j++; }
+      let closed = false;
+      for (; j < ere.length; j++) {
+        const c = ere[j];
+        if (c === ']') { closed = true; break; }
+        if (c === '[' && ere[j + 1] === ':') {
+          const end = ere.indexOf(':]', j + 2);
+          const name = end > 0 ? ere.slice(j + 2, end) : '';
+          if (end > 0 && AWK_CLASSES[name] !== undefined) { cls += AWK_CLASSES[name]; j = end + 1; continue; }
+        }
+        if (c === '[' && (ere[j + 1] === '.' || ere[j + 1] === '=')) {
+          const end = ere.indexOf(ere[j + 1] + ']', j + 2);
+          if (end > 0) { cls += ere.slice(j + 2, end).replace(/[\\\]\[^-]/g, '\\$&'); j = end + 1; continue; }
+        }
+        if (c === '\\' && j + 1 < ere.length) {
+          const next = ere[++j];
+          cls += 'ntrfv'.includes(next) ? '\\' + next : next === 'b' ? '\\x08' : next === 'a' ? '\\x07' : /[0-7]/.test(next) ? '\\x' + parseInt(next + (/[0-7]/.test(ere[j + 1] || '') ? ere[++j] : '') + (/[0-7]/.test(ere[j + 1] || '') ? ere[++j] : ''), 8).toString(16).padStart(2, '0') : /\w/.test(next) ? next : '\\' + next;
+          continue;
+        }
+        cls += c === '[' || c === '\\' ? '\\' + c : c;
+      }
+      if (!closed) throw new AwkError('regular expression compile failed (missing \']\'): ' + ere);
+      out += cls + ']';
+      i = j;
+      continue;
+    }
+    if (ch === '{') {
+      const interval = /^\{(\d+)(,(\d*))?\}/.exec(ere.slice(i));
+      if (interval && out && !/[(|]$/.test(out)) { out += interval[0]; i += interval[0].length - 1; }
+      else out += '\\{';
+      continue;
+    }
+    if (ch === '}') { out += '\\}'; continue; }
+    if (ch === '/') { out += '\\/'; continue; }
+    out += ch;
+  }
+  return out;
+}
+
+/* ---- printf ----
+ * C's printf rounds a value that lies exactly halfway to the even digit
+ * (printf "%.1f", 1.25 gives 1.2); JavaScript's toFixed/toExponential round
+ * such ties up, so exact ties are corrected here. */
+function awkToFixed(x, p) {
+  const s = x.toFixed(p);
+  const extra = Math.min(100, p + 40) - p;
+  if (extra <= 0) return s;
+  const long = x.toFixed(p + extra);
+  if (!/^50*$/.test(long.slice(long.length - extra))) return s;
+  const truncated = long.slice(0, long.length - extra).replace(/\.$/, '');
+  const last = truncated.replace('.', '').slice(-1);
+  return Number(last) % 2 === 0 ? truncated : s;
+}
+function awkToExponential(x, p) {
+  const s = x.toExponential(p);
+  const extra = Math.min(100, p + 40) - p;
+  if (extra <= 0) return s;
+  const [mantissa, exponent] = x.toExponential(p + extra).split('e');
+  if (!/^50*$/.test(mantissa.slice(mantissa.length - extra))) return s;
+  const truncated = mantissa.slice(0, mantissa.length - extra).replace(/\.$/, '');
+  return Number(truncated.slice(-1)) % 2 === 0 ? truncated + 'e' + exponent : s;
+}
+function awkFormatNumber(spec, flags, width, precision, value) {
+  const left = flags.includes('-'), plus = flags.includes('+'), space = flags.includes(' '), alt = flags.includes('#');
+  let zero = flags.includes('0') && !left;
+  let body, sign = '', prefix = '';
+  const lower = spec.toLowerCase();
+  if (!Number.isFinite(value)) {
+    body = Number.isNaN(value) ? 'nan' : 'inf';
+    if (spec === spec.toUpperCase() && /[EFG]/.test(spec)) body = body.toUpperCase();
+    if (value < 0) sign = '-'; else if (plus) sign = '+'; else if (space) sign = ' ';
+    zero = false;
+  } else if (spec === 'd' || spec === 'i') {
+    const n = BigInt(Math.trunc(value));
+    if (n < 0n) sign = '-'; else if (plus) sign = '+'; else if (space) sign = ' ';
+    body = (n < 0n ? -n : n).toString();
+    if (precision !== null) { zero = false; body = precision === 0 && n === 0n ? '' : body.padStart(precision, '0'); }
+  } else if ('ouxX'.includes(spec)) {
+    let n = BigInt(Math.trunc(value));
+    if (n < 0n) n = (1n << 64n) + n;
+    body = spec === 'o' ? n.toString(8) : spec === 'u' ? n.toString() : n.toString(16);
+    if (spec === 'X') body = body.toUpperCase();
+    if (precision !== null) { zero = false; body = precision === 0 && n === 0n ? '' : body.padStart(precision, '0'); }
+    if (alt && spec === 'o' && !body.startsWith('0')) body = '0' + body;
+    if (alt && (spec === 'x' || spec === 'X') && n !== 0n) prefix = spec === 'x' ? '0x' : '0X';
+  } else {
+    const p = precision === null ? 6 : precision;
+    const magnitude = Math.abs(value);
+    if (value < 0 || Object.is(value, -0)) sign = '-'; else if (plus) sign = '+'; else if (space) sign = ' ';
+    const exp = (n, digits) => { const [m, e] = awkToExponential(n, digits).split('e'); const ev = Number(e); return m + 'e' + (ev < 0 ? '-' : '+') + String(Math.abs(ev)).padStart(2, '0'); };
+    if (lower === 'f') body = awkToFixed(magnitude, p);
+    else if (lower === 'e') body = exp(magnitude, p);
+    else {
+      const P = p === 0 ? 1 : p;
+      if (magnitude === 0) body = '0';
+      else {
+        const X = Number(awkToExponential(magnitude, P - 1).split('e')[1]);
+        body = P > X && X >= -4 ? awkToFixed(magnitude, P - 1 - X) : exp(magnitude, P - 1);
+      }
+      if (!alt) body = body.includes('e') ? body.replace(/\.?0+e/, 'e') : body.includes('.') ? body.replace(/\.?0+$/, '') : body;
+      if (magnitude === 0 && alt) body = (0).toFixed(P - 1);
+    }
+    if (alt && !body.includes('.') && lower !== 'g') body = body.replace(/^(\d+)/, '$1.');
+    if (spec === 'E' || spec === 'G' || spec === 'F') body = body.toUpperCase();
+  }
+  const core = sign + prefix + body;
+  if (width === null || core.length >= width) return core;
+  if (left) return core.padEnd(width, ' ');
+  if (zero) return sign + prefix + body.padStart(width - sign.length - prefix.length, '0');
+  return core.padStart(width, ' ');
+}
+
+/* ---- interpreter ---- */
+function createAwk(io) {
+  const globals = new Map();
+  let frame = null;
+  let program = null;
+  let record = '', fields = [], nf = 0, splitDone = true;
+  const stdout = [];
+  const outFiles = new Map(), outPipes = new Map(), inFiles = new Map(), inCommands = new Map();
+  let randSeed = 0, prevSeed = 0, randState = 0;
+  const regexCache = new Map();
+  let exitCode = 0;
+  const flush = () => { if (stdout.length) { io.out(stdout.join('')); stdout.length = 0; } };
+  const flushFiles = () => { for (const [name, file] of outFiles) if (file.chunks.length) { io.writeFile(name, file.chunks.join(''), true); file.chunks.length = 0; } };
+
+  const regex = source => {
+    let compiled = regexCache.get(source);
+    if (!compiled) {
+      try { compiled = new RegExp(awkRegexSource(source), 's'); }
+      catch (error) { throw new AwkError('regular expression compile failed (' + error.message.replace(/^Invalid regular expression: /, '') + ')\n' + source); }
+      if (regexCache.size > 500) regexCache.clear();
+      regexCache.set(source, compiled);
+    }
+    return compiled;
+  };
+  const toNum = v => {
+    if (typeof v === 'number') return v;
+    if (v === undefined) return 0;
+    if (v instanceof AwkStrNum) return v.n;
+    const s = String(v);
+    const match = AWK_LEADING_NUMBER.exec(s);
+    if (match) return Number(match[0].trim());
+    const special = /^[ \t\n]*([+-])(inf|nan)/i.exec(s);
+    if (special) return special[2].toLowerCase() === 'inf' ? (special[1] === '-' ? -Infinity : Infinity) : NaN;
+    return 0;
+  };
+  const numToStr = (n, fmtName) => {
+    if (Number.isInteger(n)) return Object.is(n, -0) ? '-0' : Math.abs(n) < 1e16 ? String(n) : BigInt(n).toString();
+    if (Number.isNaN(n)) return 'nan';
+    if (!Number.isFinite(n)) return n < 0 ? '-inf' : 'inf';
+    return sprintf(toStr(getVar(fmtName)), [n]);
+  };
+  const toStr = v => {
+    if (typeof v === 'string') return v;
+    if (v === undefined) return '';
+    if (v instanceof AwkStrNum) return v.s;
+    if (typeof v === 'number') return numToStr(v, 'CONVFMT');
+    return String(v);
+  };
+  const toOutputStr = v => (typeof v === 'number' ? numToStr(v, 'OFMT') : toStr(v));
+  const toBool = v => (typeof v === 'number' ? v !== 0 : v === undefined ? false : v instanceof AwkStrNum ? v.n !== 0 : v !== '');
+  const numericLike = v => typeof v === 'number' || v === undefined || v instanceof AwkStrNum;
+  const compare = (a, b) => {
+    if (numericLike(a) && numericLike(b)) { const x = toNum(a), y = toNum(b); return x < y ? -1 : x > y ? 1 : x === y ? 0 : NaN; }
+    const x = toStr(a), y = toStr(b);
+    return x < y ? -1 : x > y ? 1 : 0;
+  };
+  function sprintf(format, values) {
+    let out = '', k = 0;
+    for (let i = 0; i < format.length; i++) {
+      const ch = format[i];
+      if (ch !== '%') { out += ch; continue; }
+      const match = /^%([-+ #0]*)(\*|\d+)?(?:\.(\*|\d*))?([cdiouxXeEfFgGs%])/.exec(format.slice(i));
+      if (!match) { out += ch; continue; }
+      i += match[0].length - 1;
+      let [, flags, width, precision, spec] = match;
+      if (spec === '%') { out += '%'; continue; }
+      if (width === '*') { const w = Math.trunc(toNum(values[k++])); if (w < 0) { flags += '-'; width = -w; } else width = w; } else width = width === undefined ? null : Number(width);
+      if (precision === '*') { const p = Math.trunc(toNum(values[k++])); precision = p < 0 ? null : p; } else precision = precision === undefined ? null : Number(precision || 0);
+      if (k >= values.length && !(spec === 's' || spec === 'c')) { /* missing argument */ }
+      const value = values[k++];
+      if (spec === 's' || spec === 'c') {
+        let text;
+        if (spec === 'c') {
+          /* A numeric value is a character code; a string gives its first character. */
+          if (typeof value === 'number' || value instanceof AwkStrNum) { const code = Math.trunc(toNum(value)); text = code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''; }
+          else text = Array.from(toStr(value))[0] || '';
+        } else {
+          text = toOutputStrForFormat(value);
+          if (precision !== null) text = text.slice(0, precision);
+        }
+        if (width !== null && text.length < width) text = flags.includes('-') ? text.padEnd(width) : text.padStart(width);
+        out += text;
+        continue;
+      }
+      out += awkFormatNumber(spec, flags, width, precision, toNum(value));
+    }
+    return out;
+  }
+  const toOutputStrForFormat = v => (typeof v === 'number' ? numToStr(v, 'CONVFMT') : toStr(v));
+
+  /* fields */
+  /* FS " " splits on runs of blanks and newlines and ignores them at both
+   * ends; any other single character is literal; longer values are EREs. In
+   * paragraph mode (RS "") a newline always separates fields too. */
+  function splitWith(text, fs, paragraph) {
+    if (text === '') return [];
+    if (fs === ' ') return text.split(/[ \t\n]+/).filter(part => part !== '');
+    if (fs === '') return Array.from(text);
+    const source = fs.length === 1 && fs !== '\\' ? fs.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : awkRegexSource(fs);
+    return splitByRegex(text, new RegExp(paragraph ? '(?:' + source + ')|\\n' : source, 's'));
+  }
+  function splitByRegex(text, re) {
+    if (text === '') return [];
+    const parts = [];
+    let rest = text;
+    for (;;) {
+      const m = re.exec(rest);
+      if (!m || (m[0] === '' && m.index >= rest.length)) { parts.push(rest); break; }
+      if (m[0] === '') { parts.push(rest.slice(0, m.index + 1)); rest = rest.slice(m.index + 1); continue; }
+      parts.push(rest.slice(0, m.index));
+      rest = rest.slice(m.index + m[0].length);
+    }
+    return parts;
+  }
+  let recordFS = ' ';
+  function ensureSplit() {
+    if (splitDone) return;
+    fields = splitWith(record, recordFS, toStr(getVar('RS')) === '');
+    nf = fields.length;
+    splitDone = true;
+  }
+  /* A new FS applies from the next record on, as POSIX requires. */
+  function setRecord(text) { record = text; splitDone = false; recordFS = toStr(getVar('FS')); }
+  function rebuildRecord() { record = fields.slice(0, nf).map(f => toStr(f)).join(toStr(getVar('OFS'))); }
+  function getField(index) {
+    if (index < 0) throw new AwkError('trying to access out of range field ' + index);
+    if (index === 0) return awkStrnum(record);
+    ensureSplit();
+    if (index > nf) return undefined;
+    const v = fields[index - 1];
+    return typeof v === 'string' ? awkStrnum(v) : v;
+  }
+  function setField(index, value) {
+    if (index < 0) throw new AwkError('trying to access out of range field ' + index);
+    if (index === 0) { setRecord(toStr(value)); return; }
+    ensureSplit();
+    while (nf < index) fields[nf++] = '';
+    fields[index - 1] = toStr(value);
+    rebuildRecord();
+  }
+  function setNF(value) {
+    ensureSplit();
+    const n = Math.trunc(toNum(value));
+    if (n < 0) throw new AwkError('NF set to negative value');
+    while (fields.length < n) fields.push('');
+    nf = n; fields.length = n;
+    rebuildRecord();
+  }
+
+  /* variables */
+  const holder = name => (frame && frame.has(name) ? frame : globals);
+  function getVar(name) {
+    if (name === 'NF') { ensureSplit(); return nf; }
+    const map = holder(name);
+    let v = map.get(name);
+    if (v instanceof AwkUninitRef) { const target = resolveRef(v); if (target instanceof Map) throw new AwkError("can't use array " + name + ' in scalar context'); return undefined; }
+    if (v instanceof Map) throw new AwkError("can't use array " + name + ' in scalar context');
+    return v;
+  }
+  function resolveRef(ref) {
+    let v = ref;
+    while (v instanceof AwkUninitRef) v = v.map.get(v.name);
+    return v;
+  }
+  function setVar(name, value) {
+    if (name === 'NF') { setNF(value); return value; }
+    const map = holder(name);
+    const current = map.get(name);
+    if (current instanceof Map) throw new AwkError("can't assign to " + name + '; it\'s an array name.');
+    map.set(name, value);
+    return value;
+  }
+  function getArray(name) {
+    const map = holder(name);
+    let v = map.get(name);
+    if (v instanceof Map) return v;
+    if (v === undefined) { const array = new Map(); map.set(name, array); return array; }
+    if (v instanceof AwkUninitRef) {
+      let ref = v;
+      while (ref.map.get(ref.name) instanceof AwkUninitRef) ref = ref.map.get(ref.name);
+      let target = ref.map.get(ref.name);
+      if (target === undefined) { target = new Map(); ref.map.set(ref.name, target); }
+      if (!(target instanceof Map)) throw new AwkError("can't use scalar " + name + ' as array');
+      map.set(name, target);
+      return target;
+    }
+    throw new AwkError("can't use scalar " + name + ' as array');
+  }
+  const subscript = async subs => {
+    if (subs.length === 1) return toStr(await evaluate(subs[0]));
+    const parts = [];
+    for (const sub of subs) parts.push(toStr(await evaluate(sub)));
+    return parts.join(toStr(getVar('SUBSEP')));
+  };
+  async function assignTo(target, value) {
+    if (target.type === 'var') return setVar(target.name, value);
+    if (target.type === 'index') { const key = await subscript(target.subs); getArray(target.name).set(key, value); return value; }
+    if (target.type === 'field') { setField(Math.trunc(toNum(await evaluate(target.index))), value); return value; }
+    throw new AwkError('assignment to non-lvalue');
+  }
+  async function readLvalue(target) {
+    if (target.type === 'var') return getVar(target.name);
+    if (target.type === 'index') { const key = await subscript(target.subs); const array = getArray(target.name); if (!array.has(key)) array.set(key, undefined); return array.get(key); }
+    return getField(Math.trunc(toNum(await evaluate(target.index))));
+  }
+  /* For `x op= v`, `x++`: evaluate the target's location once. */
+  async function locate(target) {
+    if (target.type === 'var') return { get: () => getVar(target.name), set: v => setVar(target.name, v) };
+    if (target.type === 'index') {
+      const key = await subscript(target.subs), array = getArray(target.name);
+      return { get: () => { if (!array.has(key)) array.set(key, undefined); return array.get(key); }, set: v => { array.set(key, v); return v; } };
+    }
+    const index = Math.trunc(toNum(await evaluate(target.index)));
+    return { get: () => getField(index), set: v => { setField(index, v); return v; } };
+  }
+  const matchRegex = async node => (node.type === 'ere' ? regex(node.value) : regex(toStr(await evaluate(node))));
+
+  /* input */
+  function nextRecordFrom(src) {
+    if (src.pos >= src.text.length) return null;
+    const rs = toStr(getVar('RS'));
+    const text = src.text;
+    if (rs === '') {
+      let start = src.pos;
+      while (start < text.length && text[start] === '\n') start++;
+      if (start >= text.length) { src.pos = text.length; return null; }
+      const m = /\n\n+/g; m.lastIndex = start;
+      const found = m.exec(text);
+      if (!found) { src.pos = text.length; return text.slice(start).replace(/\n+$/, ''); }
+      src.pos = found.index + found[0].length;
+      return text.slice(start, found.index);
+    }
+    if (rs.length === 1) {
+      const index = text.indexOf(rs, src.pos);
+      const result = index < 0 ? text.slice(src.pos) : text.slice(src.pos, index);
+      src.pos = index < 0 ? text.length : index + 1;
+      return result;
+    }
+    const re = new RegExp(awkRegexSource(rs), 'gs');
+    re.lastIndex = src.pos;
+    const found = re.exec(text);
+    if (!found || found[0] === '') { const result = text.slice(src.pos); src.pos = text.length; return result; }
+    const result = text.slice(src.pos, found.index);
+    src.pos = found.index + found[0].length;
+    return result;
+  }
+  const main = { index: 0, src: null, usedFile: false, done: false };
+  /* Long loops let the host yield (a stop request must still get through). */
+  const tick = io.tick || (() => undefined);
+  async function nextMainRecord() {
+    await tick();
+    for (;;) {
+      if (main.done) return null;
+      if (!main.src) {
+        const argc = Math.trunc(toNum(getVar('ARGC')));
+        const argv = getArray('ARGV');
+        let opened = false;
+        while (++main.index < argc) {
+          const arg = toStr(argv.get(String(main.index)));
+          if (arg === '') continue;
+          const assignment = /^([A-Za-z_]\w*)=([^]*)$/.exec(arg);
+          if (assignment) { setVar(assignment[1], awkStrnum(awkUnescape(assignment[2], false))); continue; }
+          main.usedFile = true;
+          const text = arg === '-' || arg === '/dev/stdin' ? io.stdin() : io.readFile(arg);
+          if (text === null) { io.errOut('awk: cannot open "' + arg + '" (No such file or directory)\n'); exitCode = 2; continue; }
+          main.src = { text, pos: 0 };
+          setVar('FILENAME', arg); setVar('FNR', 0);
+          opened = true;
+          break;
+        }
+        if (!opened) {
+          if (main.usedFile) { main.done = true; return null; }
+          main.usedFile = true;
+          main.src = { text: io.stdin(), pos: 0 };
+          setVar('FNR', 0);
+        }
+      }
+      const rec = nextRecordFrom(main.src);
+      if (rec === null) { main.src = null; continue; }
+      setVar('NR', toNum(getVar('NR')) + 1);
+      setVar('FNR', toNum(getVar('FNR')) + 1);
+      return rec;
+    }
+  }
+
+  async function getline(node) {
+    let rec;
+    if (node.mode === 'main') {
+      rec = await nextMainRecord();
+      if (rec === null) return 0;
+    } else if (node.mode === 'file') {
+      const name = toStr(await evaluate(node.source));
+      let src = inFiles.get(name);
+      if (!src) {
+        flushFiles();
+        const text = name === '-' || name === '/dev/stdin' ? io.stdin() : io.readFile(name);
+        if (text === null) return -1;
+        src = { text, pos: 0 };
+        inFiles.set(name, src);
+      }
+      rec = nextRecordFrom(src);
+      if (rec === null) return 0;
+    } else {
+      const command = toStr(await evaluate(node.source));
+      let src = inCommands.get(command);
+      if (!src) {
+        flush(); flushFiles();
+        const result = await io.runCommand(command, '');
+        src = { text: result.stdout, pos: 0, status: result.status };
+        inCommands.set(command, src);
+      }
+      rec = nextRecordFrom(src);
+      if (rec === null) return 0;
+      setVar('NR', toNum(getVar('NR')) + 1);
+    }
+    const value = awkStrnum(rec);
+    if (node.target) await assignTo(node.target, value);
+    else { setRecord(rec); if (node.mode === 'file') { /* NR unchanged */ } }
+    return 1;
+  }
+
+  /* output */
+  async function emit(redirect, text) {
+    if (!redirect) { stdout.push(text); if (stdout.length > 512) flush(); return; }
+    const name = toStr(await evaluate(redirect.target));
+    if (redirect.kind === '|') {
+      let pipe = outPipes.get(name);
+      if (!pipe) { flush(); pipe = { chunks: [] }; outPipes.set(name, pipe); }
+      pipe.chunks.push(text);
+      return;
+    }
+    if (name === '/dev/stdout' || name === '-') { stdout.push(text); return; }
+    if (name === '/dev/stderr') { flush(); io.errOut(text); return; }
+    let file = outFiles.get(name);
+    if (!file) {
+      file = { chunks: [] };
+      outFiles.set(name, file);
+      if (redirect.kind === '>') io.writeFile(name, '', false);
+    }
+    file.chunks.push(text);
+    if (file.chunks.length > 512) { io.writeFile(name, file.chunks.join(''), true); file.chunks.length = 0; }
+  }
+  async function closeStream(name) {
+    let status = -1;
+    if (outFiles.has(name)) { const file = outFiles.get(name); if (file.chunks.length) io.writeFile(name, file.chunks.join(''), true); outFiles.delete(name); status = 0; }
+    if (outPipes.has(name)) {
+      const pipe = outPipes.get(name); outPipes.delete(name);
+      flush(); flushFiles();
+      const result = await io.runCommand(name, pipe.chunks.join(''), true);
+      status = result.status;
+    }
+    if (inFiles.has(name)) { inFiles.delete(name); status = 0; }
+    if (inCommands.has(name)) { status = inCommands.get(name).status ?? 0; inCommands.delete(name); }
+    return status;
+  }
+  async function closeAll() {
+    flush(); flushFiles();
+    for (const name of [...outPipes.keys()]) await closeStream(name);
+    outFiles.clear();
+  }
+
+  /* random numbers: a small deterministic generator, reseeded by srand */
+  const seedRandom = seed => { randState = (Math.trunc(seed) ^ 0x9e3779b9) >>> 0; };
+  const nextRandom = () => {
+    randState = (randState + 0x6d2b79f5) >>> 0;
+    let t = randState;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  seedRandom(0);
+
+  async function substitute(node, global) {
+    const [reNode, replNode, targetNode] = node.args;
+    if (node.args.length < 2) throw new AwkError(node.name + ': requires at least 2 arguments');
+    const re = await matchRegex(reNode);
+    const repl = toStr(await evaluate(replNode));
+    const target = targetNode || { type: 'field', index: { type: 'num', value: 0 } };
+    if (!['var', 'index', 'field'].includes(target.type)) throw new AwkError(node.name + ' third parameter is not a changeable object');
+    const loc = await locate(target);
+    const text = toStr(loc.get());
+    let result = '', count = 0, pos = 0, lastMatchEnd = -1;
+    const flags = re.flags.includes('g') ? re.flags : re.flags + 'g';
+    const scanner = new RegExp(re.source, flags);
+    while (pos <= text.length) {
+      scanner.lastIndex = pos;
+      const m = scanner.exec(text);
+      if (!m) break;
+      if (m[0] === '' && m.index === lastMatchEnd) {
+        if (m.index >= text.length) break;
+        result += text[m.index]; pos = m.index + 1; continue;
+      }
+      result += text.slice(pos, m.index);
+      for (let i = 0; i < repl.length; i++) {
+        if (repl[i] === '\\' && (repl[i + 1] === '&' || repl[i + 1] === '\\')) { result += repl[++i]; continue; }
+        result += repl[i] === '&' ? m[0] : repl[i];
+      }
+      count++;
+      lastMatchEnd = m.index + m[0].length;
+      if (m[0] === '') { if (m.index < text.length) result += text[m.index]; pos = m.index + 1; }
+      else pos = m.index + m[0].length;
+      if (!global) break;
+    }
+    if (!count) return 0;
+    if (pos < text.length) result += text.slice(pos);
+    loc.set(result);
+    return count;
+  }
+
+  async function callBuiltin(node) {
+    const args = node.args;
+    const arg = async i => evaluate(args[i]);
+    const need = (min, max) => { if (args.length < min || args.length > max) throw new AwkError(node.name + ': called with ' + args.length + ' argument' + (args.length === 1 ? '' : 's')); };
+    switch (node.name) {
+      case 'length': {
+        need(0, 1);
+        if (!args.length) return toStr(getField(0)).length;
+        if (args[0].type === 'var') {
+          const v = holder(args[0].name).get(args[0].name);
+          const resolved = v instanceof AwkUninitRef ? resolveRef(v) : v;
+          if (resolved instanceof Map) return resolved.size;
+        }
+        return toStr(await arg(0)).length;
+      }
+      case 'substr': {
+        need(2, 3);
+        const s = toStr(await arg(0));
+        let m = toNum(await arg(1));
+        let n = args.length > 2 ? toNum(await arg(2)) : Infinity;
+        if (Number.isNaN(m) || Number.isNaN(n)) return '';
+        const round = x => (Number.isFinite(x) ? Math.round(x) : x);
+        let start = round(m), length = n === Infinity ? Infinity : round(m + n) - start;
+        if (n !== Infinity && !Number.isFinite(m + n)) length = m + n > 0 ? Infinity : 0;
+        if (start < 1) { length += start - 1; start = 1; }
+        if (length <= 0) return '';
+        return s.substr(start - 1, length === Infinity ? undefined : length);
+      }
+      case 'index': { need(2, 2); const s = toStr(await arg(0)), t = toStr(await arg(1)); return s.indexOf(t) + 1; }
+      case 'split': {
+        need(2, 3);
+        const s = toStr(await arg(0));
+        if (args[1].type !== 'var') throw new AwkError('split: second argument is not an array');
+        let parts;
+        if (args.length > 2) {
+          if (args[2].type === 'ere') parts = splitByRegex(s, regex(args[2].value));
+          else parts = splitWith(s, toStr(await arg(2)), false);
+        } else parts = splitWith(s, toStr(getVar('FS')), false);
+        const array = getArray(args[1].name);
+        array.clear();
+        parts.forEach((part, i) => array.set(String(i + 1), awkStrnum(part)));
+        return parts.length;
+      }
+      case 'sub': need(2, 3); return substitute(node, false);
+      case 'gsub': need(2, 3); return substitute(node, true);
+      case 'match': {
+        need(2, 2);
+        const s = toStr(await arg(0));
+        const m = (await matchRegex(args[1])).exec(s);
+        const start = m ? m.index + 1 : 0, length = m ? m[0].length : -1;
+        setVar('RSTART', start); setVar('RLENGTH', length);
+        return start;
+      }
+      case 'sprintf': {
+        if (!args.length) throw new AwkError('sprintf: no format');
+        const values = [];
+        for (let i = 1; i < args.length; i++) values.push(await arg(i));
+        return sprintf(toStr(await arg(0)), values);
+      }
+      case 'sin': need(1, 1); return Math.sin(toNum(await arg(0)));
+      case 'cos': need(1, 1); return Math.cos(toNum(await arg(0)));
+      case 'atan2': need(2, 2); return Math.atan2(toNum(await arg(0)), toNum(await arg(1)));
+      case 'exp': need(1, 1); return Math.exp(toNum(await arg(0)));
+      case 'log': need(1, 1); return Math.log(toNum(await arg(0)));
+      case 'sqrt': need(1, 1); return Math.sqrt(toNum(await arg(0)));
+      case 'int': need(1, 1); return Math.trunc(toNum(await arg(0)));
+      case 'rand': need(0, 0); return nextRandom();
+      case 'srand': {
+        need(0, 1);
+        const previous = randSeed;
+        randSeed = args.length ? toNum(await arg(0)) : Math.floor(Date.now() / 1000);
+        seedRandom(randSeed);
+        return previous;
+      }
+      case 'tolower': need(1, 1); return toStr(await arg(0)).toLowerCase();
+      case 'toupper': need(1, 1); return toStr(await arg(0)).toUpperCase();
+      case 'system': {
+        need(1, 1);
+        const command = toStr(await arg(0));
+        flush(); flushFiles();
+        return io.system(command);
+      }
+      case 'close': need(1, 2); return closeStream(toStr(await arg(0)));
+      case 'fflush': {
+        need(0, 1);
+        flush();
+        if (!args.length) flushFiles();
+        else { const name = toStr(await arg(0)); const file = outFiles.get(name); if (file && file.chunks.length) { io.writeFile(name, file.chunks.join(''), true); file.chunks.length = 0; } }
+        return 0;
+      }
+      default: throw new AwkError('unknown builtin ' + node.name);
+    }
+  }
+
+  let callDepth = 0;
+  async function callFunction(node) {
+    const fn = program.functions.get(node.name);
+    if (node.args.length > fn.params.length) throw new AwkError('function ' + node.name + ' called with ' + node.args.length + ' args, accepts only ' + fn.params.length);
+    if (++callDepth > 2000) throw new AwkError('function call nesting too deep (' + node.name + ')');
+    const locals = new Map();
+    for (let i = 0; i < fn.params.length; i++) {
+      const argNode = node.args[i];
+      if (!argNode) { locals.set(fn.params[i], undefined); continue; }
+      if (argNode.type === 'var') {
+        const map = holder(argNode.name);
+        const current = map.get(argNode.name);
+        if (current instanceof Map) { locals.set(fn.params[i], current); continue; }
+        if (current === undefined || current instanceof AwkUninitRef) {
+          const resolved = current instanceof AwkUninitRef ? resolveRef(current) : undefined;
+          if (resolved instanceof Map) { locals.set(fn.params[i], resolved); continue; }
+          if (argNode.name !== 'NF' && resolved === undefined) { locals.set(fn.params[i], new AwkUninitRef(map, argNode.name)); continue; }
+        }
+      }
+      locals.set(fn.params[i], await evaluate(argNode));
+    }
+    const savedFrame = frame;
+    frame = locals;
+    try {
+      const signal = await execute(fn.body);
+      if (signal && signal.kind === 'return') return signal.value;
+      return undefined;
+    } finally { frame = savedFrame; callDepth--; }
+  }
+
+  async function evaluate(node) {
+    switch (node.type) {
+      case 'num': return node.value;
+      case 'str': return node.value;
+      case 'ere': return regex(node.value).test(toStr(getField(0))) ? 1 : 0;
+      case 'group': return evaluate(node.value);
+      case 'grouping': throw new AwkError('syntax error: unexpected expression list');
+      case 'var': return getVar(node.name);
+      case 'index': { const key = await subscript(node.subs); const array = getArray(node.name); if (!array.has(key)) array.set(key, undefined); return array.get(key); }
+      case 'field': return getField(Math.trunc(toNum(await evaluate(node.index))));
+      case 'assign': {
+        if (node.op === '=') {
+          let value = await evaluate(node.value);
+          if (value instanceof Map) throw new AwkError('attempt to use array in a scalar context');
+          return assignTo(node.target, value);
+        }
+        const loc = await locate(node.target);
+        const right = toNum(await evaluate(node.value));
+        const left = toNum(loc.get());
+        return loc.set(arith(node.op.slice(0, -1), left, right));
+      }
+      case 'cond': return toBool(await evaluate(node.cond)) ? evaluate(node.yes) : evaluate(node.no);
+      case 'or': return toBool(await evaluate(node.left)) || toBool(await evaluate(node.right)) ? 1 : 0;
+      case 'and': return toBool(await evaluate(node.left)) && toBool(await evaluate(node.right)) ? 1 : 0;
+      case 'in': { const key = await subscript(node.subs); return getArray(node.name).has(key) ? 1 : 0; }
+      case 'match': { const text = toStr(await evaluate(node.left)); const re = await matchRegex(node.right); return re.test(text) !== node.negate ? 1 : 0; }
+      case 'compare': {
+        const c = compare(await evaluate(node.left), await evaluate(node.right));
+        switch (node.op) {
+          case '<': return c < 0 ? 1 : 0; case '<=': return c <= 0 ? 1 : 0; case '>': return c > 0 ? 1 : 0;
+          case '>=': return c >= 0 ? 1 : 0; case '==': return c === 0 ? 1 : 0; default: return c !== 0 ? 1 : 0;
+        }
+      }
+      case 'concat': return toStr(await evaluate(node.left)) + toStr(await evaluate(node.right));
+      case 'binary': return arith(node.op, toNum(await evaluate(node.left)), toNum(await evaluate(node.right)));
+      case 'not': return toBool(await evaluate(node.value)) ? 0 : 1;
+      case 'neg': return -toNum(await evaluate(node.value));
+      case 'plus': return toNum(await evaluate(node.value));
+      case 'preinc': { const loc = await locate(node.target); return loc.set(toNum(loc.get()) + (node.op === '++' ? 1 : -1)); }
+      case 'postinc': { const loc = await locate(node.target); const old = toNum(loc.get()); loc.set(old + (node.op === '++' ? 1 : -1)); return old; }
+      case 'call': return callFunction(node);
+      case 'builtin': return callBuiltin(node);
+      case 'getline': return getline(node);
+      default: throw new AwkError('cannot evaluate ' + node.type);
+    }
+  }
+  function arith(op, a, b) {
+    switch (op) {
+      case '+': return a + b; case '-': return a - b; case '*': return a * b;
+      case '/': if (b === 0) throw new AwkError('division by zero'); return a / b;
+      case '%': if (b === 0) throw new AwkError('division by zero in %'); return a % b;
+      case '^': return a ** b;
+      default: throw new AwkError('bad operator ' + op);
+    }
+  }
+
+  async function execute(node) {
+    switch (node.type) {
+      case 'block': for (const statement of node.body) { const signal = await execute(statement); if (signal) return signal; } return null;
+      case 'expr': await evaluate(node.expr); return null;
+      case 'print': {
+        let text;
+        if (!node.args.length) text = toStr(getField(0));
+        else {
+          const parts = [];
+          for (const a of node.args) parts.push(toOutputStr(await evaluate(a)));
+          text = parts.join(toStr(getVar('OFS')));
+        }
+        await emit(node.redirect, text + toStr(getVar('ORS')));
+        return null;
+      }
+      case 'printf': {
+        const values = [];
+        for (let i = 1; i < node.args.length; i++) values.push(await evaluate(node.args[i]));
+        await emit(node.redirect, sprintf(toStr(await evaluate(node.args[0])), values));
+        return null;
+      }
+      case 'if': return toBool(await evaluate(node.cond)) ? execute(node.then) : node.otherwise ? execute(node.otherwise) : null;
+      case 'while':
+        while (toBool(await evaluate(node.cond))) {
+          await tick();
+          const signal = await execute(node.body);
+          if (signal) { if (signal.kind === 'break') break; if (signal.kind === 'continue') continue; return signal; }
+        }
+        return null;
+      case 'do':
+        do {
+          await tick();
+          const signal = await execute(node.body);
+          if (signal) { if (signal.kind === 'break') break; if (signal.kind === 'continue') continue; return signal; }
+        } while (toBool(await evaluate(node.cond)));
+        return null;
+      case 'for':
+        if (node.init) await execute(node.init);
+        while (!node.cond || toBool(await evaluate(node.cond))) {
+          await tick();
+          const signal = await execute(node.body);
+          if (signal) { if (signal.kind === 'break') break; if (signal.kind !== 'continue') return signal; }
+          if (node.step) await execute(node.step);
+        }
+        return null;
+      case 'forin': {
+        const array = getArray(node.array);
+        for (const key of [...array.keys()]) {
+          if (!array.has(key)) continue;
+          setVar(node.name, key);
+          await tick();
+          const signal = await execute(node.body);
+          if (signal) { if (signal.kind === 'break') break; if (signal.kind !== 'continue') return signal; }
+        }
+        return null;
+      }
+      case 'break': case 'continue': return { kind: node.type };
+      case 'next': case 'nextfile': throw new AwkJump(node.type);
+      case 'exit': throw new AwkJump('exit', node.value ? Math.trunc(toNum(await evaluate(node.value))) : null);
+      case 'return': return { kind: 'return', value: node.value ? await evaluate(node.value) : undefined };
+      case 'delete': {
+        const array = getArray(node.name);
+        if (!node.subs) array.clear(); else array.delete(await subscript(node.subs));
+        return null;
+      }
+      default: throw new AwkError('cannot execute ' + node.type);
+    }
+  }
+
+  async function run(source, { assigns = [], operands = [], env = {}, fs = null }) {
+    program = awkParse(source);
+    for (const [k, v] of Object.entries({ FS: ' ', OFS: ' ', ORS: '\n', RS: '\n', NR: 0, FNR: 0, SUBSEP: '\x1c', RSTART: 0, RLENGTH: -1, CONVFMT: '%.6g', OFMT: '%.6g', FILENAME: '' })) globals.set(k, v);
+    const environ = new Map(Object.entries(env).map(([k, v]) => [k, awkStrnum(String(v))]));
+    globals.set('ENVIRON', environ);
+    const argv = new Map([['0', 'awk'], ...operands.map((op, i) => [String(i + 1), awkStrnum(op)])]);
+    globals.set('ARGV', argv); globals.set('ARGC', operands.length + 1);
+    if (fs !== null) globals.set('FS', fs);
+    for (const [name, value] of assigns) {
+      if (['NF', 'NR', 'FNR'].includes(name)) setVar(name, toNum(value)); else globals.set(name, awkStrnum(value));
+    }
+    let exiting = false;
+    const runBlock = async block => {
+      try { await execute(block); }
+      catch (jump) {
+        if (!(jump instanceof AwkJump)) throw jump;
+        if (jump.kind === 'exit') { if (jump.value !== null) exitCode = jump.value; exiting = true; return 'exit'; }
+        throw new AwkError((jump.kind === 'next' ? 'next' : 'nextfile') + ' used in BEGIN or END action');
+      }
+      return null;
+    };
+    for (const block of program.begins) { if ((await runBlock(block)) === 'exit') break; }
+    if (!exiting && (program.rules.length || program.ends.length)) {
+      outer: for (;;) {
+        const rec = await nextMainRecord();
+        if (rec === null) break;
+        setRecord(rec);
+        for (const rule of program.rules) {
+          try {
+            let matched;
+            if (rule.pattern2) {
+              if (!rule.inRange) { if (toBool(await evaluate(rule.pattern))) { rule.inRange = true; matched = true; if (toBool(await evaluate(rule.pattern2))) rule.inRange = false; } else matched = false; }
+              else { matched = true; if (toBool(await evaluate(rule.pattern2))) rule.inRange = false; }
+            } else matched = rule.pattern ? toBool(await evaluate(rule.pattern)) : true;
+            if (!matched) continue;
+            if (rule.action) await execute(rule.action);
+            else await emit(null, toStr(getField(0)) + toStr(getVar('ORS')));
+          } catch (jump) {
+            if (!(jump instanceof AwkJump)) throw jump;
+            if (jump.kind === 'next') continue outer;
+            if (jump.kind === 'nextfile') { main.src = null; continue outer; }
+            if (jump.kind === 'exit') { if (jump.value !== null) exitCode = jump.value; exiting = true; break outer; }
+          }
+        }
+      }
+    }
+    for (const block of program.ends) {
+      try { await execute(block); }
+      catch (jump) {
+        if (!(jump instanceof AwkJump)) throw jump;
+        if (jump.kind === 'exit') { if (jump.value !== null) exitCode = jump.value; break; }
+        throw new AwkError((jump.kind === 'next' ? 'next' : 'nextfile') + ' used in BEGIN or END action');
+      }
+    }
+    await closeAll();
+    return exitCode;
+  }
+  return { run, flush: () => { flush(); flushFiles(); } };
+}
+
+/* The awk command line: awk [-F fs] [-v var=value]… ['program' | -f file]… [file | var=value]… */
+async function awkMain(args, io) {
+  let fs = null, source = null;
+  const assigns = [], programFiles = [];
+  let i = 0;
+  for (; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--') { i++; break; }
+    if (!arg.startsWith('-') || arg === '-') break;
+    let match;
+    if ((match = /^-F(.*)$/s.exec(arg))) { const value = match[1] !== '' ? match[1] : args[++i]; if (value === undefined) throw new AwkError('option requires an argument -- F'); fs = value === 't' ? '\t' : awkUnescape(value, false); continue; }
+    if ((match = /^-v(.*)$/s.exec(arg))) {
+      const value = match[1] !== '' ? match[1] : args[++i];
+      const assignment = /^([A-Za-z_]\w*)=([^]*)$/.exec(value ?? '');
+      if (!assignment) throw new AwkError('improper assignment: -v ' + (value ?? ''));
+      assigns.push([assignment[1], awkUnescape(assignment[2], false)]);
+      continue;
+    }
+    if ((match = /^-f(.*)$/s.exec(arg))) { const value = match[1] !== '' ? match[1] : args[++i]; if (value === undefined) throw new AwkError('option requires an argument -- f'); programFiles.push(value); continue; }
+    if (arg === '--version' || arg === '-V' || arg === '-W' ) throw new AwkError('this awk is the WebNoder shell\'s built-in POSIX awk; ' + arg + ' is not supported');
+    throw new AwkError('not an option: ' + arg + ' (supported: -F fs, -v var=value, -f progfile)');
+  }
+  if (programFiles.length) {
+    const parts = [];
+    for (const file of programFiles) {
+      const text = file === '-' ? io.stdin() : io.readFile(file);
+      if (text === null) throw new AwkError("couldn't open file " + file);
+      parts.push(text);
+    }
+    source = parts.join('\n');
+  } else {
+    if (i >= args.length) throw new AwkError('usage: awk [-F fs][-v var=value][prog | -f progfile][file ...]');
+    source = args[i++];
+  }
+  const awk = createAwk(io);
+  return awk.run(source, { assigns, operands: args.slice(i), env: io.env, fs });
+}
+
+/* Runs shell source with `input` as its stdin, for awk's pipes, getline from
+ * a command and system(): with `capture` the output is returned, otherwise
+ * it goes wherever this command's stdout goes. */
+async function shellRunWithInput(command, input, capture) {
+  const previousStdin = SHELL.stdin, previousPiped = SHELL.stdinPiped, previousCode = SHELL.lastCode, previousStdoutTerminal = SHELL.stdoutTerminal;
+  const buffers = capture ? { stdout: [], stderr: [], captureStdout: true, captureStderr: false } : null;
+  if (buffers) { pushShellCapture(buffers); SHELL.stdoutTerminal = false; }
+  SHELL.stdin = input; SHELL.stdinPiped = true;
+  let status = 0;
+  try {
+    try { status = await runShellNodes(parseShellProgram(stripShellComments(convertAnsiCQuotes(command))), true); }
+    catch (error) {
+      if (error && error.__shellExit !== undefined) status = Number(error.__shellExit) || 0;
+      else if (error && error.__shellFlow) status = error.code ?? 0;
+      else { errOut(PRESENT.error(error?.message || String(error))); status = error?.__shellSyntax ? 2 : error?.__unknownCommand ? 127 : 1; }
+    }
+  } finally {
+    if (buffers) { popShellCapture(buffers); SHELL.stdoutTerminal = previousStdoutTerminal; }
+    SHELL.stdin = previousStdin; SHELL.stdinPiped = previousPiped; SHELL.lastCode = previousCode;
+  }
+  return { stdout: buffers ? buffers.stdout.join('') : '', status };
+}
+async function shellAwk(args) {
+  const io = {
+    env: { ...processObj.env },
+    stdin: () => stdinText(),
+    readFile: name => {
+      try { return name === '-' || name === '/dev/stdin' ? stdinText() : requireFile(name).text; } catch { return null; }
+    },
+    writeFile: (name, text, append) => {
+      try { writeRedirect({ path: name, append }, text); }
+      catch (error) { throw new AwkError('cannot open "' + name + '" for output (' + (error?.code === 'ENOENT' ? 'No such file or directory' : error?.message || String(error)) + ')'); }
+    },
+    out: text => out(text),
+    errOut: text => errOut(text),
+    runCommand: (command, input, passthrough) => shellRunWithInput(command, input, !passthrough),
+    system: async command => (await shellRunWithInput(command, '', false)).status,
+    tick: shellLoopTick,
+  };
+  try { return await awkMain(args, io); }
+  catch (error) {
+    if (error instanceof AwkError) { errOut('awk: ' + error.message + '\n'); return 2; }
+    if (error instanceof RangeError) { errOut('awk: ' + error.message + '\n'); return 2; }
+    throw error;
+  }
+}
 function shellReadLine(args) {
-  let raw = false, prompt = null;
+  let raw = false, prompt = null, arrayName = null;
   const names = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (!names.length && arg === '-p') { prompt = args[++i] ?? ''; continue; }
+    if (!names.length && /^-[rs]*a$/.test(arg)) {
+      if (arg.includes('r')) raw = true;
+      arrayName = args[++i];
+      if (!arrayName || !/^[A-Za-z_]\w*$/.test(arrayName)) throw new Error("read: `" + (arrayName ?? '') + "': not a valid identifier");
+      continue;
+    }
     if (!names.length && /^-[rs]+$/.test(arg)) { if (arg.includes('r')) raw = true; continue; }
-    if (!names.length && /^-./.test(arg)) throw new Error('read: unsupported option ' + arg + ' (supported: -r, -s, -p prompt)');
+    if (!names.length && /^-./.test(arg)) throw new Error('read: unsupported option ' + arg + ' (supported: -r, -s, -a array, -p prompt)');
     if (!/^[A-Za-z_]\w*$/.test(arg)) throw new Error("read: `" + arg + "': not a valid identifier");
     names.push(arg);
   }
@@ -23419,7 +25346,15 @@ function shellReadLine(args) {
   if (fromStream) { stream.recent.push(stream.rest); if (stream.recent.length > 16) stream.recent.shift(); stream.rest = rest; }
   else SHELL.stdin = rest;
   const value = raw ? line : line.replace(/\\\n/g, '').replace(/\\([\s\S])/g, '$1');
-  if (!names.length) processObj.env.REPLY = value;
+  if (arrayName) {
+    /* read -a NAME: every IFS field becomes one element. */
+    const ifs = processObj.env.IFS === undefined ? ' \t\n' : String(processObj.env.IFS);
+    const splitter = shellIfsSplitter();
+    let fields = value === '' ? [] : splitter ? value.replace(new RegExp('^[' + ifs.replace(/[^ \t\n]/g, '').replace(/\t/g, '\\t').replace(/\n/g, '\\n') + ']+|[' + ifs.replace(/[^ \t\n]/g, '').replace(/\t/g, '\\t').replace(/\n/g, '\\n') + ']+$', 'g'), '').split(splitter.regex) : [value];
+    if (fields.length === 1 && fields[0] === '') fields = [];
+    if (splitter?.hard && fields.length > 1 && fields[fields.length - 1] === '') fields.pop();
+    shellArrayAssign(arrayName, fields, false, false);
+  } else if (!names.length) processObj.env.REPLY = value;
   else {
     const ifs = processObj.env.IFS === undefined ? ' \t\n' : String(processObj.env.IFS);
     shellSplitFields(value, names.length, ifs).forEach((field, i) => { processObj.env[names[i]] = field; });
@@ -23432,6 +25367,157 @@ function shellReadLine(args) {
  * bodies stay intact. */
 /* An unquoted `#` that starts a word comments out the rest of the line, in
  * terminal lines and `sh -c` as well as in scripts (NTF-205). */
+/* bash's ANSI-C quoting, $'…' (NTF-205): backslash escapes are decoded and
+ * the result is rewritten as an ordinary single-quoted word before anything
+ * else parses the line, so comments, chunking and word splitting all see a
+ * plain quote. Comments and other quotes are copied as they are. */
+function decodeAnsiCEscapes(body) {
+  let out = '';
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch !== '\\' || i + 1 >= body.length) { out += ch; continue; }
+    const next = body[++i];
+    const simple = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
+    if (next in simple) { out += simple[next]; continue; }
+    if (/[0-7]/.test(next)) { const m = /^[0-7]{1,3}/.exec(body.slice(i)); out += String.fromCharCode(parseInt(m[0], 8) & 0xff); i += m[0].length - 1; continue; }
+    if (next === 'x') { const m = /^[0-9a-fA-F]{1,2}/.exec(body.slice(i + 1)); if (!m) { out += '\\x'; continue; } out += String.fromCharCode(parseInt(m[0], 16)); i += m[0].length; continue; }
+    if (next === 'u' || next === 'U') { const m = new RegExp('^[0-9a-fA-F]{1,' + (next === 'u' ? 4 : 8) + '}').exec(body.slice(i + 1)); if (!m) { out += '\\' + next; continue; } const code = parseInt(m[0], 16); out += code <= 0x10ffff ? String.fromCodePoint(code) : ''; i += m[0].length; continue; }
+    if (next === 'c' && i + 1 < body.length) { out += String.fromCharCode(body[++i].toUpperCase().charCodeAt(0) & 0x1f); continue; }
+    out += '\\' + next;
+  }
+  return out;
+}
+function convertAnsiCQuotes(text) {
+  const source = String(text);
+  if (source.indexOf("$'") < 0) return source;
+  let result = '', quote = null;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '\\' && quote !== "'") { result += ch + (source[i + 1] ?? ''); i++; continue; }
+    if (quote) { if (ch === quote) quote = null; result += ch; continue; }
+    if (ch === '$' && source[i + 1] === "'") {
+      let j = i + 2, body = '';
+      for (; j < source.length && source[j] !== "'"; j++) { if (source[j] === '\\' && j + 1 < source.length) { body += source[j] + source[j + 1]; j++; } else body += source[j]; }
+      if (j >= source.length) { result += source.slice(i); break; }
+      result += "'" + decodeAnsiCEscapes(body).replace(/'/g, "'\\''") + "'";
+      i = j;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; result += ch; continue; }
+    if (ch === '#' && (i === 0 || /[\s;&|()]/.test(source[i - 1]))) {
+      const end = source.indexOf('\n', i);
+      if (end < 0) { result += source.slice(i); break; }
+      result += source.slice(i, end); i = end - 1; continue;
+    }
+    result += ch;
+  }
+  return result;
+}
+/* Brace expansion (NTF-205): {a,b}, {1..10}, {01..10}, {a..e}, {1..10..2},
+ * nested and combined with a prefix and suffix, as bash does it, before any
+ * other expansion. Quoted, escaped and ${…} braces stay literal, and so do
+ * assignment words (NAME={a,b}). Applied to command words, `for … in` words
+ * and array elements. */
+function shellBraceWords(text) {
+  const words = []; let start = -1, quote = null;
+  for (let i = 0; i <= text.length; i++) {
+    const ch = text[i];
+    if (i === text.length || (!quote && /\s/.test(ch))) { if (start >= 0) { words.push([start, i]); start = -1; } continue; }
+    if (start < 0) start = i;
+    if (ch === '\\' && quote !== "'") { i++; continue; }
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '$' && text[i + 1] === '{') { const end = shellBraceClose(text, i + 1, true); if (end > 0) { i = end; continue; } }
+    if ((ch === '$' && text[i + 1] === '(') || ch === '`') { const end = substitutionEnd(text, i); if (end > i) { i = end; continue; } }
+  }
+  return words;
+}
+function shellBraceClose(word, open, any) {
+  let depth = 0, quote = null;
+  for (let j = open; j < word.length; j++) {
+    const ch = word[j];
+    if (ch === '\\' && quote !== "'") { j++; continue; }
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (!any && (ch === '"' || ch === "'")) { quote = ch; continue; }
+    if (ch === '$' && word[j + 1] === '{') { const end = shellBraceClose(word, j + 1, true); if (end < 0) return -1; j = end; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return j;
+  }
+  return -1;
+}
+function shellBraceAlternatives(body) {
+  const seq = /^(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?$/.exec(body);
+  if (seq) {
+    const from = Number(seq[1]), to = Number(seq[2]);
+    let step = Math.abs(Number(seq[3] || 1)) || 1;
+    const width = /^-?0\d/.test(seq[1]) || /^-?0\d/.test(seq[2]) ? Math.max(seq[1].length, seq[2].length) : 0;
+    const items = [];
+    for (let n = from; from <= to ? n <= to : n >= to; n += from <= to ? step : -step) {
+      if (items.length > 100000) throw new Error('brace expansion: too many words');
+      const digits = String(Math.abs(n));
+      items.push(width ? (n < 0 ? '-' + digits.padStart(width - 1, '0') : digits.padStart(width, '0')) : String(n));
+    }
+    return items;
+  }
+  const chars = /^([A-Za-z])\.\.([A-Za-z])(?:\.\.(-?\d+))?$/.exec(body);
+  if (chars) {
+    const from = chars[1].charCodeAt(0), to = chars[2].charCodeAt(0), step = Math.abs(Number(chars[3] || 1)) || 1, items = [];
+    for (let n = from; from <= to ? n <= to : n >= to; n += from <= to ? step : -step) items.push(String.fromCharCode(n));
+    return items;
+  }
+  const parts = []; let depth = 0, quote = null, last = 0;
+  for (let j = 0; j < body.length; j++) {
+    const ch = body[j];
+    if (ch === '\\' && quote !== "'") { j++; continue; }
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '$' && body[j + 1] === '{') { const end = shellBraceClose(body, j + 1, true); if (end > 0) { j = end; continue; } }
+    if (ch === '{') depth++;
+    else if (ch === '}') depth--;
+    else if (ch === ',' && depth === 0) { parts.push(body.slice(last, j)); last = j + 1; }
+  }
+  if (!parts.length) return null;
+  parts.push(body.slice(last));
+  return parts;
+}
+function expandBraceWord(word, budget = { left: 100000 }) {
+  let quote = null;
+  for (let i = 0; i < word.length; i++) {
+    const ch = word[i];
+    if (ch === '\\' && quote !== "'") { i++; continue; }
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '$' && word[i + 1] === '{') { const end = shellBraceClose(word, i + 1, true); if (end > 0) { i = end; continue; } }
+    if (ch !== '{') continue;
+    const close = shellBraceClose(word, i, false);
+    if (close < 0) return [word];
+    const alternatives = shellBraceAlternatives(word.slice(i + 1, close));
+    if (!alternatives) continue;
+    const prefix = word.slice(0, i), suffixes = expandBraceWord(word.slice(close + 1), budget);
+    const out = [];
+    for (const alternative of alternatives) for (const expanded of expandBraceWord(prefix + alternative, budget)) for (const suffix of suffixes) {
+      if (--budget.left < 0) throw new Error('brace expansion: too many words');
+      out.push(expanded + suffix);
+    }
+    return out;
+  }
+  return [word];
+}
+function expandBraces(text) {
+  if (text.indexOf('{') < 0) return text;
+  let result = '', last = 0, assignments = true;
+  for (const [start, end] of shellBraceWords(text)) {
+    const word = text.slice(start, end);
+    if (assignments && /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/.test(word)) { continue; }
+    assignments = false;
+    if (word.indexOf('{') < 0) continue;
+    const words = expandBraceWord(word);
+    if (words.length === 1 && words[0] === word) continue;
+    result += text.slice(last, start) + words.join(' ');
+    last = end;
+  }
+  return last ? result + text.slice(last) : text;
+}
 function stripShellComments(text) {
   const source = String(text);
   if (source.indexOf('#') < 0) return source;
@@ -23452,7 +25538,7 @@ function stripShellComments(text) {
   return result;
 }
 function shellScriptText(text) {
-  return String(text).replace(/\r\n/g, '\n').split('\n').map((line, index) => {
+  return convertAnsiCQuotes(String(text)).replace(/\r\n/g, '\n').split('\n').map((line, index) => {
     if (index === 0 && line.startsWith('#!')) return '';
     if (/^\s*#/.test(line)) return '';
     let quote = null;
@@ -23471,8 +25557,9 @@ function shellScriptText(text) {
  * The output of $(cmd) / `cmd` loses its trailing newlines; unquoted it is
  * split into words, inside double quotes it stays one word. The substituted
  * text may itself use blocks, functions and loops. */
-async function runCommandSubstitution(command) {
-  const previousStdin = SHELL.stdin, previousPiped = SHELL.stdinPiped;
+let shellProcSubSeq = 0;
+async function runCommandSubstitution(command, raw = false) {
+  const previousStdin = SHELL.stdin, previousPiped = SHELL.stdinPiped, previousCode = SHELL.lastCode;
   const buffers = { stdout: [], stderr: [], captureStdout: true, captureStderr: false };
   const previousStdoutTerminal = SHELL.stdoutTerminal;
   pushShellCapture(buffers); SHELL.stdin = ''; SHELL.stdinPiped = false; SHELL.stdoutTerminal = false;
@@ -23487,6 +25574,8 @@ async function runCommandSubstitution(command) {
       else { errOut(PRESENT.error(error?.message || String(error))); code = error?.__shellSyntax ? 2 : 1; }
     }
   } finally { popShellCapture(buffers); SHELL.stdin = previousStdin; SHELL.stdinPiped = previousPiped; SHELL.stdoutTerminal = previousStdoutTerminal; }
+  // <(cmd) keeps its output as it is and does not set $?.
+  if (raw) { SHELL.lastCode = previousCode; return buffers.stdout.join(''); }
   SHELL.lastCode = code;
   return buffers.stdout.join('').replace(/\n+$/, '');
 }
@@ -23494,12 +25583,15 @@ function evaluateArithmetic(source) {
   /* POSIX arithmetic: decimal, 0x hex and 0 octal constants, the conditional
    * operator, assignment operators, plus bash's ** and ++/-- (NTF-205). */
   const text = expandVariables(String(source));
-  const tokens = text.match(/0[xX][0-9a-fA-F]+|\d+|[A-Za-z_]\w*|\*\*=?|\+\+|--|<<=|>>=|[-+*\/%&|^]=|<=|>=|==|!=|&&|\|\||<<|>>|[-+*\/%()<>!~^&|?:=,]|\S/g) || [];
+  const tokens = text.match(/0[xX][0-9a-fA-F]+|\d+|[A-Za-z_]\w*\[[^\]]*\]|[A-Za-z_]\w*|\*\*=?|\+\+|--|<<=|>>=|[-+*\/%&|^]=|<=|>=|==|!=|&&|\|\||<<|>>|[-+*\/%()<>!~^&|?:=,]|\S/g) || [];
   let pos = 0;
   const peek = () => tokens[pos], take = () => tokens[pos++];
   const toInt = n => Math.trunc(Number(n)) || 0;
   const constant = t => (/^0[xX]/.test(t) ? parseInt(t.slice(2), 16) : /^0\d/.test(t) ? (/[89]/.test(t) ? NaN : parseInt(t, 8)) : Number(t));
-  const variable = name => { const raw = processObj.env[name]; if (raw === undefined || raw === '') return 0; const v = String(raw).trim(); return /^(?:0[xX][0-9a-fA-F]+|\d+)$/.test(v) ? constant(v) : /^-\d+$/.test(v) ? Number(v) : toInt(v); };
+  /* a[i] in arithmetic is an array element (NTF-205). */
+  const element = name => /^([A-Za-z_]\w*)\[([^]*)\]$/.exec(name);
+  const store = (name, value) => { const el = element(name); if (el) shellArraySet(el[1], shellArrayKey(el[1], el[2]), String(value)); else processObj.env[name] = String(value); };
+  const variable = name => { const el = element(name); const raw = el ? shellArrayGet(el[1], shellArrayKey(el[1], el[2])) : processObj.env[name]; if (raw === undefined || raw === '') return 0; const v = String(raw).trim(); return /^(?:0[xX][0-9a-fA-F]+|\d+)$/.test(v) ? constant(v) : /^-\d+$/.test(v) ? Number(v) : toInt(v); };
   const apply = (op, left, right) => {
     if ((op === '/' || op === '%') && right === 0) throw new Error('arithmetic: division by zero');
     switch (op) {
@@ -23533,11 +25625,11 @@ function evaluateArithmetic(source) {
   }
   function assignment() {
     const t = peek(), op = tokens[pos + 1];
-    if (t && /^[A-Za-z_]\w*$/.test(t) && op && /^(?:[-+*\/%&|^]|\*\*|<<|>>)?=$/.test(op) && op !== '==') {
+    if (t && /^[A-Za-z_]\w*(?:\[[^\]]*\])?$/.test(t) && op && /^(?:[-+*\/%&|^]|\*\*|<<|>>)?=$/.test(op) && op !== '==') {
       pos += 2;
       const right = assignment();
       const value = op === '=' ? right : apply(op.slice(0, -1), variable(t), right);
-      processObj.env[t] = String(value);
+      store(t, value);
       return value;
     }
     return conditional();
@@ -23549,12 +25641,12 @@ function evaluateArithmetic(source) {
     if (t === '+') return +unary();
     if (t === '!') return +!unary();
     if (t === '~') return ~unary();
-    if ((t === '++' || t === '--') && /^[A-Za-z_]\w*$/.test(peek() || '')) { const name = take(); const value = variable(name) + (t === '++' ? 1 : -1); processObj.env[name] = String(value); return value; }
+    if ((t === '++' || t === '--') && /^[A-Za-z_]\w*(?:\[[^\]]*\])?$/.test(peek() || '')) { const name = take(); const value = variable(name) + (t === '++' ? 1 : -1); store(name, value); return value; }
     if (t === '(') { const v = comma(); if (take() !== ')') throw new Error('arithmetic: missing )'); return v; }
     if (t !== undefined && /^(?:0[xX][0-9a-fA-F]+|\d+)$/.test(t)) { const v = constant(t); if (Number.isNaN(v)) throw new Error('arithmetic: value too great for base (error token is "' + t + '")'); return v; }
-    if (t !== undefined && /^[A-Za-z_]\w*$/.test(t)) {
+    if (t !== undefined && /^[A-Za-z_]\w*(?:\[[^\]]*\])?$/.test(t)) {
       const value = variable(t);
-      if (peek() === '++' || peek() === '--') { const op = take(); processObj.env[t] = String(value + (op === '++' ? 1 : -1)); }
+      if (peek() === '++' || peek() === '--') { const op = take(); store(t, value + (op === '++' ? 1 : -1)); }
       return value;
     }
     throw new Error('arithmetic: syntax error near ' + JSON.stringify(t ?? 'end of expression'));
@@ -23584,7 +25676,7 @@ async function expandArithmeticText(text) {
   return result;
 }
 async function expandSubstitutions(text) {
-  if (!/\$\(|`/.test(text)) return text;
+  if (!/\$\(|`|[<>]\(/.test(text)) return text;
   let result = '', quote = null, wordStart = 0;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -23593,6 +25685,31 @@ async function expandSubstitutions(text) {
     if (quote === "'") { result += ch; if (ch === "'") quote = null; continue; }
     if (ch === '"') { quote = quote === '"' ? null : '"'; result += ch; continue; }
     if (ch === "'" && !quote) { quote = "'"; result += ch; continue; }
+    if (!quote && shellProcessSubstitutionEnd(text, i) > 0) {
+      /* <(cmd): the command's whole output in a file whose path replaces the
+       * word (removed when the outermost command line finishes). >(cmd): the
+       * word names an empty file, and once the command line has finished cmd
+       * runs with what was written there as its stdin. */
+      const end = shellProcessSubstitutionEnd(text, i);
+      if (ch === '>') {
+        const path = '/tmp/.webnoder-procsub-' + (++shellProcSubSeq);
+        if (!FS['/tmp']) FS['/tmp'] = { d: true, m: Date.now() };
+        FS[path] = { c: '', m: Date.now() };
+        SHELL.procSubFiles.push(path);
+        SHELL.procSubOutputs.push({ path, command: text.slice(i + 2, end) });
+        result += path;
+        i = end;
+        continue;
+      }
+      const output = await runCommandSubstitution(text.slice(i + 2, end), true);
+      const path = '/tmp/.webnoder-procsub-' + (++shellProcSubSeq);
+      if (!FS['/tmp']) FS['/tmp'] = { d: true, m: Date.now() };
+      FS[path] = { c: output, m: Date.now() };
+      SHELL.procSubFiles.push(path);
+      result += path;
+      i = end;
+      continue;
+    }
     if ((ch === '$' && text[i + 1] === '(') || ch === '`') {
       const end = substitutionEnd(text, i);
       if (end < 0) throw new Error(ch === '`' ? 'Unclosed ` in command substitution.' : 'Unclosed $( in command substitution.');
@@ -23601,7 +25718,7 @@ async function expandSubstitutions(text) {
       else value = await runCommandSubstitution(ch === '`' ? text.slice(i + 1, end).replace(/\\([`$\\])/g, '$1') : text.slice(i + 2, end));
       if (quote === '"') result += value.replace(/[\\"$`]/g, m => '\\' + m);
       // NAME=$(...) (also after export): assignment values are not word-split.
-      else if (/^[A-Za-z_]\w*=/.test(result.slice(wordStart))) result += "'" + value.replace(/'/g, "'\\''") + "'";
+      else if (/^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=(?!\()/.test(result.slice(wordStart))) result += "'" + value.replace(/'/g, "'\\''") + "'";
       else result += value.split(/\s+/).filter(Boolean).map(word => "'" + word.replace(/'/g, "'\\''") + "'").join(' ');
       i = end;
       continue;
@@ -23611,6 +25728,16 @@ async function expandSubstitutions(text) {
   return result;
 }
 async function executeChunk(rawLine) {
+  const outputMark = SHELL.procSubOutputs.length;
+  try { return await executeChunkLine(rawLine); }
+  finally {
+    for (const { path, command } of SHELL.procSubOutputs.splice(outputMark)) {
+      try { await runShellSource('{ ' + command + '\n} < ' + "'" + path + "'"); }
+      catch (error) { if (error && (error.__shellExit !== undefined || error.__shellFlow)) continue; errOut(PRESENT.error(error?.message || String(error))); }
+    }
+  }
+}
+async function executeChunkLine(rawLine) {
   if (!String(rawLine || '').trim()) return 0;
   const rawStages = splitTopLevel(rawLine, ch => ch === '|');
   if (rawStages.length > 1 && rawStages.some(stage => !stage.trim())) {
@@ -23707,24 +25834,19 @@ async function executeChunk(rawLine) {
 
 /** Runs one pipeline stage, applying leading NAME=value assignments. */
 async function executeStage(line, stderrRedirect) {
+  const literalIds = [];
   try {
-    const tokens = splitArgs(line);
+    const tokens = splitArgs(expandBraces(extractArrayLiterals(line, literalIds)));
     const overrides = [];
-    while (tokens.length && /^[A-Za-z_]\w*\+?=/.test(tokens[0])) overrides.push(tokens.shift());
-    const apply = () => {
-      for (const token of overrides) {
-        const equals = token.indexOf('=');
-        /* NAME+=value appends, as in bash. */
-        const append = token[equals - 1] === '+';
-        const key = token.slice(0, append ? equals - 1 : equals);
-        processObj.env[key] = (append ? String(processObj.env[key] ?? '') : '') + token.slice(equals + 1);
-      }
-    };
+    while (tokens.length && SHELL_ASSIGNMENT_WORD.test(tokens[0])) overrides.push(tokens.shift());
+    /* NAME+=value appends, NAME[sub]=value sets one element and NAME=(…)
+     * assigns a whole array, as in bash. */
+    const apply = () => { for (const token of overrides) shellAssignWord(token); };
     if (!tokens.length) { apply(); return 0; }
     const saved = [];
     for (const token of overrides) {
-      const key = token.slice(0, token.indexOf('=')).replace(/\+$/, '');
-      saved.push([key, processObj.env[key]]);
+      const key = /^[A-Za-z_]\w*/.exec(token)[0];
+      if (/^[A-Za-z_]\w*\+?=/.test(token) && !/^[A-Za-z_]\w*\+?=\uE000/.test(token)) saved.push([key, processObj.env[key]]);
     }
     apply();
     try {
@@ -23746,13 +25868,16 @@ async function executeStage(line, stderrRedirect) {
      * A capture owned by another line (an in-realm child spawned while its
      * parent was captured) does not count: the child must still fail the
      * way spawn() reports it (ENOENT for an unknown command). */
-    const status = Number.isInteger(error?.shellStatus) ? error.shellStatus : 1;
+    // An unknown command is status 127 also when its message is redirected.
+    const status = Number.isInteger(error?.shellStatus) ? error.shellStatus : error?.__unknownCommand ? 127 : 1;
     if (shellCapture?.captureStderr && shellCapture.seq === entrySeq) { errOut(plain); return status; }
     if (stderrRedirect) {
       try { writeRedirect(stderrRedirect, plain); } catch { errOut(message); }
       return status;
     }
     throw error;
+  } finally {
+    for (const id of literalIds) shellArrayLiterals.delete(id);
   }
 }
 
@@ -24187,6 +26312,135 @@ async function executeCommand(input, options) {
   switch (command) {
     case 'help': out(shellHelpText()); if (args.length) out('\n' + shellFullHelpText()); return 0;
     case 'pwd': out(CWD + '\n'); return 0;
+    /* Directory stack (NTF-204): pushd, popd and dirs as in bash. Entry 0 is
+     * the current directory; SHELL.dirStack holds entries 1… */
+    case 'pushd': case 'popd': case 'dirs': {
+      const home = String(processObj.env.HOME || '').replace(/\/$/, '');
+      const stack = () => [CWD, ...SHELL.dirStack];
+      const show = (dir, long) => (!long && home && (dir === home || dir.startsWith(home + '/')) ? '~' + dir.slice(home.length) : dir);
+      const usage = message => Object.assign(new Error(command + ': ' + message), { shellStatus: command === 'dirs' ? 1 : 1 });
+      const index = (spec, length) => {
+        const n = Number(spec.slice(1));
+        if (!/^[+-]\d+$/.test(spec) || n >= length) throw usage(spec + ': directory stack index out of range');
+        return spec[0] === '+' ? n : length - 1 - n;
+      };
+      const chdir = target => {
+        if (!FS[target]?.d) throw Object.assign(new Error(command + ': ' + target + ': No such file or directory'), { shellStatus: 1 });
+        SHELL.prevCwd = CWD; processObj.env.OLDPWD = CWD;
+        CWD = target; processObj.env.PWD = target; post({ type: 'kernel-cwd', cwd: CWD });
+      };
+      const print = () => out(stack().map(dir => show(dir, false)).join(' ') + '\n');
+      if (command === 'dirs') {
+        let long = false, perLine = false, verbose = false, entry = null;
+        for (const arg of args) {
+          if (/^[+-]\d+$/.test(arg)) entry = arg;
+          else if (arg === '-c') { SHELL.dirStack = []; return 0; }
+          else if (/^-[lpv]+$/.test(arg)) { if (arg.includes('l')) long = true; if (arg.includes('p')) perLine = true; if (arg.includes('v')) verbose = perLine = true; }
+          else throw usage(arg + ': invalid option');
+        }
+        let dirs = stack().map(dir => show(dir, long));
+        if (entry !== null) dirs = [dirs[index(entry, dirs.length)]];
+        if (verbose) out(dirs.map((dir, i) => String(i).padStart(2) + '  ' + dir).join('\n') + '\n');
+        else out(dirs.join(perLine ? '\n' : ' ') + '\n');
+        return 0;
+      }
+      let noChange = false;
+      const rest = args.filter(arg => { if (arg === '-n') { noChange = true; return false; } return true; });
+      if (rest.length > 1) throw usage('too many arguments');
+      const arg = rest[0];
+      if (command === 'pushd') {
+        if (arg === undefined) {
+          if (!SHELL.dirStack.length) throw usage('no other directory');
+          const top = SHELL.dirStack[0];
+          if (!noChange) { SHELL.dirStack[0] = CWD; chdir(top); }
+        } else if (/^[+-]\d+$/.test(arg)) {
+          const all = stack(), n = index(arg, all.length);
+          const rotated = all.slice(n).concat(all.slice(0, n));
+          if (!noChange) { chdir(rotated[0]); SHELL.dirStack = rotated.slice(1); }
+        } else {
+          const target = resolve(expandPath(arg));
+          if (noChange) SHELL.dirStack.unshift(target);
+          else { const previous = CWD; chdir(target); SHELL.dirStack.unshift(previous); }
+        }
+        print();
+        return 0;
+      }
+      if (!SHELL.dirStack.length) throw usage('directory stack empty');
+      if (arg === undefined || arg === '+0') {
+        const top = SHELL.dirStack[0];
+        if (!noChange) chdir(top);
+        SHELL.dirStack.shift();
+      } else if (/^[+-]\d+$/.test(arg)) {
+        const all = stack(), n = index(arg, all.length);
+        if (n === 0) { if (!noChange) chdir(SHELL.dirStack[0]); SHELL.dirStack.shift(); }
+        else SHELL.dirStack.splice(n - 1, 1);
+      } else throw usage(arg + ': invalid argument');
+      print();
+      return 0;
+    }
+    /* alias / unalias (NTF-204). An alias replaces the first word of a simple
+     * command when it runs; the value may hold a whole list (`a; b | c`). */
+    /* shopt: expand_aliases is always on here; options this shell does not
+     * implement are refused instead of being silently ignored. */
+    case 'shopt': {
+      /* bash's shopt for expand_aliases (on in the terminal, off in scripts
+       * and sh -c until `shopt -s expand_aliases`, as in bash). The glob and
+       * pipeline options are known but not implemented: they report off and
+       * cannot be turned on. */
+      const SUPPORTED = new Set(['expand_aliases']);
+      const KNOWN = new Set(['expand_aliases', 'nullglob', 'failglob', 'dotglob', 'extglob', 'globstar', 'nocaseglob', 'nocasematch', 'lastpipe', 'inherit_errexit']);
+      const state = name => (name === 'expand_aliases' ? SHELL.expandAliases : false);
+      let mode = null, quiet = false, reusable = false;
+      const names = [];
+      for (const arg of args) {
+        if (arg === '-s' || arg === '-u') mode = arg;
+        else if (arg === '-q') quiet = true;
+        else if (arg === '-p') reusable = true;
+        else if (arg === '-o') throw new Error('shopt: -o (set -o options) is not supported; use set -o');
+        else if (/^-/.test(arg)) throw new Error('shopt: ' + arg + ': invalid option\nshopt: usage: ' + USAGE.shopt);
+        else names.push(arg);
+      }
+      const show = name => out(reusable ? 'shopt ' + (state(name) ? '-s' : '-u') + ' ' + name + '\n' : name.padEnd(15) + '\t' + (state(name) ? 'on' : 'off') + '\n');
+      let status = 0;
+      for (const name of names) {
+        if (!KNOWN.has(name)) { errOut('shopt: ' + name + ': invalid shell option name\n'); status = 1; continue; }
+        if (mode === '-s' || mode === '-u') {
+          if (SUPPORTED.has(name)) SHELL.expandAliases = mode === '-s';
+          else if (mode === '-s') { errOut('shopt: ' + name + ': not supported by this shell\n'); status = 1; }
+          continue;
+        }
+        if (!state(name)) status = 1;
+        if (!quiet) show(name);
+      }
+      if (!names.length && !quiet) for (const name of [...KNOWN].sort()) if (!mode || (mode === '-s') === state(name)) show(name);
+      return status;
+    }
+    case 'alias': {
+      const quote = value => "'" + String(value).replace(/'/g, "'\\''") + "'";
+      const names = args.filter(arg => arg !== '-p');
+      if (!names.length) {
+        for (const name of [...SHELL.aliases.keys()].sort()) out('alias ' + name + '=' + quote(SHELL.aliases.get(name)) + '\n');
+        return 0;
+      }
+      let status = 0;
+      for (const arg of names) {
+        const equals = arg.indexOf('=');
+        if (equals > 0) {
+          const name = arg.slice(0, equals);
+          if (/[\s'"\\$`=|&;<>()\/]/.test(name)) { errOut('alias: `' + name + "': invalid alias name\n"); status = 1; continue; }
+          SHELL.aliases.set(name, arg.slice(equals + 1)); SHELL.aliasUnits.set(name, SHELL.parseUnit);
+        } else if (SHELL.aliases.has(arg)) out('alias ' + arg + '=' + quote(SHELL.aliases.get(arg)) + '\n');
+        else { errOut('alias: ' + arg + ': not found\n'); status = 1; }
+      }
+      return status;
+    }
+    case 'unalias': {
+      if (args[0] === '-a') { SHELL.aliases.clear(); return 0; }
+      if (!args.length) throw Object.assign(new Error('unalias: usage: unalias [-a] name [name ...]'), { shellStatus: 2 });
+      let status = 0;
+      for (const name of args) if (!SHELL.aliases.delete(name)) { errOut('unalias: ' + name + ': not found\n'); status = 1; }
+      return status;
+    }
     case 'cd': {
       const raw = args[0];
       let target;
@@ -24683,6 +26937,8 @@ async function executeCommand(input, options) {
       for (const expression of args) value = Number(evaluateArithmetic(expression));
       return value === 0 ? 1 : 0;
     }
+    case 'od': return shellOd(args);
+    case 'awk': return shellAwk(args);
     case 'tac': case 'rev': {
       const files = args.filter(word => word !== '-');
       const text = files.length ? files.map(file => requireFile(file).text).join('') : stdinText();
@@ -24729,16 +26985,9 @@ async function executeCommand(input, options) {
     case 'tr': {
       const { flags, positional: sets } = parseFlags(args, { aliases: { d: 'delete', s: 'squeeze' }, strict: [], command: 'tr' });
       const text = stdinText();
-      const unescapeTr = spec => {
-        let res = '';
-        for (let i = 0; i < spec.length; i++) {
-          if (spec[i] === '\\' && i + 1 < spec.length) {
-            const nxt = spec[++i];
-            res += ({ n: '\n', r: '\r', t: '\t', '\\': '\\', a: '\x07', b: '\b', f: '\f', v: '\v' })[nxt] ?? nxt;
-          } else res += spec[i];
-        }
-        return res;
-      };
+      /* GNU tr escapes: \NNN octal, \\ \a \b \f \n \r \t \v; any other
+       * backslashed character stands for itself. */
+      const unescapeTr = spec => shellJoinEscapedBytes(shellDecodeEscapes(spec, 'tr').text);
       const expandSet = rawSpec => {
         const spec = unescapeTr(rawSpec);
         const chars = [];
@@ -25167,7 +27416,9 @@ async function executeCommand(input, options) {
       }
       let text = args.slice(idx).join(' ');
       if (escapes) {
-        text = text.replace(/\\([\\ntr0])/g, (_, ch) => ({ '\\': '\\', n: '\n', t: '\t', r: '\r', 0: '\0' })[ch] || ch);
+        const decoded = shellDecodeEscapes(text, 'echo');
+        text = shellJoinEscapedBytes(decoded.text);
+        if (decoded.stop) newline = false;
       }
       out(text + (newline ? '\n' : ''));
       return 0;
@@ -25175,18 +27426,23 @@ async function executeCommand(input, options) {
     case 'printf': {
       const format = args.shift();
       if (format === undefined) throw new Error('Usage: ' + USAGE.printf);
-      let index = 0;
+      let index = 0, stopped = false;
       let output = '';
       do {
         const consumed = index;
-        output += format.replace(/\\([\\ntr0abfve"])|%(-)?(0)?(\d+)?(?:\.(\d+))?([%sdifxXocbqeEgG])/g, (whole, esc, left, zero, width, prec, spec) => {
-          if (esc) return ({ n: '\n', t: '\t', r: '\r', '\\': '\\', 0: '\0', a: '\x07', b: '\b', f: '\f', v: '\v', e: '\x1b', '"': '"' })[esc] ?? esc;
+        output += format.replace(/\\([0-7]{1,3}|x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[\\ntrabfveE"'?])|%(-)?(0)?(\d+)?(?:\.(\d+))?([%sdifxXocbqeEgG])/g, (whole, esc, left, zero, width, prec, spec) => {
+          if (stopped) return '';
+          if (esc) return shellDecodeEscapes(whole, 'printf').text;
           if (spec === '%') return '%';
           const value = args[index++];
           let formatted;
           if (spec === 'b') {
             /* %b: the argument's own backslash escapes are interpreted. */
-            formatted = String(value ?? '').replace(/\\(0[0-7]{0,3}|x[0-9a-fA-F]{1,2}|[\\ntrabfve])/g, (m, e) => e[0] === '0' ? String.fromCharCode(parseInt(e.slice(1) || '0', 8)) : e[0] === 'x' ? String.fromCharCode(parseInt(e.slice(1), 16)) : ({ n: '\n', t: '\t', r: '\r', '\\': '\\', a: '\x07', b: '\b', f: '\f', v: '\v', e: '\x1b' })[e]);
+            const decoded = shellDecodeEscapes(String(value ?? ''), 'b');
+            formatted = decoded.text;
+            /* \c: nothing after this point is printed, not even the rest of
+             * the format; the marker cuts the output below. */
+            if (decoded.stop) { stopped = true; formatted += '\uE0FF'; }
             if (prec !== undefined) formatted = formatted.slice(0, Number(prec));
           } else if (spec === 'q') {
             const text = String(value ?? '');
@@ -25224,9 +27480,10 @@ async function executeCommand(input, options) {
           }
           return formatted;
         });
-        if (index === consumed) break;
+        if (index === consumed || stopped) break;
       } while (index < args.length);
-      out(output);
+      if (stopped) output = output.slice(0, output.indexOf('\uE0FF'));
+      out(shellJoinEscapedBytes(output));
       return 0;
     }
     case 'basename': {
@@ -25412,7 +27669,26 @@ async function executeCommand(input, options) {
       }
       return 0;
     }
-    case 'unset': for (const key of args) delete processObj.env[key]; return 0;
+    case 'unset': {
+      /* unset NAME, unset 'a[1]' (one element), unset -v, unset -f; a bare
+       * name that is no variable unsets a function of that name, as in bash. */
+      let mode = '';
+      for (const arg of args) {
+        if (!mode && (arg === '-v' || arg === '-f')) { mode = arg; continue; }
+        if (mode === '-f') { SHELL.functions.delete(arg); continue; }
+        const element = /^([A-Za-z_]\w*)\[([^]*)\]$/.exec(arg);
+        if (element) {
+          if (element[2] === '@' || element[2] === '*') { SHELL.arrays.delete(element[1]); delete processObj.env[element[1]]; }
+          else shellArrayUnsetKey(element[1], shellArrayKey(element[1], element[2], false));
+          continue;
+        }
+        if (!/^[A-Za-z_]\w*$/.test(arg)) { errOut('unset: `' + arg + "': not a valid identifier\n"); continue; }
+        const isVariable = processObj.env[arg] !== undefined || SHELL.arrays.has(arg);
+        delete processObj.env[arg]; SHELL.arrays.delete(arg);
+        if (!isVariable && !mode) SHELL.functions.delete(arg);
+      }
+      return 0;
+    }
     case 'source': case '.': {
       const file = args[0];
       if (!file) throw new Error('Usage: ' + USAGE.source);
@@ -25462,8 +27738,10 @@ async function executeCommand(input, options) {
       const savedCwd = CWD, savedEnv = { ...processObj.env }, savedPositional = SHELL.positional;
       const savedFlags = { errexit: SHELL.errexit, xtrace: SHELL.xtrace, nounset: SHELL.nounset, pipefail: SHELL.pipefail };
       const savedBlocks = { functions: SHELL.functions, loopDepth: SHELL.loopDepth, funcDepth: SHELL.funcDepth, sourceDepth: SHELL.sourceDepth, conditionDepth: SHELL.conditionDepth, localFrames: SHELL.localFrames, stdinStream: SHELL.stdinStream };
-      const savedTraps = SHELL.traps;
-      Object.assign(SHELL, { functions: new Map(), loopDepth: 0, funcDepth: 0, sourceDepth: 0, conditionDepth: 0, localFrames: [], stdinStream: null, traps: new Map() });
+      const savedTraps = SHELL.traps, savedAliases = SHELL.aliases, savedDirStack = SHELL.dirStack, savedArrays = SHELL.arrays, savedAliasUnits = SHELL.aliasUnits, savedExpandAliases = SHELL.expandAliases;
+      /* A script or `sh -c` is a non-interactive shell: as in bash, aliases
+       * are only expanded after `shopt -s expand_aliases`. */
+      Object.assign(SHELL, { functions: new Map(), aliases: new Map(), aliasUnits: new Map(), expandAliases: false, arrays: new Map(), dirStack: [], loopDepth: 0, funcDepth: 0, sourceDepth: 0, conditionDepth: 0, localFrames: [], stdinStream: null, traps: new Map() });
       SHELL.positional = positional;
       SHELL.errexit = options.some(option => option.includes('e')); SHELL.xtrace = options.some(option => option.includes('x')); SHELL.nounset = false; SHELL.pipefail = false;
       try {
@@ -25478,7 +27756,7 @@ async function executeCommand(input, options) {
         }
         return status;
       } finally {
-        SHELL.traps = savedTraps;
+        SHELL.traps = savedTraps; SHELL.aliases = savedAliases; SHELL.dirStack = savedDirStack; SHELL.arrays = savedArrays; SHELL.aliasUnits = savedAliasUnits; SHELL.expandAliases = savedExpandAliases;
         Object.assign(SHELL, savedFlags, savedBlocks);
         SHELL.positional = savedPositional;
         if (CWD !== savedCwd && FS[savedCwd]?.d) { CWD = savedCwd; }
@@ -25774,16 +28052,70 @@ async function executeCommand(input, options) {
       SHELL.positional = [SHELL.positional[0] ?? 'sh', ...SHELL.positional.slice(1 + n)];
       return 0;
     }
-    case 'local': {
+    case 'local': case 'declare': case 'typeset': {
+      /* local, and bash's declare/typeset (NTF-205): -a indexed array, -A
+       * associative array, -p prints, -g (declare in a function) global; -x
+       * is accepted since every shell variable is in the environment here.
+       * Inside a function declare makes the names local, as in bash. */
+      const builtin = command;
       const frame = SHELL.localFrames[SHELL.localFrames.length - 1];
-      if (!SHELL.funcDepth || !frame) throw new Error('local: can only be used in a function');
-      for (const assignment of args) {
-        const equals = assignment.indexOf('=');
-        const key = equals < 0 ? assignment : assignment.slice(0, equals);
-        if (!/^[A-Za-z_]\w*$/.test(key)) throw new Error("local: `" + key + "': not a valid identifier");
-        if (!frame.has(key)) frame.set(key, processObj.env[key]);
-        if (equals >= 0) processObj.env[key] = assignment.slice(equals + 1);
-        else delete processObj.env[key];
+      if (builtin === 'local' && (!SHELL.funcDepth || !frame)) throw new Error('local: can only be used in a function');
+      let indexed = false, assoc = false, print = false, global = false, options = true;
+      const words = [];
+      for (const arg of args) {
+        if (options && arg === '--') { options = false; continue; }
+        if (options && /^-[A-Za-z]+$/.test(arg)) {
+          for (const flag of arg.slice(1)) {
+            if (flag === 'a') indexed = true;
+            else if (flag === 'A') assoc = true;
+            else if (flag === 'p') print = true;
+            else if (flag === 'g' && builtin !== 'local') global = true;
+            else if (flag === 'x') continue;
+            else throw new Error(builtin + ': -' + flag + ': not supported by this shell (supported: -a -A -p' + (builtin === 'local' ? '' : ' -g') + ' -x)');
+          }
+          continue;
+        }
+        options = false;
+        words.push(arg);
+      }
+      if (indexed && assoc) throw new Error(builtin + ': cannot use -a and -A together');
+      if (print || (!words.length && builtin !== 'local')) {
+        const quote = value => '"' + String(value).replace(/["\\$`]/g, '\\$&') + '"';
+        const show = name => {
+          const record = SHELL.arrays.get(name);
+          if (record) {
+            const keys = shellArrayKeys(name);
+            const body = keys.map(key => '[' + (record.assoc && /[^\w]/.test(key) ? quote(key) : key) + ']=' + quote(shellArrayGet(name, key))).join(' ');
+            return 'declare -' + (record.assoc ? 'A' : 'a') + ' ' + name + '=(' + body + (record.assoc && body ? ' ' : '') + ')';
+          }
+          return 'declare -- ' + name + (processObj.env[name] === undefined ? '' : '=' + quote(processObj.env[name]));
+        };
+        const names = words.length ? words.map(word => word.replace(/[+]?=[^]*$/, '')) : [...new Set([...Object.keys(processObj.env), ...SHELL.arrays.keys()])].sort();
+        let status = 0;
+        for (const name of names) {
+          if (processObj.env[name] === undefined && !SHELL.arrays.has(name)) { errOut(builtin + ': ' + name + ': not found\n'); status = 1; continue; }
+          out(show(name) + '\n');
+        }
+        return status;
+      }
+      const makeLocal = builtin === 'local' || (SHELL.funcDepth && frame && !global);
+      for (const word of words) {
+        const name = /^[A-Za-z_]\w*/.exec(word)?.[0];
+        const rest = name ? word.slice(name.length) : '';
+        if (!name || !(rest === '' || /^(?:\[[^\]]*\])?\+?=/.test(rest))) throw new Error(builtin + ": `" + word + "': not a valid identifier");
+        if (makeLocal && !frame.has(name)) {
+          frame.set(name, processObj.env[name]);
+          (frame.arrays ||= new Map()).set(name, SHELL.arrays.has(name) ? shellCloneArrays(new Map([[name, SHELL.arrays.get(name)]])).get(name) : undefined);
+          SHELL.arrays.delete(name);
+          if (rest === '' || !/^\+/.test(rest)) delete processObj.env[name];
+        }
+        if (assoc || indexed) {
+          const record = SHELL.arrays.get(name);
+          if (record && record.assoc !== assoc) throw new Error(builtin + ': ' + name + ': cannot convert ' + (record.assoc ? 'associative to indexed' : 'indexed to associative') + ' array');
+          if (assoc && processObj.env[name] !== undefined && !record) throw new Error(builtin + ': ' + name + ': cannot convert scalar to associative array');
+          shellArrayRecord(name, true, assoc);
+        }
+        if (rest) shellAssignWord(word, { assoc });
       }
       return 0;
     }
@@ -25809,6 +28141,7 @@ async function executeCommand(input, options) {
     case 'type': {
       let missing = 0;
       for (const name of args) {
+        if (SHELL.expandAliases && SHELL.aliases.has(name)) { out(name + ' is aliased to `' + SHELL.aliases.get(name) + "'\n"); continue; }
         if (SHELL.functions.has(name)) { out(name + ' is a function\n'); continue; }
         const buffers = { stdout: [], stderr: [], captureStdout: true, captureStderr: true };
         pushShellCapture(buffers);

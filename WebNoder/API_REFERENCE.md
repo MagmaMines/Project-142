@@ -140,9 +140,10 @@ not also print the same chunks from stdout/stderr events unless desired.
   a line that ends in a failure resolves with a nonzero `code` and the error on
   `stderr`. POSIX blocks work too: `if`/`for`/`while`/`until`/`case`,
   functions (`return`, `local`), `{ …; }`, `( … )`, `break`/`continue`, `read`,
-  and redirections or pipes on a whole block. Bash-only syntax (`for ((…))`,
-  `(( … ))`, arrays, `select`) fails with an explicit error; brace expansion
-  and `$'…'` stay literal as in POSIX `sh`. Run that logic in a `node` script.
+  and redirections or pipes on a whole block. Common bash extensions work as
+  well: arrays, brace expansion, `(( … ))`, `for ((…))`, `$'…'`, `<(…)`/`>(…)`,
+  `pushd`/`popd` and aliases, plus `awk` and `od`. `select` and job control
+  fail with an explicit error; run that logic in a `node` script.
 - Serialize foreground terminal commands. The SDK is not a full PTY.
 - `run('node server.js')` resolves once the entry file has been evaluated and
   its startup work (pending fs calls, referenced timers, kernel calls) has

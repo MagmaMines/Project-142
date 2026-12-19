@@ -199,12 +199,21 @@ The terminal is a POSIX-style shell built for the browser runtime:
   on the next line, and loops yield so Ctrl+C / Stop interrupts
   `while true`. Globs expand relative to the pattern (`*.txt` → `a.txt`) and
   skip dotfiles unless the pattern starts with `.`;
-- `command --help` prints one-line usage. Bash-only syntax is not
-  implemented. C-style `for ((…))`, `(( … ))` commands, arrays (`a=(…)`),
-  `select` and job control (`jobs`, `fg`) fail with an explicit error;
-  brace expansion (`{a,b}`) and `$'…'` stay literal, as in POSIX `sh`. `"$@"` gives separate words in
-  `for` but one joined word elsewhere, and only `read` consumes a block's
-  stdin (`cat` inside `while read` sees the unread rest without consuming it).
+- the common bash extensions: indexed and associative arrays (`a=(x y)`,
+  `a+=(z)`, `a[i]=v`, `${a[@]}`, `${#a[@]}`, `${!a[@]}`, `declare -a/-A`,
+  `read -a`), brace expansion (`{a,b}`, `{1..9..2}`), `(( … ))` commands,
+  C-style `for ((…; …; …))`, `$'…'` quoting, process substitution (`<(cmd)`,
+  `>(cmd)`), `pushd`/`popd`/`dirs`, `alias`/`unalias` (expanded in the
+  terminal; off in scripts until `shopt -s expand_aliases`, as in bash) and
+  `shopt`. `awk` is a POSIX awk (fields, `-F`/`-v`/`-f`, patterns and ranges,
+  arrays, user functions, `printf`, `sub`/`gsub`/`match`/`split`, every
+  `getline` form, `>`/`>>`/`|` output and `system`), and `od` follows GNU
+  `od`. Pipes carry text, so bytes that are not valid UTF-8 do not survive a
+  pipe (`printf '\xff' | od -c` shows the replacement character);
+- `command --help` prints one-line usage. Not implemented: `select` and job
+  control (`jobs`, `fg`), which fail with an explicit error. Only `read`
+  consumes a block's stdin (`cat` inside `while read` sees the unread rest
+  without consuming it).
 
 ## How compatible is it, really?
 
@@ -451,10 +460,10 @@ Known limits, measured rather than hidden:
 - **TypeScript 7 (the native Go compiler) is out of scope**: use the
   `typescript@5`/`6` JavaScript compiler, which `tsc`, `ts-node`-style loaders
   and the matrix use.
-- **Shell programming beyond POSIX sh blocks:** `if`/`for`/`while`/`until`/
-  `case`, functions, groups and subshells work (see *Terminal*), but C-style
-  `for ((…))`, `(( … ))`, arrays, `select`, job control, brace expansion and
-  `$'…'` do not. Put that logic in a `node` script.
+- **Shell programming beyond POSIX sh and common bash:** blocks, functions,
+  arrays, brace expansion, `(( … ))`, C-style `for`, `$'…'`, process
+  substitution and `awk` work (see *Terminal*), but `select` and job control
+  do not. Put that logic in a `node` script.
 
 ### Heavy real-dependency stress
 

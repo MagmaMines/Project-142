@@ -141,7 +141,9 @@ test('syntax errors are reported, not half-run', async () => {
   await assert.rejects(run('for i in 1 2; echo $i; done'), /syntax error near unexpected token `echo'/);
   await assert.rejects(run('echo hi; fi'), /syntax error near unexpected token `fi'/);
   await assert.rejects(run('case x in a) echo a;;'), /syntax error/);
-  await assert.rejects(run('for ((i=0; i<3; i++)); do echo $i; done'), /C-style for/);
-  await assert.rejects(run('a=(1 2 3); echo done'), /Arrays \(NAME=\(…\)\) are not supported/);
+  assert.equal((await run('for ((i=0; i<3; i++)); do echo $i; done')).stdout, '0\n1\n2\n', 'C-style for runs (NTF-205)');
+  await assert.rejects(run('for ((i=0; i<3)); do echo $i; done'), /syntax error/);
+  assert.equal((await run('a=(1 2 3); echo ${#a[@]} done')).stdout, '3 done\n', 'arrays are supported (NTF-205)');
+  await assert.rejects(run('a=(1 2'), /syntax error/);
   assert.equal((await run('echo "if then fi" done')).stdout, 'if then fi done\n', 'reserved words only count in command position');
 });
