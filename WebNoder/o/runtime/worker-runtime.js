@@ -10,6 +10,61 @@ let FS = Object.create(null);          // path -> {c:string|Uint8Array, d:bool}
 FS['/'] = { d: true, m: Date.now() };  // the virtual root always exists, like a real filesystem
 let CWD = '/project';
 const te = new TextEncoder(), td = new TextDecoder();
+/* util.inspect() shows a settled promise's value (Promise { 4 },
+ * Promise { <rejected> 7 }). Node reads that from V8; a browser cannot read a
+ * promise's state synchronously, so the global constructor is a transparent
+ * Proxy that notes how each promise it creates settles. That covers
+ * new Promise(), Promise.resolve/reject/all/race/any/allSettled and every
+ * .then()/.catch()/.finally() result (they construct through
+ * Promise.prototype.constructor). Nothing is attached to the promise, so
+ * unhandled-rejection reporting is unchanged. Promises the engine makes
+ * itself (async functions) are not seen and show as <pending> (NTF-222). */
+const PROMISE_STATE = new WeakMap();
+const promiseState = value => {
+  for (let depth = 0; depth < 64; depth++) {
+    const state = PROMISE_STATE.get(value);
+    if (!state) return null;
+    if (state.follow === undefined) return state;
+    value = state.follow;
+  }
+  return null;
+};
+if (typeof Promise === 'function' && globalThis.Promise === Promise) {
+  const NativePromise = Promise;
+  const isPromise = value => value !== null && (typeof value === 'object' || typeof value === 'function') && Object.getPrototypeOf(value) !== null && value instanceof NativePromise;
+  const isThenable = value => {
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false;
+    try { return typeof value.then === 'function'; } catch { return true; }
+  };
+  const TrackedPromise = new Proxy(NativePromise, {
+    construct(target, args, newTarget) {
+      const executor = args[0];
+      if (typeof executor !== 'function') return Reflect.construct(target, args, newTarget === TrackedPromise ? target : newTarget);
+      let promise = null, record = null;
+      const settle = (state) => { if (!record) { record = state; if (promise) PROMISE_STATE.set(promise, record); } };
+      promise = Reflect.construct(target, [(resolve, reject) => executor(
+        value => { settle(isPromise(value) ? { follow: value } : isThenable(value) ? { follow: null } : { state: 'fulfilled', value }); return resolve(value); },
+        reason => { settle({ state: 'rejected', value: reason }); return reject(reason); },
+      )], newTarget === TrackedPromise ? target : newTarget);
+      if (record) PROMISE_STATE.set(promise, record);
+      return promise;
+    },
+  });
+  /* Only where globalThis really is the global scope (an embedder's sandbox
+   * may hand the script a stand-in), and all or nothing: the global binding
+   * and Promise.prototype.constructor must agree, or Promise.resolve() would
+   * stop returning the promise it was given. */
+  const constructorDescriptor = Object.getOwnPropertyDescriptor(NativePromise.prototype, 'constructor');
+  const globalDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'Promise');
+  try {
+    Object.defineProperty(globalThis, 'Promise', { value: TrackedPromise, writable: true, configurable: true, enumerable: false });
+    if (Promise !== TrackedPromise) throw new Error('global binding not replaced');
+    Object.defineProperty(NativePromise.prototype, 'constructor', { value: TrackedPromise, writable: true, configurable: true, enumerable: false });
+  } catch {
+    try { if (globalDescriptor) Object.defineProperty(globalThis, 'Promise', globalDescriptor); } catch {}
+    try { if (constructorDescriptor) Object.defineProperty(NativePromise.prototype, 'constructor', constructorDescriptor); } catch {}
+  }
+}
 /* Real shared memory exists only in a cross-origin-isolated page. Everything
  * that needs memory to cross workers (Atomics channels, the sync-process relay,
  * the kernel control buffer) checks NATIVE_SAB, recorded before the emulation
@@ -664,6 +719,73 @@ PATH.posix = PATH;
 /* ---------- Buffer ---------- */
 const isArrayBufferLike = v => Boolean(v && typeof v === 'object' && !ArrayBuffer.isView(v) && (v instanceof ArrayBuffer || (typeof SharedArrayBuffer !== 'undefined' && v instanceof SharedArrayBuffer) || Object.prototype.toString.call(v) === '[object ArrayBuffer]' || Object.prototype.toString.call(v) === '[object SharedArrayBuffer]'));
 const HEX_BYTE=Array.from({length:256},(_,i)=>i.toString(16).padStart(2,'0'));
+/* Encodings as Node's lib/buffer.js names them (case-insensitive); 'binary'
+ * is latin1 and 'ucs2' is utf16le. Unknown names are ERR_UNKNOWN_ENCODING,
+ * never silently UTF-8 (NTF-185). */
+const BUFFER_ENCODINGS={__proto__:null,utf8:'utf8','utf-8':'utf8',hex:'hex',base64:'base64',base64url:'base64url',ascii:'ascii',latin1:'latin1',binary:'latin1',ucs2:'utf16le','ucs-2':'utf16le',utf16le:'utf16le','utf-16le':'utf16le'};
+function bufferEncodingOf(enc){enc=String(enc);return BUFFER_ENCODINGS[enc]||BUFFER_ENCODINGS[enc.toLowerCase()];}
+function unknownEncodingError(enc){return nodeCodedError(TypeError,'ERR_UNKNOWN_ENCODING','Unknown encoding: '+enc);}
+const isUint8ArrayValue=v=>v instanceof Uint8Array||(ArrayBuffer.isView(v)&&Object.prototype.toString.call(v)==='[object Uint8Array]');
+function validateBufferOffset(value,name,min=0,max=9007199254740991){
+  if(typeof value!=='number')throw nodeArgTypeError(name,'of type number',value);
+  if(!Number.isInteger(value))throw nodeOutOfRangeError(name,'an integer',value);
+  if(value<min||value>max)throw nodeOutOfRangeError(name,'>= '+min+' && <= '+max,value);
+}
+const HEX_VALUE=(()=>{const t=new Int8Array(128).fill(-1);for(let i=0;i<10;i++)t[48+i]=i;for(let i=0;i<6;i++){t[65+i]=10+i;t[97+i]=10+i;}return t;})();
+const BASE64_VALUE=(()=>{const t=new Int8Array(128).fill(-1),a='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';for(let i=0;i<62;i++)t[a.charCodeAt(i)]=i;t[43]=t[45]=62;t[47]=t[95]=63;return t;})();
+/* Hex pairs up to the first pair that is not hex, as Node does. */
+function hexBytes(s,limit=Infinity){const n=Math.min(s.length>>>1,limit),out=new Uint8Array(n);let i=0;for(;i<n;i++){const a=s.charCodeAt(2*i),b=s.charCodeAt(2*i+1),hi=a<128?HEX_VALUE[a]:-1,lo=b<128?HEX_VALUE[b]:-1;if(hi<0||lo<0)break;out[i]=hi<<4|lo;}return i===n?out:out.slice(0,i);}
+/* The size Node allocates for base64 input: trailing padding removed, 3/4 of the rest. */
+function base64ByteLength(s){let n=s.length;if(n&&s.charCodeAt(n-1)===61)n--;if(n>1&&s.charCodeAt(n-1)===61)n--;return (n*3)>>>2;}
+/* Node's legacy base64 decoder: both alphabets, characters outside them are
+ * skipped, '=' ends the input, and the output never exceeds base64ByteLength. */
+function base64Bytes(s){
+  if(s.length%4===0&&/^[A-Za-z0-9+/]*={0,2}$/.test(s)){const raw=atob(s),out=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);return out;}
+  const max=base64ByteLength(s),out=new Uint8Array(max);let acc=0,bits=0,n=0;
+  for(let i=0;i<s.length&&n<max;i++){const c=s.charCodeAt(i);if(c===61)break;const v=c<128?BASE64_VALUE[c]:-1;if(v<0)continue;acc=(acc<<6|v)&0xffffff;bits+=6;if(bits>=8){bits-=8;out[n++]=(acc>>bits)&255;}}
+  return n===max?out:out.slice(0,n);
+}
+function utf8ByteLength(s){let n=0;for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);if(c<0x80)n++;else if(c<0x800)n+=2;else if(c>=0xd800&&c<=0xdbff&&i+1<s.length&&(s.charCodeAt(i+1)&0xfc00)===0xdc00){n+=4;i++;}else n+=3;}return n;}
+/* Bytes of a string in a normalised encoding. */
+function stringBytes(s,e){
+  if(e==='utf8')return te.encode(s);
+  if(e==='hex')return hexBytes(s);
+  if(e==='base64'||e==='base64url')return base64Bytes(s);
+  if(e==='latin1'||e==='ascii'){const out=new Uint8Array(s.length);for(let i=0;i<s.length;i++)out[i]=s.charCodeAt(i);return out;}
+  const out=new Uint8Array(s.length*2);for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);out[i*2]=c&255;out[i*2+1]=c>>>8;}return out;
+}
+/* node_buffer.cc IndexOfOffset: where a search starts, or -1 for no match. */
+function bufferIndexOfOffset(length,offset,needleLength,forward){
+  if(offset<0){if(offset+length>=0)return length+offset;return forward||needleLength===0?0:-1;}
+  if(offset+needleLength<=length)return offset;
+  if(needleLength===0)return length;
+  return forward?-1:length-1;
+}
+function bufferIndexOf(buffer,value,byteOffset,encoding,forward){
+  if(typeof byteOffset==='string'){encoding=byteOffset;byteOffset=undefined;}
+  else if(byteOffset>0x7fffffff)byteOffset=0x7fffffff;
+  else if(byteOffset<-0x80000000)byteOffset=-0x80000000;
+  byteOffset=+byteOffset;
+  if(Number.isNaN(byteOffset))byteOffset=forward?0:buffer.length;
+  byteOffset=Math.trunc(byteOffset);
+  let needle;
+  if(typeof value==='number')needle=Uint8Array.of((value>>>0)&255);
+  else if(typeof value==='string'){const e=encoding===undefined?'utf8':bufferEncodingOf(encoding);if(!e)throw unknownEncodingError(encoding);needle=stringBytes(value,e);}
+  else if(isUint8ArrayValue(value))needle=value;
+  else throw nodeArgTypeError('value','one of type number or string or an instance of Buffer or Uint8Array',value);
+  const length=buffer.length,n=needle.length;
+  const start=bufferIndexOfOffset(length,byteOffset,typeof value==='number'?1:n,forward);
+  if(n===0&&typeof value!=='number')return start;
+  if(length===0||start<=-1||n>length||(forward&&start+n>length))return -1;
+  if(forward){outer:for(let i=start;i+n<=length;i++){for(let j=0;j<n;j++)if(buffer[i+j]!==needle[j])continue outer;return i;}return -1;}
+  outer2:for(let i=Math.min(start,length-n);i>=0;i--){for(let j=0;j<n;j++)if(buffer[i+j]!==needle[j])continue outer2;return i;}
+  return -1;
+}
+function compareBytes(a,aStart,aEnd,b,bStart,bEnd){
+  const n=Math.min(aEnd-aStart,bEnd-bStart);
+  for(let i=0;i<n;i++){const x=a[aStart+i],y=b[bStart+i];if(x!==y)return x<y?-1:1;}
+  const la=aEnd-aStart,lb=bEnd-bStart;return la>lb?1:la<lb?-1:0;
+}
 function validateBufferSize(size){if(typeof size!=='number')throw nodeArgTypeError('size','of type number',size);if(!(size>=0&&size<=9007199254740991))throw nodeOutOfRangeError('size','>= 0 && <= 9007199254740991',size);}
 class Buffer extends Uint8Array {
   /* Legacy `new Buffer(string[, encoding])` (archiver-utils, older
@@ -676,15 +798,11 @@ class Buffer extends Uint8Array {
   }
   static from(v, enc, length){
     if(typeof v==='string'){
-      const e=String(enc||'utf8').toLowerCase();
-      if(e==='hex'){ const hex=v.replace(/[^0-9a-f]/ig,''); const n=Math.floor(hex.length/2); const b=new Buffer(n); for(let i=0;i<n;i++)b[i]=parseInt(hex.slice(i*2,i*2+2),16); return b; }
-      if(e==='base64'||e==='base64url'){
-        let x=v.replace(/\s+/g,'').replace(/-/g,'+').replace(/_/g,'/'); while(x.length%4)x+='=';
-        const raw=atob(x), b=new Buffer(raw.length); for(let i=0;i<raw.length;i++)b[i]=raw.charCodeAt(i); return b;
-      }
-      if(['latin1','binary','ascii'].includes(e)){ const b=new Buffer(v.length); for(let i=0;i<v.length;i++)b[i]=v.charCodeAt(i)&(e==='ascii'?127:255); return b; }
-      if(['ucs2','ucs-2','utf16le','utf-16le'].includes(e)){ const b=new Buffer(v.length*2); for(let i=0;i<v.length;i++){const c=v.charCodeAt(i);b[i*2]=c&255;b[i*2+1]=c>>>8;} return b; }
-      const encoded=te.encode(v), b=new Buffer(encoded.length); b.set(encoded); return b;
+      // Node: a missing, empty or non-string encoding is UTF-8; an unknown name throws.
+      const e=typeof enc!=='string'||enc===''?'utf8':bufferEncodingOf(enc);
+      if(!e)throw unknownEncodingError(enc);
+      const bytes=stringBytes(v,e);
+      return new Buffer(bytes.buffer,bytes.byteOffset,bytes.byteLength);
     }
     if(isArrayBufferLike(v)) return new Buffer(v,typeof enc==='number'?enc:0,typeof length==='number'?length:undefined);
     if(ArrayBuffer.isView(v)){ const u=new Uint8Array(v.buffer,v.byteOffset,v.byteLength), b=new Buffer(u.length); b.set(u); return b; }
@@ -698,26 +816,59 @@ class Buffer extends Uint8Array {
     }
     throw nodeArgTypeError('The first argument','of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object',v);
   }
-  static alloc(n,fill=0,encoding='utf8'){
+  static alloc(n,fill,encoding){
     validateBufferSize(n);
     const b=new Buffer(n);
-    if(typeof fill==='number'){b.fill(fill);return b;}
-    const pat=Buffer.from(String(fill),encoding); if(!pat.length)return b;
-    for(let i=0;i<b.length;i++)b[i]=pat[i%pat.length]; return b;
+    // Node fills through buf.fill(): Buffer/Uint8Array patterns are bytes and
+    // other values are numbers, never stringified (NTF-185).
+    if(fill!==undefined&&fill!==0&&n>0)return b.fill(fill,0,n,encoding);
+    return b;
   }
   static allocUnsafe(n){validateBufferSize(n);return new Buffer(n);}
   static allocUnsafeSlow(n){validateBufferSize(n);return new Buffer(n);}
-  static concat(list,len){len=len??list.reduce((a,b)=>a+b.length,0);const b=new Buffer(len);let o=0;for(const x of list){const u=Buffer.from(x);if(o>=len)break;b.set(u.subarray(0,Math.min(u.length,len-o)),o);o+=u.length;}return b;}
+  static concat(list,len){
+    if(!Array.isArray(list))throw nodeArgTypeError('list','an instance of Array',list);
+    if(!list.length)return new Buffer(0);
+    if(len===undefined){len=0;for(const x of list)if(x&&x.length)len+=x.length;}else validateBufferOffset(len,'length');
+    const b=new Buffer(len);let o=0;
+    for(let i=0;i<list.length;i++){
+      const x=list[i];
+      if(!isUint8ArrayValue(x))throw nodeArgTypeError('list['+i+']','an instance of Buffer or Uint8Array',x);
+      if(o<len){const n=Math.min(x.length,len-o);b.set(n===x.length?x:x.subarray(0,n),o);o+=n;}
+    }
+    return b;
+  }
   static isBuffer(b){return b instanceof Buffer;}
-  static byteLength(s,enc='utf8'){return typeof s==='string'?Buffer.from(s,enc).length:s&&s.byteLength!==undefined?s.byteLength:s&&s.length||0;}
-  static isEncoding(e){return ['utf8','utf-8','hex','base64','base64url','ascii','latin1','binary','ucs2','ucs-2','utf16le','utf-16le'].includes(String(e).toLowerCase());}
-  static compare(a,b){a=Buffer.from(a);b=Buffer.from(b);for(let i=0;i<Math.min(a.length,b.length);i++)if(a[i]!==b[i])return a[i]<b[i]?-1:1;return a.length===b.length?0:a.length<b.length?-1:1;}
-  toString(enc='utf8',start=0,end=this.length){
-    const sub=Uint8Array.prototype.subarray.call(this,Math.max(0,start),Math.min(this.length,end)), e=String(enc||'utf8').toLowerCase();
+  static byteLength(s,enc){
+    if(typeof s!=='string'){if(ArrayBuffer.isView(s)||isArrayBufferLike(s))return s.byteLength;throw nodeArgTypeError('string','of type string or an instance of Buffer or ArrayBuffer',s);}
+    if(!s.length)return 0;
+    // Node counts an unknown encoding as UTF-8 here instead of throwing.
+    const e=enc?bufferEncodingOf(enc)||'utf8':'utf8';
+    if(e==='utf8')return utf8ByteLength(s);
+    if(e==='latin1'||e==='ascii')return s.length;
+    if(e==='utf16le')return s.length*2;
+    if(e==='hex')return s.length>>>1;
+    return base64ByteLength(s);
+  }
+  static isEncoding(e){return typeof e==='string'&&e.length!==0&&bufferEncodingOf(e)!==undefined;}
+  static compare(a,b){
+    if(!isUint8ArrayValue(a))throw nodeArgTypeError('buf1','an instance of Buffer or Uint8Array',a);
+    if(!isUint8ArrayValue(b))throw nodeArgTypeError('buf2','an instance of Buffer or Uint8Array',b);
+    return a===b?0:compareBytes(a,0,a.length,b,0,b.length);
+  }
+  toString(enc,start,end){
+    const len=this.length;
+    if(arguments.length===0)return decodeBytes(this);
+    if(start===undefined||start<=0)start=0;else if(start>=len)return '';else start=Math.trunc(start)||0;
+    if(end===undefined||end>len)end=len;else end=Math.trunc(end)||0;
+    if(end<=start)return '';
+    let e='utf8';
+    if(enc!==undefined){e=bufferEncodingOf(enc);if(!e)throw unknownEncodingError(enc);}
+    const sub=Uint8Array.prototype.subarray.call(this,start,end);
     if(e==='hex'){let out='';for(let i=0;i<sub.length;i++)out+=HEX_BYTE[sub[i]];return out;}
     if(e==='base64'||e==='base64url'){let bin='';for(let i=0;i<sub.length;i+=0x8000)bin+=String.fromCharCode(...sub.subarray(i,Math.min(i+0x8000,sub.length)));let x=btoa(bin);return e==='base64url'?x.split('+').join('-').split('/').join('_').replace(/=+$/,''):x;}
     if(e==='ascii'||e==='latin1'||e==='binary'){let out='';for(let i=0;i<sub.length;i+=0x8000){const part=sub.subarray(i,Math.min(i+0x8000,sub.length));out+=String.fromCharCode.apply(null,e==='ascii'?Array.from(part,x=>x&127):part);}return out;}
-    if(['ucs2','ucs-2','utf16le','utf-16le'].includes(e)){let out='';for(let i=0;i+1<sub.length;i+=2)out+=String.fromCharCode(sub[i]|sub[i+1]<<8);return out;}
+    if(e==='utf16le'){let out='';for(let i=0;i+1<sub.length;i+=2)out+=String.fromCharCode(sub[i]|sub[i+1]<<8);return out;}
     return decodeBytes(sub);
   }
   copy(target,targetStart=0,sourceStart=0,sourceEnd=this.length){
@@ -728,16 +879,54 @@ class Buffer extends Uint8Array {
     return count;
   }
   toJSON(){return {type:'Buffer',data:[...this]};}
-  equals(o){o=Buffer.from(o);return this.length===o.length&&this.every((v,i)=>v===o[i]);}
-  compare(o){return Buffer.compare(this,o);}
+  equals(o){
+    if(!isUint8ArrayValue(o))throw nodeArgTypeError('otherBuffer','an instance of Buffer or Uint8Array',o);
+    if(this===o)return true;
+    return this.length===o.length&&compareBytes(this,0,this.length,o,0,o.length)===0;
+  }
+  compare(target,targetStart,targetEnd,sourceStart,sourceEnd){
+    if(!isUint8ArrayValue(target))throw nodeArgTypeError('target','an instance of Buffer or Uint8Array',target);
+    if(arguments.length===1)return compareBytes(this,0,this.length,target,0,target.length);
+    if(targetStart===undefined)targetStart=0;else validateBufferOffset(targetStart,'targetStart');
+    if(targetEnd===undefined)targetEnd=target.length;else validateBufferOffset(targetEnd,'targetEnd',0,target.length);
+    if(sourceStart===undefined)sourceStart=0;else validateBufferOffset(sourceStart,'sourceStart');
+    if(sourceEnd===undefined)sourceEnd=this.length;else validateBufferOffset(sourceEnd,'sourceEnd',0,this.length);
+    if(sourceStart>=sourceEnd)return targetStart>=targetEnd?0:-1;
+    if(targetStart>=targetEnd)return 1;
+    if(sourceStart>this.length)throw nodeOutOfRangeError('sourceStart','>= 0 && <= '+this.length,sourceStart);
+    if(targetStart>target.length)throw nodeOutOfRangeError('targetStart','>= 0 && <= '+target.length,targetStart);
+    return compareBytes(this,sourceStart,sourceEnd,target,targetStart,Math.min(targetEnd,target.length));
+  }
   // Node shares its memory with slice()/subarray() views. Copying here broke
   // every binary parser that patches a header in place (zip, tar, protobuf).
   slice(a,b){return this.subarray(a,b);}
   subarray(a,b){return Uint8Array.prototype.subarray.call(this,a,b);}
-  write(s,offset=0,length=this.length-offset,encoding='utf8'){
-    if(typeof length==='string'){encoding=length;length=this.length-offset;}
-    const bytes=Buffer.from(String(s),encoding),n=Math.max(0,Math.min(length,bytes.length,this.length-offset));
-    this.set(bytes.subarray(0,n),offset);return n;
+  write(string,offset,length,encoding){
+    if(typeof string!=='string')throw nodeArgTypeError('argument','of type string',string);
+    if(offset===undefined){offset=0;length=this.length;}
+    else if(length===undefined&&typeof offset==='string'){encoding=offset;length=this.length;offset=0;}
+    else{
+      validateBufferOffset(offset,'offset',0,this.length);
+      const remaining=this.length-offset;
+      if(length===undefined)length=remaining;
+      else if(typeof length==='string'){encoding=length;length=remaining;}
+      else{validateBufferOffset(length,'length',0,this.length);if(length>remaining)length=remaining;}
+    }
+    const e=!encoding?'utf8':bufferEncodingOf(encoding);
+    if(!e)throw unknownEncodingError(encoding);
+    length=Math.min(length,this.length-offset);
+    if(length<=0)return 0;
+    const target=Uint8Array.prototype.subarray.call(this,offset,offset+length);
+    // UTF-8 writes only whole characters, like Node's utf8Write.
+    if(e==='utf8'){
+      const bytes=te.encode(string);let n=Math.min(bytes.length,length);
+      if(n<bytes.length){let lead=n;while(lead>0&&(bytes[lead]&0xc0)===0x80)lead--;n=lead;}
+      target.set(n===bytes.length?bytes:bytes.subarray(0,n));return n;
+    }
+    if(e==='utf16le'){const chars=Math.min(string.length,length>>>1);for(let i=0;i<chars;i++){const c=string.charCodeAt(i);target[i*2]=c&255;target[i*2+1]=c>>>8;}return chars*2;}
+    if(e==='latin1'||e==='ascii'){const n=Math.min(string.length,length);for(let i=0;i<n;i++)target[i]=string.charCodeAt(i);return n;}
+    const bytes=e==='hex'?hexBytes(string,length):base64Bytes(string),n=Math.min(bytes.length,length);
+    target.set(n===bytes.length?bytes:bytes.subarray(0,n));return n;
   }
   readUInt8(o=0){return this[o];}
   writeUInt8(v,o=0){this[o]=v&255;return o+1;}
@@ -811,33 +1000,11 @@ class Buffer extends Uint8Array {
   // encoding for strings and a byteOffset. Uint8Array has no string search, so
   // indexOf('cd') returned -1 and every "split on this separator" loop hung or
   // produced one chunk.
-  indexOf(needle,byteOffset=0,encoding='utf8'){
-    if(typeof byteOffset==='string'){encoding=byteOffset;byteOffset=0;}
-    const start=Math.max(0,Math.min(this.length,Number(byteOffset)||0));
-    const pattern=Buffer._needle(needle,encoding);
-    if(!pattern.length)return Math.min(start,this.length);
-    outer: for(let i=start;i+pattern.length<=this.length;i++){
-      for(let j=0;j<pattern.length;j++)if(this[i+j]!==pattern[j])continue outer;
-      return i;
-    }
-    return -1;
-  }
-  lastIndexOf(needle,byteOffset=this.length,encoding='utf8'){
-    if(typeof byteOffset==='string'){encoding=byteOffset;byteOffset=this.length;}
-    const pattern=Buffer._needle(needle,encoding);
-    const from=Math.min(this.length,Number(byteOffset)||0);
-    if(!pattern.length)return Math.min(from,this.length);
-    outer: for(let i=from-pattern.length;i>=0;i--){
-      for(let j=0;j<pattern.length;j++)if(this[i+j]!==pattern[j])continue outer;
-      return i;
-    }
-    return -1;
-  }
-  includes(needle,byteOffset=0,encoding='utf8'){return this.indexOf(needle,byteOffset,encoding)!==-1;}
-  static _needle(needle,encoding){
-    if(typeof needle==='number'){if(!Number.isInteger(needle)||needle<0||needle>255)throw Object.assign(new RangeError('The value of "value" is out of range. It must be >= 0 and <= 255. Received '+needle),{code:'ERR_OUT_OF_RANGE'});return Uint8Array.of(needle);}
-    return Buffer.from(needle,encoding);
-  }
+  // Node's bidirectionalIndexOf: negative offsets count from the end, a number
+  // needle is taken modulo 256, and a string offset is an encoding (NTF-185).
+  indexOf(needle,byteOffset,encoding){return bufferIndexOf(this,needle,byteOffset,encoding,true);}
+  lastIndexOf(needle,byteOffset,encoding){return bufferIndexOf(this,needle,byteOffset,encoding,false);}
+  includes(needle,byteOffset,encoding){return bufferIndexOf(this,needle,byteOffset,encoding,true)!==-1;}
 
   /* --- in-place transforms --- */
   swap16(){
@@ -893,6 +1060,8 @@ for (const encoding of ['ascii', 'base64', 'base64url', 'latin1', 'hex', 'ucs2',
 // Deprecated but still read by older packages: buf.parent and buf.offset.
 Object.defineProperty(Buffer.prototype, 'parent', { configurable: true, get() { return this.buffer; } });
 Object.defineProperty(Buffer.prototype, 'offset', { configurable: true, get() { return this.byteOffset; } });
+// Node's allocation pool size; read (and sometimes tuned) by older packages.
+Buffer.poolSize = 8192;
 
 /* Integer accessors, generated once instead of written out 40 times. Node also
  * exposes lowercase aliases (readUint8, readUint32LE) and range-checks every
@@ -1456,7 +1625,7 @@ class Writable extends Stream {
   get writableObjectMode(){return this._wObjectMode;}
   get writableNeedDrain(){return this._pendingDrain;}
   get writableCorked(){return this._corked;}
-  get destroyed(){return this.writableDestroyed||this.readableDestroyed||this._destroyed;}
+  get destroyed(){return Boolean(this.writableDestroyed||this.readableDestroyed||this._destroyed);}
   set destroyed(value){this._destroyed=value;}
   get closed(){return this._closed===true;}
   set closed(value){this._closed=value;}
@@ -1691,7 +1860,8 @@ function streamFinished(stream, options, callback){
     stream.removeListener('error',onError);stream.removeListener('end',onEnd);stream.removeListener('finish',onFinish);stream.removeListener('close',onClose);
     if(stream.req&&typeof stream.req.removeListener==='function')stream.req.removeListener('finish',onFinish);
   };
-  const done=error=>{if(called)return;called=true;if(options.cleanup)cleanup();deferStreamNotify(()=>callback.call(stream,error||null));};
+  // Node's eos calls back with no argument on success and with the error otherwise.
+  const done=error=>{if(called)return;called=true;if(options.cleanup)cleanup();deferStreamNotify(()=>error?callback.call(stream,error):callback.call(stream));};
   let ended=false,finished=false;
   const check=()=>{if((ended||readableDone())&&(finished||writableDone()))done();};
   const onError=error=>{if(options.error===false)return;done(error);};
@@ -1741,7 +1911,8 @@ function streamPipeline(...args){
     if(error)for(const stream of args)if(stream&&typeof stream.destroy==='function'&&!stream.destroyed){try{stream.destroy(error);}catch{}}
     // The end-of-stream listeners stay attached (as in Node): they absorb the
     // 'error' each destroyed stage emits next tick.
-    if(callback)deferStreamNotify(()=>callback(error||null)); else if(error)throw error;
+    // Node: callback(error, value), with error undefined on success.
+    if(callback)deferStreamNotify(()=>callback(error||undefined,undefined)); else if(error)throw error;
   };
   /* Node's pipeline accepts async functions and async generators as stages:
    *   pipeline(source, async function* (src) { … }, destination)
@@ -2004,11 +2175,88 @@ let nodeModulesDirtyVersion = 0, nodeModulesSyncedVersion = -1, cachedDepsArchiv
 function mark(p){dirty.add(p);if(p==='/project/node_modules'||p.startsWith('/project/node_modules/'))nodeModulesDirtyVersion++;if(!holdSync&&!syncTimer)syncTimer=runtimeNativeSetTimeout(()=>{syncTimer=null;syncBack();},150);notifyFilesystem(p);}
 function notifyFilesystem(p){for(const w of fsWatchers){const rel=p===w.path?'.':p.startsWith(w.path==='/'?'/':w.path+'/')?p.slice(w.path.length+1):null;if(rel!==null&&(rel==='.'||!rel.includes('/')||w.recursive)){const name=rel==='.'?basename(p):rel;queueMicrotask(()=>{if(!w.closed){w.emit('change',w.type==='rename'?'rename':'change',name);w.callback&&w.callback(w.type==='rename'?'rename':'change',name);}});}}for(const [file,watchers] of fsWatchFile){if(file===p){let curr;try{curr=statOf(file);}catch(e){curr={size:0,mtimeMs:0};}for(const x of watchers){const prev=x.prev;x.prev=curr;queueMicrotask(()=>x.listener(curr,prev));}}}
 }
-function openSync(p,flags='r'){p=resolve(p);const f=typeof flags==='number'?flags:null;const text=typeof flags==='string'?flags:'';const isCreate=f!==null?!!(f&64):(text.includes('w')||text.includes('a'));const isExcl=f!==null?!!(f&128):text.includes('x');const isTrunc=f!==null?!!(f&512):text.includes('w');const isAppend=f!==null?!!(f&1024):text.includes('a');const isWrite=f!==null?!!(f&(1|2)):(text.includes('w')||text.includes('a')||text.includes('+'));if(FS[p]&&isCreate&&isExcl)throw fsError('EEXIST','open',p);if(!FS[p]&&!isCreate)throw fsError('ENOENT','open',p);if(FS[p]?.d){if(isWrite||isTrunc)throw fsError('EISDIR','open',p);}else{if(f!==null&&(f&65536))throw fsError('ENOTDIR','open',p);if(!FS[p]||isTrunc)writeFileSync(p,'');}const fd=nextFd++;FS_FDS.set(fd,{path:p,pos:(!FS[p]?.d&&isAppend)?readFileSync(p).length:0,flags:f!==null?f:text,dir:!!FS[p]?.d});return fd;}
-function fdEntry(fd){const x=FS_FDS.get(fd);if(!x)throw Object.assign(new Error('EBADF: bad file descriptor'),{code:'EBADF'});return x;}
+/* ---- open(2) semantics shared by openSync/writeFileSync/readFileSync (NTF-176) ----
+ * Node's string flags map to O_* bits; anything else is ERR_INVALID_ARG_VALUE.
+ * New files take mode & ~umask, an O_APPEND descriptor always writes at the
+ * current end of the file, and a descriptor can only do what it was opened
+ * for (EBADF otherwise). */
+const FS_OPEN_FLAGS = (() => {
+  const RDONLY = 0, WRONLY = 1, RDWR = 2, CREAT = 64, EXCL = 128, TRUNC = 512, APPEND = 1024;
+  const table = { r: RDONLY, rs: RDONLY, sr: RDONLY, 'r+': RDWR, 'rs+': RDWR, 'sr+': RDWR,
+    w: WRONLY | CREAT | TRUNC, 'w+': RDWR | CREAT | TRUNC, a: WRONLY | CREAT | APPEND, 'a+': RDWR | CREAT | APPEND,
+    as: WRONLY | CREAT | APPEND, sa: WRONLY | CREAT | APPEND, 'as+': RDWR | CREAT | APPEND, 'sa+': RDWR | CREAT | APPEND };
+  for (const [name, bits] of [['wx', WRONLY | CREAT | TRUNC], ['wx+', RDWR | CREAT | TRUNC], ['ax', WRONLY | CREAT | APPEND], ['ax+', RDWR | CREAT | APPEND]]) {
+    table[name] = bits | EXCL; table['x' + name.replace('x', '')] = bits | EXCL;
+  }
+  return Object.freeze(table);
+})();
+let PROCESS_UMASK = 0o022;
+function fsOpenFlags(flags){
+  if(flags===undefined||flags===null)flags='r';
+  let bits;
+  if(typeof flags==='number'&&Number.isInteger(flags))bits=flags;
+  else if(typeof flags==='string'&&Object.prototype.hasOwnProperty.call(FS_OPEN_FLAGS,flags))bits=FS_OPEN_FLAGS[flags];
+  else throw nodeCodedError(TypeError,'ERR_INVALID_ARG_VALUE',"The argument 'flags' is invalid. Received "+(typeof UTIL!=='undefined'&&UTIL.inspect?UTIL.inspect(flags):String(flags)));
+  const access=bits&3;
+  return {read:access!==1,write:access!==0,create:!!(bits&64),excl:!!(bits&128),trunc:!!(bits&512)&&access!==0,append:!!(bits&1024),directory:!!(bits&65536)};
+}
+const FS_DEFAULT_WRITE_FLAGS = Object.freeze(fsOpenFlags('w'));
+function fsCreateMode(mode,fallback){
+  let value=mode===undefined||mode===null?fallback:typeof mode==='string'?parseInt(mode,8):Number(mode);
+  if(!Number.isFinite(value))value=fallback;
+  return value&0o7777&~PROCESS_UMASK;
+}
+/* 'file.txt/' names a directory: POSIX refuses it for anything that is not one. */
+function fsTrailingSlash(raw){
+  if(typeof raw==='string')return raw.length>1&&raw.endsWith('/');
+  if(raw instanceof Uint8Array)return raw.length>1&&raw[raw.length-1]===47;
+  return false;
+}
+/* Inode numbers: stable for an entry's lifetime (writes and renames keep it),
+ * distinct across entries, and shared by hard links (one entry object). */
+const FS_INODES = new WeakMap();
+let fsNextIno = 1024;
+function fsInodeOf(entry){if(typeof entry.ino==='number'&&entry.ino>0)return entry.ino;let ino=FS_INODES.get(entry);if(!ino){ino=++fsNextIno;FS_INODES.set(entry,ino);}return ino;}
+/* Hard links share one entry object (see linkSync); writes update it in place. */
+const FS_HARDLINKED = new WeakSet();
+function fsLinkCount(entry){if(!FS_HARDLINKED.has(entry))return 1;let n=0;for(const k in FS)if(FS[k]===entry)n++;return Math.max(1,n);}
+function openSync(p,flags='r',mode){
+  const raw=p;p=resolve(p);const f=fsOpenFlags(flags);const e=FS[p];
+  if(e&&f.create&&f.excl)throw fsError('EEXIST','open',p);
+  if(!e&&!f.create)throw fsError('ENOENT','open',p);
+  if(fsTrailingSlash(raw)&&!(e&&e.d))throw fsError(e?'ENOTDIR':'EISDIR','open',p);
+  if(e?.d){if(f.write)throw fsError('EISDIR','open',p);}
+  else{
+    if(f.directory)throw fsError('ENOTDIR','open',p);
+    if(!e){writeFileSync(p,'');FS[p].mode=fsCreateMode(mode,0o666);}
+    else if(f.trunc)writeFileSync(p,'');
+  }
+  const fd=nextFd++;
+  FS_FDS.set(fd,{path:p,pos:0,flags:typeof flags==='number'?flags:(flags||'r'),dir:!!FS[p]?.d,read:f.read,write:f.write,append:f.append});
+  return fd;
+}
+function fdEntry(fd,syscall='fstat'){const x=FS_FDS.get(fd);if(!x)throw fsError('EBADF',syscall);return x;}
 function closeSync(fd){if(typeof fd!=='number')throw nodeArgTypeError('fd','of type number',fd);if(!FS_FDS.has(fd))throw fsError('EBADF','close');FS_FDS.delete(fd);}
-function readSync(fd,buffer,offset=0,length=buffer.length-offset,position=null){const x=fdEntry(fd),data=readFileSync(x.path),pos=position===null?x.pos:position,n=Math.max(0,Math.min(length,data.length-pos));buffer.set(data.subarray(pos,pos+n),offset);if(position===null)x.pos+=n;return n;}
-function writeSync(fd,data,a,b,c){let bytes,offset=0,length,position=null;if(typeof data==='string'){position=typeof a==='number'?a:null;bytes=Buffer.from(data,typeof b==='string'?b:'utf8');length=bytes.length;}else{bytes=Buffer.from(data);offset=Number(a)||0;length=Number.isFinite(b)?b:bytes.length-offset;position=typeof c==='number'?c:null;bytes=bytes.subarray(offset,offset+length);}if(fd===1||fd===2){writeFileSync(fd,bytes);return bytes.length;}const x=fdEntry(fd);const old=readFileSync(x.path),pos=position===null?x.pos:position,outbuf=Buffer.alloc(Math.max(old.length,pos+bytes.length));outbuf.set(old);outbuf.set(bytes,pos);writeFileSync(x.path,outbuf);if(position===null)x.pos=pos+bytes.length;return bytes.length;}
+function readSync(fd,buffer,offset=0,length=buffer.length-offset,position=null){
+  if(offset!==null&&typeof offset==='object'&&!ArrayBuffer.isView(offset)){const o=offset;offset=o.offset??0;length=o.length??(buffer.length-offset);position=o.position??null;}
+  const x=fdEntry(fd,'read');if(x.read===false)throw fsError('EBADF','read');if(x.dir)throw fsError('EISDIR','read');
+  const data=readFileSync(x.path),pos=position===null||position===undefined||Number(position)<0?x.pos:Number(position),n=Math.max(0,Math.min(length,data.length-pos));
+  buffer.set(data.subarray(pos,pos+n),offset);if(position===null||position===undefined||Number(position)<0)x.pos+=n;return n;
+}
+function writeSync(fd,data,a,b,c){
+  let bytes,offset=0,length,position=null;
+  if(typeof data==='string'){position=typeof a==='number'?a:null;bytes=Buffer.from(data,typeof b==='string'?b:'utf8');length=bytes.length;}
+  else{bytes=Buffer.from(data);offset=Number(a)||0;length=Number.isFinite(b)?b:bytes.length-offset;position=typeof c==='number'?c:null;bytes=bytes.subarray(offset,offset+length);}
+  if(fd===1||fd===2){writeFileSync(fd,bytes);return bytes.length;}
+  const x=fdEntry(fd,'write');if(x.write===false)throw fsError('EBADF','write');
+  const old=readFileSync(x.path);
+  // O_APPEND: every write lands at the current end, whatever position says.
+  const pos=x.append?old.length:position===null?x.pos:position;
+  const outbuf=Buffer.alloc(Math.max(old.length,pos+bytes.length));outbuf.set(old);outbuf.set(bytes,pos);
+  writeFileSync(x.path,outbuf);
+  if(x.append||position===null)x.pos=pos+bytes.length;
+  return bytes.length;
+}
 function watchFs(p,options,callback){if(typeof options==='function'){callback=options;options={};}const w=new EventEmitter();w.entrySeq=entrySeq;w.path=resolve(p);w.recursive=!!(options&&options.recursive);w.callback=callback;w.closed=false;w.close=()=>{w.closed=true;fsWatchers.delete(w);};w.ref=()=>w;w.unref=()=>w;fsWatchers.add(w);return w;}
 function watchFile(p,options,listener){if(typeof options==='function'){listener=options;options={};}p=resolve(p);let curr;try{curr=statOf(p);}catch(e){curr={size:0,mtimeMs:0};}const item={listener,prev:curr,entrySeq};if(!fsWatchFile.has(p))fsWatchFile.set(p,new Set());fsWatchFile.get(p).add(item);return item;}
 function unwatchFile(p,listener){p=resolve(p);const s=fsWatchFile.get(p);if(!s)return;for(const x of [...s])if(!listener||x.listener===listener)s.delete(x);if(!s.size)fsWatchFile.delete(p);}
@@ -2214,13 +2462,14 @@ function resolveSymlinkTarget(p, entry, seen = new Set()){
   return cur;
 }
 function statOf(p){
-  p=resolve(p);p=wasmCompanion(p)||p;let e=FS[p];if(!e)throw fsError('ENOENT','stat',p);
+  const raw=p;p=resolve(p);p=wasmCompanion(p)||p;let e=FS[p];if(!e)throw fsError('ENOENT','stat',p);
   if(typeof e.link==='string'){const resolved=resolveSymlinkTarget(p,e);if(!resolved)throw fsError('ENOENT','stat',p);e=FS[resolved];}
+  if(!e.d&&fsTrailingSlash(raw))throw fsError('ENOTDIR','stat',p);
   const perm=typeof e.mode==='number'?(e.mode&0o7777):(e.d?0o755:0o644);
   const mtime=e.m||Date.now(), atime=typeof e.a==='number'?e.a:mtime, birth=typeof e.b=== 'number'?e.b:mtime;
   const size=e.d?0:(typeof e.c==='string'?te.encode(e.c).length:e.c.length),mode=(e.d?0o40000:(e.socket?0o140000:0o100000))|perm;
   // stat() follows the link; statL() below reports the link itself.
-  return {dev:0,ino:e.ino||0,mode,nlink:1,uid:typeof e.uid==='number'?e.uid:0,gid:typeof e.gid==='number'?e.gid:0,rdev:0,size,blksize:4096,blocks:Math.ceil(size/512),
+  return {dev:0,ino:fsInodeOf(e),mode,nlink:fsLinkCount(e),uid:typeof e.uid==='number'?e.uid:1000,gid:typeof e.gid==='number'?e.gid:1000,rdev:0,size,blksize:4096,blocks:Math.ceil(size/512),
     atime:new Date(atime),atimeMs:atime,mtime:new Date(mtime),mtimeMs:mtime,ctime:new Date(mtime),ctimeMs:mtime,birthtime:new Date(birth),birthtimeMs:birth,
     isFile:()=>!e.d&&!e.socket,isDirectory:()=>!!e.d,isBlockDevice:()=>false,isCharacterDevice:()=>false,isSymbolicLink:()=>false,isFIFO:()=>false,isSocket:()=>!!e.socket};
 }
@@ -2232,10 +2481,11 @@ function statL(p){
   const target=resolve(p);
   const entry=FS[target];
   if(!entry)throw fsError('ENOENT','lstat',target);
+  if(!entry.d&&typeof entry.link!=='string'&&fsTrailingSlash(p))throw fsError('ENOTDIR','lstat',target);
   if(typeof entry.link==='string'){
     const mtime=entry.m||Date.now(),atime=typeof entry.a==='number'?entry.a:mtime,birth=typeof entry.b==='number'?entry.b:mtime;
     const perm=typeof entry.mode==='number'?(entry.mode&0o7777):0o777,size=te.encode(entry.link).length;
-    return {dev:0,ino:entry.ino||0,mode:0o120000|perm,nlink:1,uid:typeof entry.uid==='number'?entry.uid:0,gid:typeof entry.gid==='number'?entry.gid:0,rdev:0,size,blksize:4096,blocks:Math.ceil(size/512),
+    return {dev:0,ino:fsInodeOf(entry),mode:0o120000|perm,nlink:1,uid:typeof entry.uid==='number'?entry.uid:1000,gid:typeof entry.gid==='number'?entry.gid:1000,rdev:0,size,blksize:4096,blocks:Math.ceil(size/512),
       atime:new Date(atime),atimeMs:atime,mtime:new Date(mtime),mtimeMs:mtime,ctime:new Date(mtime),ctimeMs:mtime,birthtime:new Date(birth),birthtimeMs:birth,
       isFile:()=>false,isDirectory:()=>false,isBlockDevice:()=>false,isCharacterDevice:()=>false,isSymbolicLink:()=>true,isFIFO:()=>false,isSocket:()=>false};
   }
@@ -2251,8 +2501,20 @@ function readFileSync(p, opt){
     return encoding ? text : Buffer.from(text);
   }
   if (p === 1 || p === 2) throw fsError('EBADF', 'read', String(p));
+  const raw = p;
   p = resolve(p); let e = FS[p];
+  /* A flag other than 'r' opens the file the way open(2) would first:
+   * 'a+' creates a missing file, 'w+' truncates, 'wx' refuses an existing one. */
+  const flag = opt && typeof opt === 'object' ? opt.flag : undefined;
+  if (flag !== undefined && flag !== null && flag !== 'r') {
+    const f = fsOpenFlags(flag);
+    if (e && f.create && f.excl) throw fsError('EEXIST', 'open', p);
+    if (!e && f.create) { writeFileSync(p, ''); e = FS[p]; }
+    else if (e && f.trunc && !e.d) { writeFileSync(p, ''); e = FS[p]; }
+    if (e && !f.read) throw fsError('EBADF', 'read');
+  }
   if (!e) throw fsError('ENOENT','open',p);
+  if (!e.d && typeof e.link !== 'string' && fsTrailingSlash(raw)) throw fsError('ENOTDIR', 'open', p);
   if (typeof e.link === 'string') {
     const resolved = resolveSymlinkTarget(p, e);
     if (!resolved) throw fsError('ENOENT', 'open', p);
@@ -2380,10 +2642,27 @@ function writeFileSync(p,data,options){
     return;
   }
   if (p === 0) throw fsError('EBADF', 'write', '0');
-  p=resolve(p);if(FS[p]?.d)throw fsError('EISDIR','open',p);
+  const raw=p;p=resolve(p);
+  const opts=typeof options==='string'?{encoding:options}:(options&&typeof options==='object'?options:{});
+  const f=opts.flag===undefined||opts.flag===null||opts.flag==='w'?FS_DEFAULT_WRITE_FLAGS:fsOpenFlags(opts.flag);
+  const prev=FS[p];
+  if(prev?.d||fsTrailingSlash(raw))throw fsError('EISDIR','open',p);
   if(!FS[dirname(p)]?.d){let up=dirname(p);while(up!=='/'&&!FS[up])up=dirname(up);throw fsError(FS[up]&&!FS[up].d?'ENOTDIR':'ENOENT','open',p);}
-  const encoding=typeof options==='string'?options:options?.encoding;
-  const content=typeof data==='string'&&(!encoding||/^utf-?8$/i.test(encoding))?packTextContent(data):typeof data==='string'?Buffer.from(data,encoding):Buffer.from(data);
+  if(prev&&f.create&&f.excl)throw fsError('EEXIST','open',p);
+  if(!prev&&!f.create)throw fsError('ENOENT','open',p);
+  if(!f.write)throw fsError('EBADF','write');
+  const encoding=opts.encoding;
+  let content=typeof data==='string'&&(!encoding||/^utf-?8$/i.test(encoding))?packTextContent(data):typeof data==='string'?Buffer.from(data,encoding):Buffer.from(data);
+  /* 'a' appends; 'r+' overwrites the start and keeps the rest (no O_TRUNC). */
+  if(prev&&(f.append||!f.trunc)){
+    const before=unpackFileData(prev.c);
+    if(f.append&&typeof before==='string'&&typeof content==='string')content=before+content;
+    else{
+      const head=Buffer.from(before),add=Buffer.from(typeof content==='string'?te.encode(content):content);
+      if(f.append)content=Buffer.concat([head,add]);
+      else{const merged=Buffer.alloc(Math.max(head.length,add.length));merged.set(head);merged.set(add,0);content=merged;}
+    }
+  }
   const entry={c:content,m:Date.now()};const size=contentSize(entry);
   if(size>LIMITS.perFile){const e=new Error(quotaMessage('Virtual file is larger than the per-file limit'));e.code='ENOSPC';e.errno=-28;e.syscall='write';e.path=p;throw e;}
   if(!p.startsWith('/.webnoder/')){
@@ -2395,11 +2674,25 @@ function writeFileSync(p,data,options){
       throw e;
     }
   }
-  const prev = FS[p];
-  FS[p]=entry;mark(p);
+  const prevSize = contentSize(prev);
+  if(prev&&FS_HARDLINKED.has(prev)){
+    /* A hard-linked entry is shared by every name: update it in place so all
+     * of them see the write, and mark each name for persistence. */
+    prev.c=entry.c;prev.m=entry.m;
+    for(const k in FS)if(FS[k]===prev&&k!==p)mark(k);
+    mark(p);
+  }else{
+    /* Overwriting keeps what belongs to the file rather than to its bytes:
+     * permissions, owner, birth time and inode (chmod +x survives a rewrite). */
+    if(prev){
+      for(const key of ['mode','uid','gid','b','ino'])if(prev[key]!==undefined)entry[key]=prev[key];
+      const ino=FS_INODES.get(prev);if(ino)FS_INODES.set(entry,ino);
+    }else if(opts.mode!==undefined&&opts.mode!==null)entry.mode=fsCreateMode(opts.mode,0o666);
+    FS[p]=entry;mark(p);
+  }
   if(!p.startsWith('/.webnoder/')){
     // Maintain the incremental accounting cache (see workspaceUsage).
-    if(prev){ wsBytes += size - contentSize(prev); }
+    if(prev){ wsBytes += size - prevSize; }
     else { wsBytes += size; wsEntries++; }
     wsDirty = false;
   }
@@ -2439,9 +2732,12 @@ function readdirSync(p,opt){
   return names;
 }
 function rmrf(p){p=resolve(p);for(const k of Object.keys(FS))if(k===p||k.startsWith(p+'/')){delete FS[k];mark(k);}invalidateWsUsage();}
-function mkdirSync(p,opt={}){p=resolve(p);if(FS[p]){if(opt&&opt.recursive&&FS[p].d)return undefined;throw fsError('EEXIST','mkdir',p);}const par=dirname(p);if(!FS[par]||!FS[par].d){if(opt&&opt.recursive){/* Node returns the first directory it had to create, undefined if none. */const missing=[];let cur='';for(const part of p.split('/').filter(Boolean)){cur+='/'+part;if(!FS[cur])missing.push(cur);}mkdirp(p);return missing[0];}throw fsError(FS[par]?'ENOTDIR':'ENOENT','mkdir',p);}FS[p]={d:true,m:Date.now(),mode:0o755};mark(p);if(!p.startsWith('/.webnoder/'))wsEntries++;return undefined;}
+function mkdirSync(p,opt={}){if(typeof opt==='number'||typeof opt==='string')opt={mode:opt};p=resolve(p);const dirMode=fsCreateMode(opt&&opt.mode,0o777);if(FS[p]){if(opt&&opt.recursive&&FS[p].d)return undefined;throw fsError('EEXIST','mkdir',p);}const par=dirname(p);if(!FS[par]||!FS[par].d){if(opt&&opt.recursive){/* Node returns the first directory it had to create, undefined if none. */const missing=[];let cur='';for(const part of p.split('/').filter(Boolean)){cur+='/'+part;if(!FS[cur])missing.push(cur);}mkdirp(p);for(const dir of missing)if(FS[dir])FS[dir].mode=dirMode;return missing[0];}throw fsError(FS[par]?'ENOTDIR':'ENOENT','mkdir',p);}FS[p]={d:true,m:Date.now(),mode:dirMode};mark(p);if(!p.startsWith('/.webnoder/'))wsEntries++;return undefined;}
 function unlinkSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','unlink',p);if(FS[p].d&&typeof FS[p].link!=='string')throw fsError('EISDIR','unlink',p);delete FS[p];mark(p);invalidateWsUsage();}
-function rmdirSync(p){p=resolve(p);if(!FS[p])throw fsError('ENOENT','rmdir',p);if(!FS[p].d)throw fsError('ENOTDIR','rmdir',p);if(readdirSync(p).length)throw fsError('ENOTEMPTY','rmdir',p);delete FS[p];mark(p);invalidateWsUsage();}
+function rmdirSync(p,opt){p=resolve(p);
+  /* { recursive: true } is deprecated in Node 22 but still removes the tree. */
+  if(opt&&opt.recursive){if(!FS[p])throw fsError('ENOENT','lstat',p);if(!FS[p].d)throw fsError('ENOTDIR','rmdir',p);if(typeof processObj!=='undefined'&&!rmdirSync.warned){rmdirSync.warned=true;processObj.emitWarning?.('In future versions of Node.js, fs.rmdir(path, { recursive: true }) will be removed. Use fs.rm(path, { recursive: true }) instead','DeprecationWarning','DEP0147');}rmrf(p);return;}
+  if(!FS[p])throw fsError('ENOENT','rmdir',p);if(!FS[p].d)throw fsError('ENOTDIR','rmdir',p);if(readdirSync(p).length)throw fsError('ENOTEMPTY','rmdir',p);delete FS[p];mark(p);invalidateWsUsage();}
 function rmSync(p,opt={}){p=resolve(p);opt=opt||{};if(!FS[p]){if(opt.force)return;throw fsError('ENOENT','lstat',p);}if(FS[p].d&&typeof FS[p].link!=='string'&&!opt.recursive)throw new SystemError('ERR_FS_EISDIR','Path is a directory',{code:'EISDIR',message:'is a directory',path:p,syscall:'rm',errno:21});rmrf(p);}
 const realpathSyncFn=p=>{
   const start=resolve(p);
@@ -2455,10 +2751,11 @@ const realpathSyncFn=p=>{
   return start;
 };
 const FSMOD = {
-  readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync:p=>{p=resolve(p);const e=FS[p];if(!e)return !!wasmCompanion(p);if(typeof e.link==='string'){try{return Boolean(resolveSymlinkTarget(p,e));}catch{return false;}}return true;},
-  openSync,closeSync,readSync,writeSync,fstatSync:fd=>statOf(fdEntry(fd).path),ftruncateSync:(fd,len=0)=>{const x=fdEntry(fd),b=readFileSync(x.path),n=Buffer.alloc(len);n.set(b.subarray(0,len));writeFileSync(x.path,n);},
+  readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync:p=>{if(typeof p!=='string'&&!(p instanceof Uint8Array)&&!(p instanceof URL))return false;if(p===''||(p instanceof Uint8Array&&!p.length))return false;const raw=p;try{p=resolve(p);}catch{return false;}const e=FS[p];if(!e)return !!wasmCompanion(p);if(!e.d&&typeof e.link!=='string'&&fsTrailingSlash(raw))return false;if(typeof e.link==='string'){try{return Boolean(resolveSymlinkTarget(p,e));}catch{return false;}}return true;},
+  openSync,closeSync,readSync,writeSync,fstatSync:fd=>statOf(fdEntry(fd,'fstat').path),ftruncateSync:(fd,len=0)=>{const x=fdEntry(fd,'ftruncate'),b=readFileSync(x.path),n=Buffer.alloc(len);n.set(b.subarray(0,len));writeFileSync(x.path,n);},
   statSync:(p,o)=>statOrUndefined(statOf,p,o), lstatSync:(p,o)=>statOrUndefined(statL,p,o), unlinkSync, rmSync, rmdirSync,
-  appendFileSync:(p,d)=>{const old=FSMOD.existsSync(p)?readFileSync(p):'';if(ArrayBuffer.isView(old)||ArrayBuffer.isView(d))writeFileSync(p,Buffer.concat([Buffer.from(old),Buffer.from(d)]));else writeFileSync(p,String(old)+String(d));},
+  // Node: options are an encoding or { encoding, mode, flag = 'a' }.
+  appendFileSync:(p,d,options)=>{const opts=typeof options==='string'?{encoding:options}:{...(options&&typeof options==='object'?options:{})};if(opts.flag===undefined||opts.flag===null)opts.flag='a';if(typeof p==='number'){writeSync(p,typeof d==='string'?d:Buffer.from(d));return;}writeFileSync(p,typeof d==='string'||ArrayBuffer.isView(d)?d:String(d),opts);},
   copyFileSync:(a,b,mode=0)=>{const from=resolve(a),to=resolve(b);if((Number(mode)&1)&&FS[to])throw fsError('EEXIST','copyfile',from,to);let data;try{data=readFileSync(a);}catch(error){if(error&&(error.code==='ENOENT'||error.code==='EISDIR'))throw fsError(error.code,'copyfile',from,to);throw error;}writeFileSync(b,data);const src=FS[from],dst=FS[to];if(src&&dst&&typeof src.mode==='number')dst.mode=src.mode;},
   renameSync:(a,b)=>{a=resolve(a);b=resolve(b);
     /* POSIX rename(2), as Node exposes it: an existing destination file is
@@ -2538,6 +2835,49 @@ function shellStreamIsTerminal(kind) {
  * in the same drain, before any promise job. */
 var NEXT_TICKS = [];
 var nextTickDraining = false, nextTickDrainQueued = false;
+/* process.stdout and process.stderr are real stream.Writable instances, as in
+ * Node (NTF-181): `instanceof Writable`, write callbacks, once/removeListener,
+ * 'drain', pipe() targets, fd, end()/'finish'. A write is handed over at once,
+ * as Node's synchronous TTY/pipe stdio does, so nothing sits in a queue when a
+ * program calls process.exit(). `deliver(chunk, encoding, callback, text)`
+ * forwards one validated chunk and returns write()'s result; `text()` decodes
+ * it, keeping a UTF-8 character that is split across Buffer writes intact. */
+function createStdioWritable(kind, deliver, { isTTY, highWaterMark = 16384, flush } = {}) {
+  const stream = new Writable({ decodeStrings: false, highWaterMark, final: done => { Promise.resolve(flush ? flush() : undefined).then(() => done(), () => done()); } });
+  const decoder = new TextDecoder();
+  const text = (chunk, encoding) => {
+    if (typeof chunk === 'string' && encoding && encoding !== 'buffer' && bufferEncodingOf(encoding) !== 'utf8') chunk = Buffer.from(chunk, encoding);
+    return typeof chunk === 'string' ? decoder.decode() + chunk : decoder.decode(chunk, { stream: true });
+  };
+  stream.fd = kind === 'stdout' ? 1 : 2;
+  stream._type = 'tty'; stream._isStdio = true;
+  let assigned;
+  Object.defineProperty(stream, 'isTTY', { get: () => assigned !== undefined ? assigned : isTTY ? isTTY() : undefined, set: value => { assigned = value; }, enumerable: true, configurable: true });
+  // The TTY surface reporters and spinners use (mocha, vite build, ora).
+  stream.columns = 80; stream.rows = 24;
+  stream.getWindowSize = () => [stream.columns, stream.rows]; stream.hasColors = () => true; stream.getColorDepth = () => 8;
+  stream.clearLine = (dir, callback) => stream.write(dir === 1 ? '\u001b[1K' : dir === -1 ? '\u001b[2K\r' : '\u001b[2K', callback);
+  stream.cursorTo = (x, y, callback) => { if (typeof y === 'function') { callback = y; y = undefined; } return stream.write(typeof y === 'number' ? '\u001b[' + (Number(y) + 1) + ';' + (Number(x) + 1) + 'H' : '\u001b[' + (Number(x) + 1) + 'G', callback); };
+  stream.moveCursor = (dx, dy, callback) => { let seq = ''; if (Number(dx)) seq += Number(dx) > 0 ? '\u001b[' + Number(dx) + 'C' : '\u001b[' + (-Number(dx)) + 'D'; if (Number(dy)) seq += Number(dy) > 0 ? '\u001b[' + Number(dy) + 'B' : '\u001b[' + (-Number(dy)) + 'A'; return stream.write(seq, callback); };
+  stream.write = (chunk, encoding, callback) => {
+    if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
+    /* Write-after-end is reported asynchronously (callback, or 'error' when
+     * someone listens), never thrown: a leftover spinner interval (ora in
+     * next build) would otherwise fail on every tick after end(). */
+    if (stream.writableEnded) { const error = virtualError('ERR_STREAM_WRITE_AFTER_END', 'write after end'); queueMicrotask(() => { if (typeof callback === 'function') callback(error); else if (stream.listenerCount('error')) stream.emit('error', error); }); return false; }
+    if (chunk === null) throw nodeCodedError(TypeError, 'ERR_STREAM_NULL_VALUES', 'May not write null values to stream');
+    if (typeof chunk !== 'string' && !ArrayBuffer.isView(chunk)) throw nodeArgTypeError('chunk', 'of type string or an instance of Buffer, TypedArray, or DataView', chunk);
+    if (typeof chunk === 'string' && encoding !== undefined && encoding !== null && encoding !== '' && !bufferEncodingOf(encoding)) throw unknownEncodingError(encoding);
+    if (ArrayBuffer.isView(chunk) && !(chunk instanceof Uint8Array)) chunk = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    return deliver(chunk, encoding, typeof callback === 'function' ? callback : null, text);
+  };
+  // Like Node's stdio, destroy() does not close the terminal: the stream stays usable.
+  stream.destroy = (error, callback) => {
+    queueMicrotask(() => { if (typeof callback === 'function') callback(error || null); else if (error && stream.listenerCount('error')) stream.emit('error', error); });
+    return stream;
+  };
+  return stream;
+}
 function queueNextTick(callback, ...args) {
   if (typeof callback !== 'function') throw nodeArgTypeError('callback', 'of type function', callback);
   // The AsyncLocalStorage context of the scheduling code, as in Node.
@@ -2572,17 +2912,14 @@ const processObj = {
   cwd:()=>CWD, chdir:p=>{if(typeof p!=='string')throw nodeArgTypeError('directory','of type string',p);const next=resolve(p);if(!FS[next]?.d)throw fsError(FS[next]?'ENOTDIR':'ENOENT','chdir',CWD,next);CWD=next;processObj.env.PWD=CWD;}, exit:(c)=>{ const virtualWorker=currentVirtualWorker(); if(virtualWorker){ /* An in-realm worker_threads Worker (degraded mode) ends only itself, like a real thread: the main program's status is untouched. */ const workerCode=c===undefined||c===null?(Number(virtualWorker._processExitCode)||0):(Number(c)||0); virtualWorker._requestExit(workerCode); throw {__exit:workerCode,__virtualWorker:true}; } if(c===undefined||c===null) c=processObj.exitCode; /* Node records the status; async callers throw the sentinel past awaits, so the shell reads exitCode after the entry settles instead of catching it synchronously. */ processObj.exitCode=Number(c)||0; processExitRequested=true; /* The dying entry never consumes its in-flight wasm service calls. */ globalThis.__webnoderEsbuildJobs=0; throw {__exit:c||0}; }, abort:()=>{throw new Error('process.abort is disabled in the browser runtime');},
   getBuiltinModule:id=>CORE[String(id).replace(/^node:/,'')]||undefined,setSourceMapsEnabled:()=>{},getActiveResourcesInfo:()=>[...SERVERS.keys()].map(p=>'HTTPServer'),_getActiveHandles:()=>[...SERVERS.values(),...NET_SERVERS.values()],_getActiveRequests:()=>[],resourceUsage:()=>({userCPUTime:0,systemCPUTime:0,maxRSS:50000,sharedMemorySize:0,unsharedDataSize:0,unsharedStackSize:0,minorPageFault:0,majorPageFault:0,swappedOut:0,fsRead:0,fsWrite:0,ipcSent:0,ipcReceived:0,signalsCount:0,voluntaryContextSwitches:0,involuntaryContextSwitches:0}),
   nextTick:queueNextTick, hrtime:Object.assign((p)=>{ const t=performance.now()*1e6; if(p){const d=t-(p[0]*1e9+p[1]); return [Math.floor(d/1e9), d%1e9];} return [Math.floor(t/1e9), t%1e9]; },{bigint:()=>BigInt(Math.round(performance.now()*1e6))}),
-  uptime:()=>performance.now()/1000, memoryUsage:()=>({rss:5e7,heapTotal:3e7,heapUsed:2e7,external:1e6}),
-  stdout:{ write:(s)=>{ out(s); return true; }, get isTTY(){ return this._isTTY !== undefined ? this._isTTY : shellStreamIsTerminal('stdout'); }, set isTTY(v){ this._isTTY = v; }, columns:80, rows:24, getWindowSize:()=>[80,24], hasColors:()=>true, getColorDepth:()=>8,
-    /* TTY cursor control: vite's build progress, ora and other spinners call
-     * these because isTTY is true. */
-    clearLine(dir){ out(dir===1?'\u001b[1K':dir===-1?'\u001b[2K\r':'\u001b[2K'); return true; }, cursorTo(x){ out('\u001b['+(Number(x)+1)+'G'); return true; }, moveCursor(dx,dy){ if(Number(dx)) out(Number(dx)>0?'\u001b['+Number(dx)+'C':'\u001b['+(-Number(dx))+'D'); if(Number(dy)) out(Number(dy)>0?'\u001b['+Number(dy)+'B':'\u001b['+(-Number(dy))+'A'); return true; },
-    on(){}, end(){} },
-  stderr:{ write:(s)=>{ errOut(s); return true; }, get isTTY(){ return this._isTTY !== undefined ? this._isTTY : shellStreamIsTerminal('stderr'); }, set isTTY(v){ this._isTTY = v; }, columns:80, rows:24, getWindowSize:()=>[80,24], hasColors:()=>true, getColorDepth:()=>8, on(){}, end(){} },
+  uptime:()=>performance.now()/1000, memoryUsage:Object.assign(()=>({rss:5e7,heapTotal:3e7,heapUsed:2e7,external:1e6,arrayBuffers:0}),{rss:()=>5e7}),
+  stdout:createStdioWritable('stdout',(chunk,encoding,callback,text)=>{out(text(chunk,encoding));if(callback)queueNextTick(callback,null);return true;},{isTTY:()=>shellStreamIsTerminal('stdout')}),
+  stderr:createStdioWritable('stderr',(chunk,encoding,callback,text)=>{errOut(text(chunk,encoding));if(callback)queueNextTick(callback,null);return true;},{isTTY:()=>shellStreamIsTerminal('stderr')}),
   stdin:new Readable(), on:(...a)=>{processEvents.on(...a);return processObj;}, once:(...a)=>{processEvents.once(...a);return processObj;}, off:(...a)=>{processEvents.off(...a);return processObj;}, emit:(...a)=>processEvents.emit(...a),
-  removeListener:(...a)=>{processEvents.off(...a);return processObj;}, emitWarning(w){const e=w instanceof Error?w:new Error(String(w));e.name='Warning';processEvents.emit('warning',e);}, setMaxListeners(n){processEvents.setMaxListeners(n);}, addListener:(...a)=>{processEvents.on(...a);return processObj;}, prependListener:(...a)=>{processEvents.prependListener(...a);return processObj;}, prependOnceListener:(...a)=>{processEvents.prependOnceListener(...a);return processObj;}, listenerCount:(...a)=>processEvents.listenerCount(...a), listeners:(...a)=>processEvents.listeners(...a), rawListeners:(...a)=>processEvents.rawListeners(...a), eventNames:()=>processEvents.eventNames(), removeAllListeners:(...a)=>{processEvents.removeAllListeners(...a);return processObj;}, getMaxListeners:()=>processEvents.getMaxListeners(),  umask:()=>0, binding(name){if(name==='natives')return Object.fromEntries(Object.keys(CORE).map(k=>[k,'/* browser runtime shim */']));if(name==='buffer')return{kMaxLength:0x7fffffff,kStringMaxLength:0x1fffffe8};if(name==='constants')return{os:{signals:{SIGTERM:15,SIGINT:2}}};const e=new Error('process.binding("'+name+'") is unavailable in the browser runtime');e.code='ERR_UNKNOWN_BUILTIN_MODULE';throw e;}, send:null,
+  removeListener:(...a)=>{processEvents.off(...a);return processObj;}, emitWarning(w){const e=w instanceof Error?w:new Error(String(w));e.name='Warning';processEvents.emit('warning',e);}, setMaxListeners(n){processEvents.setMaxListeners(n);}, addListener:(...a)=>{processEvents.on(...a);return processObj;}, prependListener:(...a)=>{processEvents.prependListener(...a);return processObj;}, prependOnceListener:(...a)=>{processEvents.prependOnceListener(...a);return processObj;}, listenerCount:(...a)=>processEvents.listenerCount(...a), listeners:(...a)=>processEvents.listeners(...a), rawListeners:(...a)=>processEvents.rawListeners(...a), eventNames:()=>processEvents.eventNames(), removeAllListeners:(...a)=>{processEvents.removeAllListeners(...a);return processObj;}, getMaxListeners:()=>processEvents.getMaxListeners(),  umask(mask){/* The mask new files and directories are created with (fs mode options). */const old=PROCESS_UMASK;if(mask!==undefined){const value=typeof mask==='string'?parseInt(mask,8):Number(mask);if(!Number.isInteger(value)||value<0)throw nodeCodedError(TypeError,'ERR_INVALID_ARG_VALUE',"The argument 'mask' must be a 32-bit unsigned integer or an octal string. Received "+UTIL.inspect(mask));PROCESS_UMASK=value&0o777;}return old;}, binding(name){if(name==='natives')return Object.fromEntries(Object.keys(CORE).map(k=>[k,'/* browser runtime shim */']));if(name==='buffer')return{kMaxLength:0x7fffffff,kStringMaxLength:0x1fffffe8};if(name==='constants')return{os:{signals:{SIGTERM:15,SIGINT:2}}};const e=new Error('process.binding("'+name+'") is unavailable in the browser runtime');e.code='ERR_UNKNOWN_BUILTIN_MODULE';throw e;}, send:null,
   dlopen:(mod,file)=>{const f=String(file),wasm=f.endsWith('.wasm')?f:wasmCompanion(f);if(wasm){mod.exports=loadWasmModule(wasm);return;}const js=loadNativeFallback(f);if(js){mod.exports=js;return;}const e=new Error("Cannot load native addon '"+file+"' in a browser. Compile it to WebAssembly and provide a matching .wasm companion, or install/map a JS-only build.");e.code='ENOSYS';throw e;},
 };
+processObj.stdin.fd = 0;
 /* process.env stores strings, exactly like Node: `process.env.PORT = 3000` must
  * read back as '3000' and assigning undefined yields 'undefined'. A plain object
  * silently kept the raw value, so `process.env.FLAG === 'true'` and
@@ -3253,6 +3590,11 @@ HTTP.globalAgent = new HTTP.Agent();
     const reported = typeof navigator !== 'undefined' && navigator && Number(navigator.hardwareConcurrency);
     return Number.isFinite(reported) && reported > 0 ? Math.min(256, reported) : 4;
   };
+  /* The one identity every API reports (NTF-054): os.userInfo(), the os
+   * uid/gid helpers and process.getuid() & co. agree on an ordinary user, so
+   * tools that refuse or change behaviour as root (npm, pip-style installers)
+   * see the same answer on every path. The home is / like process.env.HOME. */
+  const RUNTIME_USER = Object.freeze({ uid: 1000, gid: 1000, username: 'webnoder', homedir: '/', shell: '/bin/sh' });
   const OS = {
     EOL: '\n',
     devNull: '/dev/null',
@@ -3261,7 +3603,8 @@ HTTP.globalAgent = new HTTP.Agent();
     arch: () => 'x64',
     endianness: () => 'LE',
     release: () => '6.0-webnoder',
-    homedir: () => '/',
+    // Node reads $HOME first and falls back to the passwd entry.
+    homedir: () => { const home = typeof processObj !== 'undefined' && processObj.env && processObj.env.HOME; return home ? String(home) : RUNTIME_USER.homedir; },
     tmpdir: () => '/tmp',
     hostname: () => 'webnoder',
     cpus: () => Array.from({length: cpuCount()}, () => ({
@@ -3272,7 +3615,13 @@ HTTP.globalAgent = new HTTP.Agent();
     freemem: () => 4 * 2 ** 30,
     uptime: () => performance.now() / 1000,
     networkInterfaces: () => ({ lo: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8' }] }),
-    userInfo: () => ({ username: 'webnoder', homedir: '/', uid: 0, gid: 0 }),
+    userInfo: (options) => {
+      if (options !== undefined && (options === null || typeof options !== 'object')) throw nodeArgTypeError('options', 'of type object', options);
+      const encoding = options && options.encoding;
+      if (encoding !== undefined && encoding !== null && encoding !== 'buffer' && !Buffer.isEncoding(encoding)) throw unknownEncodingError(encoding);
+      const text = value => encoding === 'buffer' ? Buffer.from(value) : value;
+      return { uid: RUNTIME_USER.uid, gid: RUNTIME_USER.gid, username: text(RUNTIME_USER.username), homedir: text(RUNTIME_USER.homedir), shell: text(RUNTIME_USER.shell) };
+    },
     availableParallelism: () => cpuCount(),
     cpuUsage: (previous = {}) => {
       const cpus = OS.cpus();
@@ -3288,12 +3637,12 @@ HTTP.globalAgent = new HTTP.Agent();
       const sigNum = { SIGTERM: 15, SIGINT: 2, SIGHUP: 1, SIGQUIT: 3, SIGKILL: 9 }[sig] || 15;
       return true;
     },
-    getgroups: () => [0],
+    getgroups: () => [RUNTIME_USER.gid],
     setgroups: () => {},
-    getegid: () => 0,
-    geteuid: () => 0,
-    getgid: () => 0,
-    getuid: () => 0,
+    getegid: () => RUNTIME_USER.gid,
+    geteuid: () => RUNTIME_USER.uid,
+    getgid: () => RUNTIME_USER.gid,
+    getuid: () => RUNTIME_USER.uid,
     getunmaskedUmask: () => 0,
     setunmaskedUmask: (mask) => { return 0; },
     constants: {
@@ -3811,7 +4160,14 @@ function inspectFormatRaw(ctx, value, recurseTimes, typedArray) {
       extraKeys = ['byteLength', 'byteOffset', 'buffer'];
     } else if (value instanceof Promise) {
       braces[0] = inspectPrefix(constructor, tag, 'Promise') + '{';
-      formatter = c => [c.stylize('<pending>', 'special')];
+      formatter = (c, promise, recurseTimes) => {
+        const state = promiseState(promise);
+        if (!state || !state.state) return [c.stylize('<pending>', 'special')];
+        c.indentationLvl += 2;
+        const text = inspectFormatValue(c, state.value, recurseTimes);
+        c.indentationLvl -= 2;
+        return [state.state === 'rejected' ? c.stylize('<rejected>', 'special') + ' ' + text : text];
+      };
     } else if (value instanceof WeakSet) {
       braces[0] = inspectPrefix(constructor, tag, 'WeakSet') + '{';
       formatter = c => [c.stylize('<items unknown>', 'special')];
@@ -9322,13 +9678,13 @@ let pendingQuestion = null;
     const controller = new AbortController();
     const subs = [], afters = [], subHooks = { beforeEach: [], afterEach: [] };
     let directive = forced.skip ? { kind: forced.skip, reason: '' } : test.options.skip ? { kind: 'skip', reason: typeof test.options.skip === 'string' ? test.options.skip : '' } : test.options.todo ? { kind: 'todo', reason: typeof test.options.todo === 'string' ? test.options.todo : '' } : null;
-    let subFailures = 0;
+    let subFailures = 0, ctxMock = null;
     const ctx = {
       name: test.name,
       get fullName() { return testFullName(test); },
       signal: controller.signal,
       get assert() { return CORE.assert; },
-      get mock() { return testModule.mock; },
+      get mock() { return ctxMock || (ctxMock = createMockTracker()); },
       skip(reason) { directive = { kind: 'skip', reason: reason === undefined ? '' : String(reason) }; },
       todo(reason) { directive = { kind: 'todo', reason: reason === undefined ? '' : String(reason) }; },
       diagnostic(message) { rep.diagnostic(test, depth, String(message)); },
@@ -9362,6 +9718,8 @@ let pendingQuestion = null;
       } catch (failure) { error = failure; }
       for (const suite of chain.slice().reverse()) for (const hook of suite.hooks.afterEach) { try { await hook.call(ctx, ctx); } catch (failure) { error = error || failure; } }
       for (const fn of afters) { try { await fn(ctx); } catch (failure) { error = error || failure; } }
+      // Node resets a test's own mocks (timers included) when it finishes.
+      if (ctxMock) { try { ctxMock.reset(); } catch { /* best effort */ } }
       if (!error && subFailures) error = Object.assign(new Error(subFailures + ' subtest' + (subFailures === 1 ? '' : 's') + ' failed'), { code: 'ERR_TEST_FAILURE', failureType: 'subtestsFailed' });
     }
     controller.abort();
@@ -9528,12 +9886,196 @@ let pendingQuestion = null;
     const totals = await testExecute(testSilentReporter());
     return { passed: totals.pass, failed: T.failures.map(({ node, error }) => ({ name: node.name, error })), skipped: totals.skipped + totals.todo };
   };
-  testModule.mock = {
-    fn: implementation => { const mock = function (...args) { mock.mock.calls.push(args); return implementation ? implementation(...args) : undefined; }; mock.mock = { calls: [], results: [] }; mock.mockImplementation = next => { implementation = next; return mock; }; mock.mockReturnValue = value => { implementation = () => value; return mock; }; mock.mockClear = () => { mock.mock.calls.length = 0; return mock; }; mock.mockReset = mock.mockClear; mock.mockRestore = () => {}; return mock; },
-    method: (object, name) => { const original = object[name]; const mock = testModule.mock.fn(original); object[name] = mock; mock.mockRestore = () => { object[name] = original; }; return mock; },
-    getter: (object, name) => { const descriptor = Object.getOwnPropertyDescriptor(object, name); return { mockRestore: () => { if (descriptor) Object.defineProperty(object, name, descriptor); } }; },
-    reset: () => {}, restoreAll: () => {}, timers: { enable() {}, reset() {}, tick() {} },
+  /* mock.timers, ported from Node 22's lib/internal/test_runner/mock/mock_timers.js
+   * (NTF-105): setTimeout/setInterval/setImmediate (global, node:timers and
+   * node:timers/promises), Date and scheduler.wait move only on tick(),
+   * runAll() or setTime(), with Node's ordering (due time, then creation) and
+   * Node's errors. It used to be { enable() {}, tick() {} }, so a test that
+   * relied on it passed or failed for the wrong reason. */
+  const MOCK_TIMER_APIS = ['setTimeout', 'setInterval', 'setImmediate', 'Date', 'scheduler.wait'];
+  const mockInvalidState = message => nodeCodedError(Error, 'ERR_INVALID_STATE', 'Invalid state: ' + message);
+  const mockInvalidValue = (kind, name, reason, value) => nodeCodedError(TypeError, 'ERR_INVALID_ARG_VALUE', 'The ' + kind + " '" + name + "' " + reason + '. Received ' + UTIL.inspect(value));
+  const mockTimeArg = time => { if (time < 0) throw mockInvalidValue('argument', 'time', String(time), 'positive integer'); };
+  // Named Timeout, like the object Node's mocked setTimeout returns.
+  const MockTimeout = class Timeout {
+    constructor(id, callback, runAt, interval, args) { this.id = id; this.callback = callback; this.runAt = runAt; this.interval = interval; this.args = args; this.priorityQueuePosition = undefined; }
+    hasRef() { return true; }
+    ref() { return this; }
+    unref() { return this; }
+    refresh() { return this; }
+    [Symbol.toPrimitive]() { return this.id; }
   };
+  class MockTimers {
+    #enabled = false; #apis = []; #now = 0; #nextId = 1; #queue = []; #saved = [];
+    #insert(timer) {
+      let at = this.#queue.length;
+      while (at > 0 && ((this.#queue[at - 1].runAt - timer.runAt) || (this.#queue[at - 1].id - timer.id)) > 0) at--;
+      this.#queue.splice(at, 0, timer);
+      timer.priorityQueuePosition = at;
+    }
+    #create(isInterval, callback, delay, ...args) {
+      delay = Number(delay);
+      if (Number.isNaN(delay)) delay = 0;
+      if (delay > 2147483647) delay = 1;
+      const timer = new MockTimeout(this.#nextId++, callback, this.#now + delay, isInterval ? delay : undefined, args);
+      this.#insert(timer);
+      return timer;
+    }
+    #clear(timer) {
+      const index = this.#queue.findIndex(item => item === timer || (timer !== null && typeof timer !== 'object' && item.id === Number(timer)));
+      if (index === -1) { if (timer instanceof MockTimeout) timer.interval = undefined; return; }
+      const [removed] = this.#queue.splice(index, 1);
+      removed.priorityQueuePosition = undefined;
+      removed.interval = undefined;
+    }
+    #promisify(timerFn, ms, result, options) {
+      if (options && options.signal && options.signal.aborted) return Promise.reject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR', cause: options.signal.reason }));
+      return new Promise((resolve, reject) => {
+        const timer = timerFn(() => { if (options && options.signal) options.signal.removeEventListener('abort', onAbort); resolve(result); }, ms);
+        const onAbort = () => { this.#clear(timer); reject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR', cause: options.signal.reason })); };
+        if (options && options.signal) options.signal.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+    #swap(target, key, value) {
+      if (!target) return;
+      this.#saved.push([target, key, Object.getOwnPropertyDescriptor(target, key)]);
+      Object.defineProperty(target, key, { value, writable: true, configurable: true, enumerable: true });
+    }
+    #mockDate() {
+      const NativeDate = Date;
+      if (NativeDate.isMock) throw mockInvalidState('Date is already being mocked!');
+      const timers = this;
+      const now = () => timers.#now;
+      function MockDate(...args) {
+        if (!new.target) return NativeDate.prototype.toString.call(new NativeDate(now()));
+        return args.length === 0 ? new NativeDate(now()) : new NativeDate(...args);
+      }
+      const { prototype, ...props } = Object.getOwnPropertyDescriptors(NativeDate);
+      Object.defineProperties(MockDate, props);
+      MockDate.now = function now_() { return now(); };
+      MockDate.toString = function toString() { return Function.prototype.toString.call(NativeDate); };
+      Object.defineProperty(MockDate, 'isMock', { value: true, enumerable: true });
+      MockDate.prototype = NativeDate.prototype;
+      MockDate.parse = NativeDate.parse;
+      MockDate.UTC = NativeDate.UTC;
+      return MockDate;
+    }
+    #install() {
+      const timersModule = CORE.timers, promises = CORE['timers/promises'];
+      const setTimeoutMock = (callback, delay, ...args) => this.#create(false, callback, delay, ...args);
+      const setIntervalMock = (callback, delay, ...args) => this.#create(true, callback, delay, ...args);
+      const setImmediateMock = (callback, ...args) => this.#create(false, callback, -1, ...args);
+      const clearMock = timer => this.#clear(timer);
+      const timers = this;
+      for (const api of this.#apis) {
+        if (api === 'setTimeout') {
+          for (const target of [globalThis, timersModule]) { this.#swap(target, 'setTimeout', setTimeoutMock); this.#swap(target, 'clearTimeout', clearMock); }
+          this.#swap(promises, 'setTimeout', (ms, result, options) => this.#promisify(setTimeoutMock, ms, result, options));
+        } else if (api === 'setInterval') {
+          for (const target of [globalThis, timersModule]) { this.#swap(target, 'setInterval', setIntervalMock); this.#swap(target, 'clearInterval', clearMock); }
+          this.#swap(promises, 'setInterval', async function* setInterval(interval, result, options) {
+            let pending = 0, wake = null;
+            const timer = setIntervalMock(() => { pending++; if (wake) { const next = wake; wake = null; next(); } }, interval);
+            try {
+              for (;;) {
+                if (options && options.signal && options.signal.aborted) throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' });
+                if (!pending) await new Promise(resolve => { wake = resolve; });
+                pending--;
+                yield result;
+              }
+            } finally { timers.#clear(timer); }
+          });
+        } else if (api === 'setImmediate') {
+          for (const target of [globalThis, timersModule]) { this.#swap(target, 'setImmediate', setImmediateMock); this.#swap(target, 'clearImmediate', clearMock); }
+          this.#swap(promises, 'setImmediate', (result, options) => this.#promisify(setImmediateMock, -1, result, options));
+        } else if (api === 'Date') {
+          this.#swap(globalThis, 'Date', this.#mockDate());
+        } else if (api === 'scheduler.wait' && promises && promises.scheduler) {
+          this.#swap(promises.scheduler, 'wait', (delay, options) => this.#promisify(setTimeoutMock, delay, undefined, options));
+        }
+      }
+    }
+    enable(options = { apis: MOCK_TIMER_APIS, now: 0 }) {
+      const settings = { ...(options || {}) };
+      if (this.#enabled) throw mockInvalidState('MockTimers is already enabled!');
+      if (Number.isNaN(settings.now)) throw mockInvalidValue('argument', 'now', 'epoch must be a positive integer received ' + settings.now, settings.now);
+      settings.now ||= 0;
+      settings.apis ||= MOCK_TIMER_APIS;
+      if (!Array.isArray(settings.apis)) throw nodeArgTypeError('options.apis', 'an instance of Array', settings.apis);
+      for (const api of settings.apis) {
+        if (typeof api !== 'string') throw nodeArgTypeError('options.apis', 'of type string', api);
+        if (!MOCK_TIMER_APIS.includes(api)) throw mockInvalidValue('property', 'options.apis', 'option ' + api + ' is not supported', api);
+      }
+      let start;
+      if (settings.now instanceof Date || (settings.now && typeof settings.now === 'object' && (() => { try { Date.prototype.getTime.call(settings.now); return true; } catch { return false; } })())) start = Date.prototype.getTime.call(settings.now);
+      else {
+        if (typeof settings.now !== 'number') throw nodeArgTypeError('initialTime', 'of type number', settings.now);
+        mockTimeArg(settings.now);
+        start = settings.now;
+      }
+      this.#apis = [...settings.apis];
+      this.#now = start;
+      this.#install();
+      this.#enabled = true;
+    }
+    tick(time = 1) {
+      if (!this.#enabled) throw mockInvalidState('You should enable MockTimers first by calling the .enable function');
+      mockTimeArg(time);
+      this.#now += time;
+      for (let timer = this.#queue[0]; timer && timer.runAt <= this.#now; timer = this.#queue[0]) {
+        this.#queue.shift();
+        timer.priorityQueuePosition = undefined;
+        try { timer.callback.apply(undefined, timer.args); }
+        finally {
+          // An interval keeps its slot unless its own callback cleared it.
+          if (timer.interval !== undefined) { timer.runAt += Math.max(1, timer.interval); this.#insert(timer); }
+        }
+      }
+    }
+    runAll() {
+      if (!this.#enabled) throw mockInvalidState('You should enable MockTimers first by calling the .enable function');
+      if (!this.#queue.length) return;
+      const last = this.#queue.reduce((latest, timer) => (timer.runAt > latest ? timer.runAt : latest), -Infinity);
+      this.tick(Math.max(0, last - this.#now));
+    }
+    setTime(time = 0) {
+      if (typeof time !== 'number') throw nodeArgTypeError('time', 'of type number', time);
+      mockTimeArg(time);
+      if (!this.#enabled) throw mockInvalidState('You should enable MockTimers first by calling the .enable function');
+      this.#now = time;
+    }
+    reset() {
+      if (!this.#enabled) return;
+      for (const [target, key, descriptor] of this.#saved.reverse()) {
+        if (descriptor) Object.defineProperty(target, key, descriptor); else delete target[key];
+      }
+      this.#saved = [];
+      this.#apis = [];
+      this.#now = 0;
+      this.#queue = [];
+      this.#enabled = false;
+    }
+    [Symbol.dispose]() { this.reset(); }
+  }
+  /* One tracker per test context (reset when the test ends, as in Node) plus
+   * the module-level `mock`. restoreAll() undoes method() mocks; reset() also
+   * restores the timers. */
+  const createMockTracker = () => {
+    const restorers = [];
+    let timers = null;
+    const tracker = {
+      fn: implementation => { const mock = function (...args) { mock.mock.calls.push(args); return implementation ? implementation(...args) : undefined; }; mock.mock = { calls: [], results: [] }; mock.mockImplementation = next => { implementation = next; return mock; }; mock.mockReturnValue = value => { implementation = () => value; return mock; }; mock.mockClear = () => { mock.mock.calls.length = 0; return mock; }; mock.mockReset = mock.mockClear; mock.mockRestore = () => {}; return mock; },
+      // Node: method(object, name, implementation = original, options).
+      method: (object, name, implementation) => { const original = object[name]; const mock = tracker.fn(typeof implementation === 'function' ? implementation : original); object[name] = mock; mock.mockRestore = () => { object[name] = original; }; restorers.push(mock.mockRestore); return mock; },
+      getter: (object, name) => { const descriptor = Object.getOwnPropertyDescriptor(object, name); return { mockRestore: () => { if (descriptor) Object.defineProperty(object, name, descriptor); } }; },
+      restoreAll: () => { while (restorers.length) { try { restorers.pop()(); } catch { /* already restored */ } } },
+      reset: () => { tracker.restoreAll(); if (timers) timers.reset(); },
+      get timers() { return timers || (timers = new MockTimers()); },
+    };
+    return tracker;
+  };
+  testModule.mock = createMockTracker();
+  testModule.MockTimers = MockTimers;
   testModule.constants = testModule.constants || { TODO: 0, SKIP: 1, ONLY: 2 };
   CORE.test = Object.assign(testModule, CORE.test && typeof CORE.test === 'object' ? CORE.test : {});
 }
@@ -11867,8 +12409,7 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
     devNull: OS.devNull || '/dev/null',
     constants: OS.constants || { signals: {}, errno: {}, priority: {} },
     getPriority: OS.getPriority || (() => 0),
-    setPriority: OS.setPriority || (() => {}),
-    userInfo: OS.userInfo || (() => ({ uid: 1000, gid: 1000, username: 'webnoder', homedir: '/', shell: '/bin/sh' }))
+    setPriority: OS.setPriority || (() => {})
   });
   OS.constants = OS.constants || {};
   OS.constants.errno = Object.assign(Object.fromEntries(ERRNO_BY_NAME), OS.constants.errno || {});
@@ -12347,7 +12888,22 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
     FS[target].dangling = true;
     FS[target].mode = 0o777;
   });
-  define(FSMOD, 'linkSync', (existing, path) => copyTree(existing, path));
+  /* A hard link is a second name for the same entry object, so content,
+   * permissions and inode are shared and nlink counts the names (NTF-176).
+   * Links are kept for the session; a workspace restore stores each name as
+   * its own file. */
+  define(FSMOD, 'linkSync', (existing, path) => {
+    const from = resolve(existing), to = resolve(path);
+    const entry = FS[from];
+    if (!entry) throw fsError('ENOENT', 'link', from, to);
+    if (FS[to]) throw fsError('EEXIST', 'link', from, to);
+    if (entry.d) throw fsError('EPERM', 'link', from, to);
+    if (!FS[dirname(to)]?.d) throw fsError('ENOENT', 'link', from, to);
+    FS_HARDLINKED.add(entry);
+    FS[to] = entry;
+    mark(to);
+    invalidateWsUsage();
+  });
   define(FSMOD, 'readlinkSync', path => {
     const target = resolve(path);
     if (!FS[target]) throw fsError('ENOENT', 'readlink', target);
@@ -12901,53 +13457,79 @@ var ASYNC_CONTEXT = { frame: undefined, capture: () => undefined, bind: fn => fn
   /* --- Diffie-Hellman over the standard modp groups (RFC 2409 / RFC 3526) --- */
   const DH_GROUPS = {"modp1": {"prime": "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a63a3620ffffffffffffffff", "generator": "02"}, "modp2": {"prime": "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a637ed6b0bff5cb6f406b7edee386bfb5a899fa5ae9f24117c4b1fe649286651ece65381ffffffffffffffff", "generator": "02"}, "modp5": {"prime": "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a637ed6b0bff5cb6f406b7edee386bfb5a899fa5ae9f24117c4b1fe649286651ece45b3dc2007cb8a163bf0598da48361c55d39a69163fa8fd24cf5f83655d23dca3ad961c62f356208552bb9ed529077096966d670c354e4abc9804f1746c08ca237327ffffffffffffffff", "generator": "02"}, "modp14": {"prime": "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a637ed6b0bff5cb6f406b7edee386bfb5a899fa5ae9f24117c4b1fe649286651ece45b3dc2007cb8a163bf0598da48361c55d39a69163fa8fd24cf5f83655d23dca3ad961c62f356208552bb9ed529077096966d670c354e4abc9804f1746c08ca18217c32905e462e36ce3be39e772c180e86039b2783a2ec07a28fb5c55df06f4c52c9de2bcbf6955817183995497cea956ae515d2261898fa051015728e5a8aacaa68ffffffffffffffff", "generator": "02"}, "modp15": {"prime": "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a637ed6b0bff5cb6f406b7edee386bfb5a899fa5ae9f24117c4b1fe649286651ece45b3dc2007cb8a163bf0598da48361c55d39a69163fa8fd24cf5f83655d23dca3ad961c62f356208552bb9ed529077096966d670c354e4abc9804f1746c08ca18217c32905e462e36ce3be39e772c180e86039b2783a2ec07a28fb5c55df06f4c52c9de2bcbf6955817183995497cea956ae515d2261898fa051015728e5a8aaac42dad33170d04507a33a85521abdf1cba64ecfb850458dbef0a8aea71575d060c7db3970f85a6e1e4c7abf5ae8cdb0933d71e8c94e04a25619dcee3d2261ad2ee6bf12ffa06d98a0864d87602733ec86a64521f2b18177b200cbbe117577a615d6c770988c0bad946e208e24fa074e5ab3143db5bfce0fd108e4b82d120a93ad2caffffffffffffffff", "generator": "02"}, "modp16": {"prime": "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a637ed6b0bff5cb6f406b7edee386bfb5a899fa5ae9f24117c4b1fe649286651ece45b3dc2007cb8a163bf0598da48361c55d39a69163fa8fd24cf5f83655d23dca3ad961c62f356208552bb9ed529077096966d670c354e4abc9804f1746c08ca18217c32905e462e36ce3be39e772c180e86039b2783a2ec07a28fb5c55df06f4c52c9de2bcbf6955817183995497cea956ae515d2261898fa051015728e5a8aaac42dad33170d04507a33a85521abdf1cba64ecfb850458dbef0a8aea71575d060c7db3970f85a6e1e4c7abf5ae8cdb0933d71e8c94e04a25619dcee3d2261ad2ee6bf12ffa06d98a0864d87602733ec86a64521f2b18177b200cbbe117577a615d6c770988c0bad946e208e24fa074e5ab3143db5bfce0fd108e4b82d120a92108011a723c12a787e6d788719a10bdba5b2699c327186af4e23c1a946834b6150bda2583e9ca2ad44ce8dbbbc2db04de8ef92e8efc141fbecaa6287c59474e6bc05d99b2964fa090c3a2233ba186515be7ed1f612970cee2d7afb81bdd762170481cd0069127d5b05aa993b4ea988d8fddc186ffb7dc90a6c08f4df435c934063199ffffffffffffffff", "generator": "02"}, "modp17": {"prime": "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a637ed6b0bff5cb6f406b7edee386bfb5a899fa5ae9f24117c4b1fe649286651ece45b3dc2007cb8a163bf0598da48361c55d39a69163fa8fd24cf5f83655d23dca3ad961c62f356208552bb9ed529077096966d670c354e4abc9804f1746c08ca18217c32905e462e36ce3be39e772c180e86039b2783a2ec07a28fb5c55df06f4c52c9de2bcbf6955817183995497cea956ae515d2261898fa051015728e5a8aaac42dad33170d04507a33a85521abdf1cba64ecfb850458dbef0a8aea71575d060c7db3970f85a6e1e4c7abf5ae8cdb0933d71e8c94e04a25619dcee3d2261ad2ee6bf12ffa06d98a0864d87602733ec86a64521f2b18177b200cbbe117577a615d6c770988c0bad946e208e24fa074e5ab3143db5bfce0fd108e4b82d120a92108011a723c12a787e6d788719a10bdba5b2699c327186af4e23c1a946834b6150bda2583e9ca2ad44ce8dbbbc2db04de8ef92e8efc141fbecaa6287c59474e6bc05d99b2964fa090c3a2233ba186515be7ed1f612970cee2d7afb81bdd762170481cd0069127d5b05aa993b4ea988d8fddc186ffb7dc90a6c08f4df435c93402849236c3fab4d27c7026c1d4dcb2602646dec9751e763dba37bdf8ff9406ad9e530ee5db382f413001aeb06a53ed9027d831179727b0865a8918da3edbebcf9b14ed44ce6cbaced4bb1bdb7f1447e6cc254b332051512bd7af426fb8f401378cd2bf5983ca01c64b92ecf032ea15d1721d03f482d7ce6e74fef6d55e702f46980c82b5a84031900b1c9e59e7c97fbec7e8f323a97a7e36cc88be0f1d45b7ff585ac54bd407b22b4154aacc8f6d7ebf48e1d814cc5ed20f8037e0a79715eef29be32806a1d58bb7c5da76f550aa3d8a1fbff0eb19ccb1a313d55cda56c9ec2ef29632387fe8d76e3c0468043e8f663f4860ee12bf2d5b0b7474d6e694f91e6dcc4024ffffffffffffffff", "generator": "02"}, "modp18": {"prime": "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a637ed6b0bff5cb6f406b7edee386bfb5a899fa5ae9f24117c4b1fe649286651ece45b3dc2007cb8a163bf0598da48361c55d39a69163fa8fd24cf5f83655d23dca3ad961c62f356208552bb9ed529077096966d670c354e4abc9804f1746c08ca18217c32905e462e36ce3be39e772c180e86039b2783a2ec07a28fb5c55df06f4c52c9de2bcbf6955817183995497cea956ae515d2261898fa051015728e5a8aaac42dad33170d04507a33a85521abdf1cba64ecfb850458dbef0a8aea71575d060c7db3970f85a6e1e4c7abf5ae8cdb0933d71e8c94e04a25619dcee3d2261ad2ee6bf12ffa06d98a0864d87602733ec86a64521f2b18177b200cbbe117577a615d6c770988c0bad946e208e24fa074e5ab3143db5bfce0fd108e4b82d120a92108011a723c12a787e6d788719a10bdba5b2699c327186af4e23c1a946834b6150bda2583e9ca2ad44ce8dbbbc2db04de8ef92e8efc141fbecaa6287c59474e6bc05d99b2964fa090c3a2233ba186515be7ed1f612970cee2d7afb81bdd762170481cd0069127d5b05aa993b4ea988d8fddc186ffb7dc90a6c08f4df435c93402849236c3fab4d27c7026c1d4dcb2602646dec9751e763dba37bdf8ff9406ad9e530ee5db382f413001aeb06a53ed9027d831179727b0865a8918da3edbebcf9b14ed44ce6cbaced4bb1bdb7f1447e6cc254b332051512bd7af426fb8f401378cd2bf5983ca01c64b92ecf032ea15d1721d03f482d7ce6e74fef6d55e702f46980c82b5a84031900b1c9e59e7c97fbec7e8f323a97a7e36cc88be0f1d45b7ff585ac54bd407b22b4154aacc8f6d7ebf48e1d814cc5ed20f8037e0a79715eef29be32806a1d58bb7c5da76f550aa3d8a1fbff0eb19ccb1a313d55cda56c9ec2ef29632387fe8d76e3c0468043e8f663f4860ee12bf2d5b0b7474d6e694f91e6dbe115974a3926f12fee5e438777cb6a932df8cd8bec4d073b931ba3bc832b68d9dd300741fa7bf8afc47ed2576f6936ba424663aab639c5ae4f5683423b4742bf1c978238f16cbe39d652de3fdb8befc848ad922222e04a4037c0713eb57a81a23f0c73473fc646cea306b4bcbc8862f8385ddfa9d4b7fa2c087e879683303ed5bdd3a062b3cf5b3a278a66d2a13f83f44f82ddf310ee074ab6a364597e899a0255dc164f31cc50846851df9ab48195ded7ea1b1d510bd7ee74d73faf36bc31ecfa268359046f4eb879f924009438b481c6cd7889a002ed5ee382bc9190da6fc026e479558e4475677e9aa9e3050e2765694dfc81f56e880b96e7160c980dd98edd3dfffffffffffffffff", "generator": "02"}};
   const dhGroupPrime = name => {
-    const group = DH_GROUPS[String(name)];
-    if (!group) throw Object.assign(new Error('Unknown group: ' + name), { code: 'ERR_CRYPTO_UNKNOWN_DH_GROUP' });
+    const group = Object.prototype.hasOwnProperty.call(DH_GROUPS, String(name)) ? DH_GROUPS[String(name)] : null;
+    if (!group) throw Object.assign(new Error('Unknown DH group'), { code: 'ERR_CRYPTO_UNKNOWN_DH_GROUP' });
     return { prime: BigInt('0x' + group.prime), generator: BigInt('0x' + group.generator) };
   };
-  class DiffieHellman extends EventEmitter {
-    constructor(prime, generator) {
-      super();
-      this._prime = bigFrom(prime);
-      this._generator = generator === undefined ? 2n : bigFrom(generator);
-      this._private = null;
-      this._public = null;
-    }
+  /* Keys and parameters as Node reads them: a string is decoded with its
+   * encoding (UTF-8 when none or 'buffer'), anything else is bytes or a number. */
+  const dhValue = (value, encoding) => {
+    if (typeof value === 'string') return bigFrom(Buffer.from(value, encoding && encoding !== 'buffer' ? encoding : 'utf8'));
+    return bigFrom(value);
+  };
+  const dhEncode = (bytes, encoding) => encoding && encoding !== 'buffer' ? bytes.toString(encoding) : bytes;
+  const dhError = (Base, code, message) => Object.assign(new Base(message), { code });
+  /* The DH_check flags that can be computed exactly: DH_CHECK_P_NOT_PRIME (1)
+   * and DH_MODULUS_TOO_SMALL (0x80, under 512 bits). */
+  const dhVerifyError = prime => (isProbablePrime(prime, 16) ? 0 : 1) | (prime.toString(2).length < 512 ? 0x80 : 0);
+  /* One implementation for createDiffieHellman() and the named modp groups
+   * (NTF-207): generateKeys() keeps an existing private key, setPrivateKey()
+   * does not derive the public key, peer keys are validated, and the shared
+   * secret is zero-padded to the prime size, all as in Node. */
+  const dhState = new WeakMap();
+  const dhMethods = {
     generateKeys(encoding) {
-      const bits = Math.max(64, this._prime.toString(2).length - 1);
-      this._private = (randomBigInt(bits) % (this._prime - 3n)) + 2n;
-      this._public = bigPow(this._generator, this._private, this._prime);
-      return this.getPublicKey(encoding);
-    }
+      const state = dhState.get(this);
+      if (state.private === null) {
+        const bits = Math.max(64, state.prime.toString(2).length - 1);
+        state.private = (randomBigInt(bits) % (state.prime - 3n)) + 2n;
+      }
+      state.public = bigPow(state.generator, state.private, state.prime);
+      return dhEncode(bigBytes(state.public), encoding);
+    },
     computeSecret(otherPublicKey, inputEncoding, outputEncoding) {
-      const other = bigFrom(otherPublicKey);
-      if (this._private === null) throw Object.assign(new Error('No private key has been generated'), { code: 'ERR_CRYPTO_INVALID_STATE' });
-      const secret = bigPow(other, this._private, this._prime);
-      const outEnc = typeof outputEncoding === 'string' ? outputEncoding : (typeof inputEncoding === 'string' ? inputEncoding : undefined);
-      const raw = encodeBig(secret);
-      const primeBytes = Math.max(1, Math.ceil(this._prime.toString(2).length / 8));
-      const padded = raw.length < primeBytes ? Buffer.concat([Buffer.alloc(primeBytes - raw.length), raw]) : raw;
-      return outEnc ? padded.toString(outEnc) : padded;
+      const state = dhState.get(this);
+      const other = dhValue(otherPublicKey, inputEncoding);
+      if (state.private === null) return dhEncode(Buffer.alloc(0), outputEncoding);
+      if (other <= 1n) throw dhError(RangeError, 'ERR_CRYPTO_INVALID_KEYLEN', 'Supplied key is too small');
+      if (other >= state.prime - 1n) throw dhError(RangeError, 'ERR_CRYPTO_INVALID_KEYTYPE', 'Unspecified validation error');
+      const raw = bigBytes(bigPow(other, state.private, state.prime));
+      const primeBytes = Math.max(1, Math.ceil(state.prime.toString(2).length / 8));
+      return dhEncode(raw.length < primeBytes ? Buffer.concat([Buffer.alloc(primeBytes - raw.length), raw]) : raw, outputEncoding);
+    },
+    getPrime(encoding) { return dhEncode(bigBytes(dhState.get(this).prime), encoding); },
+    getGenerator(encoding) { return dhEncode(bigBytes(dhState.get(this).generator), encoding); },
+    getPublicKey(encoding) { const state = dhState.get(this); if (state.public === null) throw dhError(Error, 'ERR_CRYPTO_INVALID_STATE', 'No public key - did you forget to generate one?'); return dhEncode(bigBytes(state.public), encoding); },
+    getPrivateKey(encoding) { const state = dhState.get(this); if (state.private === null) throw dhError(Error, 'ERR_CRYPTO_INVALID_STATE', 'No private key - did you forget to generate one?'); return dhEncode(bigBytes(state.private), encoding); },
+  };
+  class DiffieHellman extends EventEmitter {
+    constructor(sizeOrKey, keyEncoding, generator, genEncoding) {
+      super();
+      // Node: a second argument that is not an encoding is the generator.
+      if (keyEncoding !== undefined && keyEncoding !== null && keyEncoding !== false && !(typeof keyEncoding === 'string' && (Buffer.isEncoding(keyEncoding) || keyEncoding === 'buffer'))) { genEncoding = generator; generator = keyEncoding; keyEncoding = undefined; }
+      if (typeof sizeOrKey !== 'number' && typeof sizeOrKey !== 'string' && typeof sizeOrKey !== 'bigint' && !ArrayBuffer.isView(sizeOrKey) && !isArrayBufferLike(sizeOrKey)) throw nodeArgTypeError('sizeOrKey', 'of type number or string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView', sizeOrKey);
+      const prime = typeof sizeOrKey === 'number' ? generatePrimeBig(sizeOrKey) : dhValue(sizeOrKey, keyEncoding);
+      const gen = generator === undefined || generator === null || generator === 0 || generator === '' ? 2n : dhValue(generator, genEncoding);
+      dhState.set(this, { prime, generator: gen, private: null, public: null });
+      this.verifyError = dhVerifyError(prime);
     }
-    getPrime(encoding) { return encodeBig(this._prime, encoding); }
-    getGenerator(encoding) { return encodeBig(this._generator, encoding); }
-    getPublicKey(encoding) { if (this._public === null) throw Object.assign(new Error('No public key has been generated'), { code: 'ERR_CRYPTO_INVALID_STATE' }); return encodeBig(this._public, encoding); }
-    getPrivateKey(encoding) { if (this._private === null) throw Object.assign(new Error('No private key has been generated'), { code: 'ERR_CRYPTO_INVALID_STATE' }); return encodeBig(this._private, encoding); }
-    setPublicKey(key) { this._public = bigFrom(key); }
-    setPrivateKey(key) { this._private = bigFrom(key); this._public = bigPow(this._generator, this._private, this._prime); }
+    setPublicKey(key, encoding) { dhState.get(this).public = dhValue(key, encoding); return this; }
+    setPrivateKey(key, encoding) { dhState.get(this).private = dhValue(key, encoding); return this; }
   }
   class DiffieHellmanGroup extends EventEmitter {
-    constructor(name) { super(); const group = dhGroupPrime(name); this._prime = group.prime; this._generator = group.generator; }
-    generateKeys() { throw Object.assign(new Error('DiffieHellmanGroup does not support generateKeys()'), { code: 'ERR_CRYPTO_INVALID_STATE' }); }
-    computeSecret() { throw Object.assign(new Error('DiffieHellmanGroup has no private key; use createDiffieHellman() to negotiate a secret'), { code: 'ERR_CRYPTO_INVALID_STATE' }); }
-    getPrime(encoding) { return encodeBig(this._prime, encoding); }
-    getGenerator(encoding) { return encodeBig(this._generator, encoding); }
+    constructor(name) {
+      super();
+      const group = dhGroupPrime(name);
+      dhState.set(this, { prime: group.prime, generator: group.generator, private: null, public: null });
+      this.verifyError = 0;
+    }
   }
-  CRYPTO.DiffieHellman = CRYPTO.DiffieHellman || DiffieHellman;
-  CRYPTO.DiffieHellmanGroup = CRYPTO.DiffieHellmanGroup || DiffieHellmanGroup;
-  define(CRYPTO, 'createDiffieHellman', (sizeOrKey, generator) => (typeof sizeOrKey === 'number' ? new DiffieHellman(generatePrimeBig(sizeOrKey), generator === undefined ? 2 : generator) : new DiffieHellman(sizeOrKey, generator === undefined ? 2 : generator)));
+  for (const Class of [DiffieHellman, DiffieHellmanGroup]) for (const [name, method] of Object.entries(dhMethods)) Object.defineProperty(Class.prototype, name, { value: method, writable: true, configurable: true });
+  CRYPTO.DiffieHellman = DiffieHellman;
+  CRYPTO.DiffieHellmanGroup = DiffieHellmanGroup;
+  define(CRYPTO, 'createDiffieHellman', (sizeOrKey, keyEncoding, generator, genEncoding) => new DiffieHellman(sizeOrKey, keyEncoding, generator, genEncoding));
   define(CRYPTO, 'getDiffieHellman', name => new DiffieHellmanGroup(name));
-  define(CRYPTO, 'createDiffieHellmanGroup', (name, generator) => { const group = dhGroupPrime(name); return new DiffieHellman(group.prime, generator === undefined ? group.generator : generator); });
+  define(CRYPTO, 'createDiffieHellmanGroup', name => new DiffieHellmanGroup(name));
   define(CRYPTO, 'diffieHellman', options => {
     if (!options || !options.privateKey || !options.publicKey) throw Object.assign(new TypeError('The "options" argument must contain privateKey and publicKey'), { code: 'ERR_INVALID_ARG_TYPE' });
     let privObj, pubObj;
@@ -17086,7 +17668,7 @@ function installEsbuildGoFs() {
   }
   if (!globalThis.process || typeof globalThis.process.cwd !== 'function') {
     globalThis.process = {
-      getuid() { return 0; }, getgid() { return 0; }, geteuid() { return 0; }, getegid() { return 0; },
+      getuid() { return 1000; }, getgid() { return 1000; }, geteuid() { return 1000; }, getegid() { return 1000; },
       pid: 1, ppid: 0, umask() { return 0o22; },
       cwd() { return (typeof CWD === 'string' && CWD) || '/project'; },
       chdir() {},
@@ -19476,7 +20058,7 @@ self.webnoderAPI = getRuntimeAPI;
       this._write([('Trace: ' + UTIL.format.apply(UTIL, args) + (stack ? '\n' + stack : ''))], this._stderr);
     }
     dir(object, options = {}) { this._write([UTIL.inspect(object, { ...this._inspectOptions, ...options })], this._stdout); }
-    table(data) { this._write([data], this._stdout); }
+    table(data, properties) { const text = formatConsoleTable(data, properties); this._write([text === null ? data : text], this._stdout); }
     assert(condition, ...args) { if (condition) return; this._write(['Assertion failed' + (args.length ? ':' : '')], this._stderr); if (args.length) this._write(args, this._stderr); }
     count(label = 'default') { const next = (this._counts.get(label) || 0) + 1; this._counts.set(label, next); this._write([label + ': ' + next], this._stdout); }
     countReset(label = 'default') { this._counts.delete(label); }
@@ -19866,6 +20448,77 @@ self.webnoderAPI = getRuntimeAPI;
   })();
 
 
+/* console.table, ported from Node's lib/internal/console/constructor.js and
+ * lib/internal/cli_table.js (NTF-222): an (index) column, single-line borders,
+ * cells rendered with inspect() (so strings are quoted), Map/Set layouts, the
+ * properties filter, and display widths that count wide characters as two.
+ * Returns null when the data is not tabular, which is logged as is. */
+const consoleCellWidth = text => {
+  let width = 0;
+  for (const char of String(text).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').normalize('NFC')) {
+    const code = char.codePointAt(0);
+    const wide = code >= 0x1100 && (code <= 0x115f || code === 0x2329 || code === 0x232a || (code >= 0x2e80 && code <= 0x3247 && code !== 0x303f) || (code >= 0x3250 && code <= 0x4dbf) || (code >= 0x4e00 && code <= 0xa4c6) || (code >= 0xa960 && code <= 0xa97c) || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) || (code >= 0xfe10 && code <= 0xfe19) || (code >= 0xfe30 && code <= 0xfe6b) || (code >= 0xff01 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1b000 && code <= 0x1b001) || (code >= 0x1f200 && code <= 0x1f251) || (code >= 0x1f300 && code <= 0x1f64f) || (code >= 0x20000 && code <= 0x3fffd));
+    const zero = code <= 0x1f || (code >= 0x7f && code <= 0x9f) || (code >= 0x300 && code <= 0x36f) || (code >= 0x200b && code <= 0x200f) || (code >= 0x20d0 && code <= 0x20ff) || (code >= 0xfe00 && code <= 0xfe0f) || (code >= 0xfe20 && code <= 0xfe2f) || (code >= 0xe0100 && code <= 0xe01ef);
+    width += wide ? 2 : zero ? 0 : 1;
+  }
+  return width;
+};
+const consoleCliTable = (head, columns) => {
+  const rows = [];
+  const widths = head.map(consoleCellWidth);
+  const longest = Math.max(...columns.map(column => column.length));
+  for (let i = 0; i < head.length; i++) {
+    const column = columns[i];
+    for (let j = 0; j < longest; j++) {
+      if (rows[j] === undefined) rows[j] = [];
+      const value = rows[j][i] = Object.prototype.hasOwnProperty.call(column, j) ? column[j] : '';
+      widths[i] = Math.max(widths[i] || 0, consoleCellWidth(value));
+    }
+  }
+  const renderRow = row => '│ ' + row.map((cell, i) => cell + ' '.repeat(widths[i] - consoleCellWidth(cell))).join(' │ ') + ' │';
+  const divider = widths.map(width => '─'.repeat(width + 2));
+  let result = '┌' + divider.join('┬') + '┐\n' + renderRow(head) + '\n├' + divider.join('┼') + '┤\n';
+  for (const row of rows) result += renderRow(row) + '\n';
+  return result + '└' + divider.join('┴') + '┘';
+};
+function formatConsoleTable(data, properties) {
+  if (properties !== undefined && !Array.isArray(properties)) throw nodeArgTypeError('properties', 'an instance of Array', properties);
+  if (data === null || typeof data !== 'object') return null;
+  const inspectCell = value => UTIL.inspect(value, { depth: value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 2 ? -1 : 0, maxArrayLength: 3, breakLength: Infinity, colors: false });
+  const indexArray = length => Array.from({ length }, (_, i) => inspectCell(i));
+  if (data instanceof Map) {
+    const keys = [], values = [];
+    for (const [key, value] of data) { keys.push(inspectCell(key)); values.push(inspectCell(value)); }
+    return consoleCliTable(['(iteration index)', 'Key', 'Values'], [indexArray(keys.length), keys, values]);
+  }
+  if (data instanceof Set) {
+    const values = [];
+    for (const value of data) values.push(inspectCell(value));
+    return consoleCliTable(['(iteration index)', 'Values'], [indexArray(values.length), values]);
+  }
+  const map = Object.create(null);
+  let hasPrimitives = false;
+  const primitiveValues = [];
+  const indexKeys = Object.keys(data);
+  for (let i = 0; i < indexKeys.length; i++) {
+    const item = data[indexKeys[i]];
+    const primitive = item === null || (typeof item !== 'function' && typeof item !== 'object');
+    if (properties === undefined && primitive) {
+      hasPrimitives = true;
+      primitiveValues[i] = inspectCell(item);
+    } else {
+      for (const key of properties || Object.keys(item)) {
+        map[key] ??= [];
+        map[key][i] = (primitive && properties) || !Object.prototype.hasOwnProperty.call(item, key) ? '' : inspectCell(item[key]);
+      }
+    }
+  }
+  const keys = Object.keys(map), values = Object.values(map);
+  if (hasPrimitives) { keys.push('Values'); values.push(primitiveValues); }
+  keys.unshift('(index)'); values.unshift(indexKeys);
+  return consoleCliTable(keys, values);
+}
+
 function mkConsole(){
   /* Node's console formats with util.formatWithOptions: printf-style
    * specifiers (%s %d %i %f %j %o %O %c %%) in a leading string, inspect() for
@@ -19890,10 +20543,7 @@ function mkConsole(){
   Object.assign(instance, { log:mk('log'), info:mk('info'), warn:mk('warn'), error:mk('error'), debug:mk('debug'),
     dir:(value, options)=>{ const text = UTIL.inspect(value, { customInspect: false, ...(options || {}) }); out((groupIndent ? groupIndent + text.split('\n').join('\n' + groupIndent) : text) + '\n'); },
     trace:(...a)=>{ const err = { name: 'Trace', message: a.length ? UTIL.format(...a) : '' }; Error.captureStackTrace?.(err, instance.trace); const stack = String(err.stack || ('Trace: ' + err.message)).split('\n').filter(line => !/runtime-source|worker-runtime/.test(line)).join('\n'); errOut((groupIndent ? groupIndent + stack.split('\n').join('\n' + groupIndent) : stack) + '\n'); },
-    table:(d)=>{ try{ const rows=Array.isArray(d)?d:Object.entries(d).map(([k,v])=>({key:k,value:v}));
-        const cols=[...new Set(rows.flatMap(r=>typeof r==='object'&&r?Object.keys(r):['value']))];
-        const w=cols.map(c=>Math.max(c.length,...rows.map(r=>String((r&&r[c])??'').length))+2);
-        out(PRESENT.table(rows.map(r=>Object.fromEntries(cols.map(c=>[c, (r&&r[c])??'']))), { header: cols })); }catch(e){ mk('log')(d); } },
+    table:(data, properties)=>{ const text = formatConsoleTable(data, properties); if (text === null) mk('log')(data); else mk('log')(text); },
     group:(...a)=>{ if(a.length) mk('log')(...a); groupIndent += '  '; }, groupCollapsed:(...a)=>{ if(a.length) mk('log')(...a); groupIndent += '  '; }, groupEnd:()=>{ groupIndent = groupIndent.slice(0, -2); }, assert:(c,...a)=>{ if(!c) mk('error')('Assertion failed:',...a); },
     count:(l='default')=>{ counts[l]=(counts[l]||0)+1; mk('log')(l+': '+counts[l]); },
     countReset:(l='default')=>{ delete counts[l]; },
@@ -30829,42 +31479,29 @@ processObj.kill = (pid, signal = 'SIGTERM') => { if (!kernelTable.some(p => p.pi
 processObj.getActiveResourcesInfo = () => [...kernelTimers.values()].filter(t => t._referenced).map(() => 'Timeout').concat([...SERVERS.keys()].map(() => 'VirtualHTTPServer'), [...kernelChildren].filter(c => !c._closed).map(() => 'WorkerProcess'), [...KERNEL_THREADS.values()].filter(t => !t._exited).map(() => 'WorkerThread'));
 
 function kernelStdio(kind) {
-  const stream = new EventEmitter(); let pendingBytes = 0;
-  stream.writable = true; stream.writableEnded = false; stream.columns = 80;
-  {
-    /* The shell process (pid 1) reports the current stage's destination; a
-     * child with inherited stdio reports the terminal. Assigning isTTY (test
-     * helpers do) overrides it, as on a Node stream. */
-    const shellProcess = kernelInfo.pid === 1 && !kernelInfo.isThread;
-    const inherited = kernelInfo.stdio?.[kind === 'stdout' ? 1 : 2] === 'inherit';
-    let assigned;
-    Object.defineProperty(stream, 'isTTY', {
-      // true for a terminal; a pipe or file stream has no isTTY in Node (undefined).
-      get: () => assigned !== undefined ? assigned : shellProcess ? shellStreamIsTerminal(kind) : inherited || undefined,
-      set: value => { assigned = value; }, enumerable: true, configurable: true,
-    });
-  }
-  // The same TTY surface the default stdout has: mocha and other reporters call these.
-  stream.rows = 24; stream.getWindowSize = () => [stream.columns, stream.rows]; stream.hasColors = () => true; stream.getColorDepth = () => 8;
-  // TTY cursor control for progress spinners (vite build, ora, ...).
-  stream.clearLine = dir => { stream.write(dir === 1 ? '\u001b[1K' : dir === -1 ? '\u001b[2K\r' : '\u001b[2K'); return true; };
-  stream.cursorTo = x => { stream.write('\u001b[' + (Number(x) + 1) + 'G'); return true; };
-  stream.moveCursor = (dx, dy) => { if (Number(dx)) stream.write(Number(dx) > 0 ? '\u001b[' + Number(dx) + 'C' : '\u001b[' + (-Number(dx)) + 'D'); if (Number(dy)) stream.write(Number(dy) > 0 ? '\u001b[' + Number(dy) + 'B' : '\u001b[' + (-Number(dy)) + 'A'); return true; };
-  stream.write = (chunk, encoding, callback) => {
-    if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
-    /* Node reports write-after-end asynchronously (callback / 'error'), never
-     * as a synchronous throw — a leftover spinner interval (ora in next build)
-     * would otherwise throw on every tick after the stream was ended. */
-    if (!stream.writable) { const error = virtualError('ERR_STREAM_WRITE_AFTER_END', 'write after end'); queueMicrotask(() => { if (typeof callback === 'function') callback(error); else if (stream.listenerCount('error')) stream.emit('error', error); }); return false; }
-    if (typeof chunk !== 'string' && !ArrayBuffer.isView(chunk)) throw new TypeError('stdout/stderr require a string, Buffer or Uint8Array.');
-    const bytes = Buffer.from(chunk, encoding);
-    if (kernelInfo.pid === 1 && !kernelInfo.isThread) { (kind === 'stdout' ? out : errOut)(bytes.toString()); callback?.(null); return true; }
+  /* The shell process (pid 1) reports the current stage's destination; a
+   * child with inherited stdio reports the terminal; a pipe or file stream has
+   * no isTTY in Node (undefined). Assigning isTTY (test helpers do) overrides it. */
+  const shellProcess = kernelInfo.pid === 1 && !kernelInfo.isThread;
+  const inherited = kernelInfo.stdio?.[kind === 'stdout' ? 1 : 2] === 'inherit';
+  let pendingBytes = 0, stream = null;
+  stream = createStdioWritable(kind, (chunk, encoding, callback, text) => {
+    if (shellProcess) { (kind === 'stdout' ? out : errOut)(text(chunk, encoding)); if (callback) queueNextTick(callback, null); return true; }
+    const bytes = typeof chunk === 'string' ? Buffer.from(chunk, encoding || 'utf8') : Buffer.from(chunk);
     if (pendingBytes + bytes.length > 8 * 1024 * 1024) throw virtualError('ERR_CHILD_PROCESS_STDIO_MAXBUFFER', 'Pending virtual output exceeds 8 MiB. Respect stream backpressure.');
-    pendingBytes += bytes.length;
-    kernelCall('write-output', { stream: kind, bytes }).then(() => { pendingBytes -= bytes.length; callback?.(null); if (pendingBytes < 65536) stream.emit('drain'); }, e => { pendingBytes -= bytes.length; if (callback) callback(e); else { try { stream.emit('error', e); } catch (failure) { kernelUnhandled(failure); } } });
-    return pendingBytes < 65536;
-  };
-  stream.end = (chunk, encoding, callback) => { if (typeof chunk === 'function') { callback = chunk; chunk = undefined; } if (typeof encoding === 'function') { callback = encoding; encoding = undefined; } if (chunk !== undefined) stream.write(chunk, encoding); stream.writable = false; stream.writableEnded = true; kernelFlush().then(() => { stream.emit('finish'); callback?.(); }); return stream; };
+    pendingBytes += bytes.length; stream._writableLength = pendingBytes;
+    kernelCall('write-output', { stream: kind, bytes }).then(() => {
+      pendingBytes -= bytes.length; stream._writableLength = pendingBytes;
+      if (callback) callback(null);
+      if (pendingBytes < 65536 && stream._pendingDrain) { stream._pendingDrain = false; stream.emit('drain'); }
+    }, e => {
+      pendingBytes -= bytes.length; stream._writableLength = pendingBytes;
+      if (callback) callback(e); else { try { stream.emit('error', e); } catch (failure) { kernelUnhandled(failure); } }
+    });
+    const ok = pendingBytes < 65536;
+    if (!ok) stream._pendingDrain = true;
+    return ok;
+  }, { isTTY: () => shellProcess ? shellStreamIsTerminal(kind) : inherited || undefined, highWaterMark: 65536, flush: () => kernelFlush() });
   return stream;
 }
 async function runWorkerThreadEntry() {

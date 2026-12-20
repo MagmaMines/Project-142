@@ -69,8 +69,11 @@ running kernel (`run`, `kill`, `http`, `httpJson`, `waitForServer`, file writes,
 `createWorkspaceBackup`) reject at once with `ERR_KERNEL_STOPPED` when the
 kernel was never started (`autostart: false`) or was `stop()`ped, and with
 `ERR_KERNEL_DESTROYED` after `destroy()`. They never wait for a `start()` that
-may not come. `mountPreview` is the exception: it shows its loading screen and
-attaches once you call `start()`, so you can mount the preview first.
+may not come. `mountPreview` is the exception: before the first `start()` it
+shows its loading screen and attaches once the kernel boots, so you can mount
+the preview first. After `stop()`, `mountPreview()` and `handle.reload()`
+reject with `ERR_KERNEL_STOPPED` (and `ERR_KERNEL_DESTROYED` after
+`destroy()`) instead of showing the loading screen indefinitely.
 
 Known events have typed payloads (`WebNoderEventMap`):
 
@@ -146,7 +149,13 @@ not also print the same chunks from stdout/stderr events unless desired.
   well: arrays, brace expansion, `(( … ))`, `for ((…))`, `$'…'`, `<(…)`/`>(…)`,
   `pushd`/`popd` and aliases, plus `awk` and `od`. `select` and job control
   fail with an explicit error; run that logic in a `node` script.
-- Serialize foreground terminal commands. The SDK is not a full PTY.
+- `run()` calls are queued and run one at a time, in call order, so each
+  result carries only its own output: `Promise.all([kernel.run('a'),
+  kernel.run('b')])` runs `a`, then `b`. While a call waits in the queue, its
+  `signal` or `timeoutMs` (which counts the waiting time) rejects only that
+  call, because nothing was started. Output that a background job (`cmd &`)
+  writes while another command runs is credited to that command, as in a
+  shared terminal. The SDK is not a full PTY.
 - `run('node server.js')` resolves once the entry file has been evaluated and
   its startup work (pending fs calls, referenced timers, kernel calls) has
   settled. Listening servers, stdio and IPC do not keep it pending, so the
@@ -285,8 +294,12 @@ All three accept the same `WebNoderIntegrationOptions`:
 | `swPath` | bundled `o/site/coi-sw.js` | File to serve as the service worker |
 | `serveRootKernel` | `false` | Also serve the kernel at `/webnoder-kernel.js` |
 
-An unrecognised `coop`/`coep`/`corp` value **silently falls back to the
-default**; it does not throw. Every response gets `Origin-Agent-Cluster: ?1`.
+An unset (`undefined`/`null`) `coop`/`coep`/`corp` uses the default. Any other
+value outside the list **throws** a `TypeError` with code
+`ERR_WEBNODER_INVALID_OPTION` when the middleware, plugin or header set is
+created, so a typo such as `coep: 'credentialles'` fails at startup instead of
+quietly serving a different policy. Every response gets
+`Origin-Agent-Cluster: ?1`.
 
 Served routes (GET and HEAD only; any other method passes through to your app):
 

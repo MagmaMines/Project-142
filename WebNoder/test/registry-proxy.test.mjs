@@ -120,7 +120,7 @@ test('proxy: read-only, no open proxy, no credential leaks, upstream auth errors
     const forged = Buffer.from('http://169.254.169.254/latest/meta-data').toString('base64url');
     assert.equal((await proxy.handle(new Request(APP + '/__webnoder__/registry/-/t/0/' + forged + '/x.tgz'))).status, 404);
     assert.equal((await proxy.handle(new Request(APP + '/__webnoder__/registry/-/t/7/' + forged + '/x.tgz'))).status, 404);
-    for (const bad of ['../etc/passwd', '%2e%2e', 'UPPER', '@acme%2f..', '%40acme%2f%2e%2e']) {
+    for (const bad of ['../etc/passwd', '%2e%2e', '@ACME%2fui', 'UP%2f..%2fx', '@acme%2f..', '%40acme%2f%2e%2e']) { // unscoped capitals are legal legacy names (NTF-152)
       const response = await proxy.handle(new Request(APP + '/__webnoder__/registry/' + bad));
       assert.ok(response === null || response.status === 404, bad + ' is never served');
     }

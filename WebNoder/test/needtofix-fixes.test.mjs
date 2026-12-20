@@ -746,3 +746,229 @@ test('NTF-210/211: npm uninstall takes one name or several, removes the folders 
     assert.throws(() => api.spawn(''), error => error.name === 'WebNoderAPIError' && typeof error.code === 'string');
   } finally { process.off('unhandledRejection', onUnhandled); }
 });
+
+/* ---- Batch: NTF-054, 105, 126, 148, 149, 152, 176, 181, 185, 207, 222 ----
+ * The runtime cases are recorded scripts in test/fixtures/needtofix/; each one
+ * prints what it observes and must print exactly what Node 22 prints. */
+const needtofixFixture = name => fs.readFileSync(new URL('./fixtures/needtofix/' + name, import.meta.url), 'utf8');
+const sameAsNodeFixtures = (rt, prefix, names) => sameAsNode(rt, prefix, names.map(name => [name, needtofixFixture(name)]));
+
+test('NTF-185: Buffer encodings, write, search, compare and argument errors match Node', async () => {
+  const rt = loadRuntime({ keep: true });
+  await sameAsNodeFixtures(rt, 'ntf185-', ['ntf185-buffer.cjs', 'ntf185-buffer-fuzz.cjs']);
+});
+
+test('NTF-181: process.stdout/stderr are real Writables, and stream callbacks get Node\'s arguments', async () => {
+  const rt = loadRuntime({ keep: true });
+  await sameAsNodeFixtures(rt, 'ntf181-', ['ntf181-stdio.cjs', 'ntf181-stream-callbacks.cjs']);
+});
+
+test('NTF-207: named modp groups generate keys and negotiate secrets like Node', async () => {
+  const rt = loadRuntime({ keep: true, globals: { crypto: { getRandomValues: a => nodeCrypto.getRandomValues(a) } } });
+  await sameAsNodeFixtures(rt, 'ntf207-', ['ntf207-dh-groups.cjs']);
+  /* Interop: the same private key gives the same public key and secret as Node. */
+  const node = nodeCrypto.getDiffieHellman('modp14');
+  node.generateKeys();
+  const r = await runNodeScript(rt, 'ntf207-interop.cjs', `const c = require('crypto');
+    const g = c.createDiffieHellman(c.getDiffieHellman('modp14').getPrime(), 2);
+    g.setPrivateKey(Buffer.from('${node.getPrivateKey('hex')}', 'hex'));
+    console.log(g.generateKeys('hex'));
+    console.log(g.computeSecret('${node.getPublicKey('hex')}', 'hex', 'hex'));`);
+  const [publicKey, secret] = r.stdout.trim().split('\n');
+  assert.equal(publicKey, node.getPublicKey('hex'));
+  assert.equal(secret, node.computeSecret(node.getPublicKey()).toString('hex'));
+});
+
+/* node --test turns on async hooks, and V8 then stamps async-id symbols on
+ * every promise in the process, the sandboxed runtime's included. A browser
+ * has no such properties, so scripts that print promises run in a plain child. */
+function sameAsNodeInChild(prefix, names) {
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), prefix));
+  try {
+    for (const name of names) {
+      const source = needtofixFixture(name);
+      fs.writeFileSync(nodePath.join(scratch, name), source);
+      const expected = execFileSync(process.execPath, [nodePath.join(scratch, name)], { encoding: 'utf8' });
+      const driver = `import { loadRuntime } from ${JSON.stringify(new URL('./helpers/runtime.mjs', import.meta.url).href)};
+        const rt = loadRuntime({ keep: true });
+        rt.FS['/project/' + ${JSON.stringify(name)}] = { c: ${JSON.stringify(source)}, m: Date.now() };
+        const r = await rt.run('node ' + ${JSON.stringify(name)});
+        process.stdout.write(r.stdout);
+        process.exit(0);`;
+      const got = execFileSync(process.execPath, ['--input-type=module', '-e', driver], { encoding: 'utf8' });
+      assert.equal(got, expected, name);
+    }
+  } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+}
+
+test('NTF-222: console.table and inspect(Promise) print what Node prints', () => {
+  sameAsNodeInChild('ntf222-', ['ntf222-console-table.cjs', 'ntf222-promise-inspect.cjs']);
+});
+
+test('NTF-176: fs flags, modes, append descriptors, rmdir recursive, trailing slashes, hard links and inodes match Node', async () => {
+  const rt = loadRuntime({ keep: true });
+  await sameAsNodeFixtures(rt, 'ntf176-', ['ntf176-fs-flags.cjs']);
+});
+
+test('NTF-105: node:test mock.timers works like Node and each test gets its own tracker', async () => {
+  const rt = loadRuntime({ keep: true });
+  await sameAsNodeFixtures(rt, 'ntf105-', ['ntf105-mock-timers.mjs']);
+  const r = await runNodeScript(rt, 'ntf105-per-test.mjs', `import test from 'node:test';
+import assert from 'node:assert';
+test('fake time', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 500 });
+  let fired = 0; setTimeout(() => fired++, 1000);
+  t.mock.timers.tick(999); assert.equal(fired, 0);
+  t.mock.timers.tick(1); assert.equal(fired, 1);
+  assert.equal(Date.now(), 1500);
+  console.log('MARK fake ok');
+});
+test('real timers are back after the previous test', async () => {
+  assert.equal(Date.isMock, undefined);
+  await new Promise(r => setTimeout(r, 5));
+  console.log('MARK real ok');
+});
+test('method mocks take an implementation', (t) => {
+  const o = { f: () => 1 };
+  const m = t.mock.method(o, 'f', () => 2);
+  console.log('MARK method', o.f(), m.mock.calls.length);
+});`);
+  const marks = r.stdout.split('\n').filter(line => line.startsWith('MARK '));
+  assert.deepEqual(marks, ['MARK fake ok', 'MARK real ok', 'MARK method 2 1']);
+  assert.match(r.stdout, /pass 3/);
+});
+
+test('NTF-054: os.userInfo(), the os uid helpers and process.getuid() report one identity', async () => {
+  const rt = loadRuntime({ keep: true });
+  const r = await runNodeScript(rt, 'ntf054.cjs', `const os = require('os');
+    const info = os.userInfo();
+    console.log(JSON.stringify(info));
+    console.log(JSON.stringify([process.getuid(), process.geteuid(), process.getgid(), process.getegid()]));
+    console.log(JSON.stringify([os.getuid?.(), os.getgid?.()]));
+    console.log(Buffer.isBuffer(os.userInfo({ encoding: 'buffer' }).username), os.homedir() === process.env.HOME || os.homedir() === info.homedir);
+    console.log(require('fs').statSync('.').uid === process.getuid(), process.umask().toString(8));`);
+  const lines = r.stdout.trim().split('\n');
+  assert.deepEqual(JSON.parse(lines[0]), { uid: 1000, gid: 1000, username: 'webnoder', homedir: '/', shell: '/bin/sh' });
+  assert.deepEqual(JSON.parse(lines[1]), [1000, 1000, 1000, 1000]);
+  assert.ok(['[1000,1000]', '[null,null]'].includes(lines[2]), lines[2]);
+  assert.equal(lines[3], 'true true');
+  assert.equal(lines[4], 'true 22');
+});
+
+test('NTF-126: a misspelt coop/coep/corp value fails at configuration time', async () => {
+  const { getCrossOriginIsolationHeaders, ISOLATION_OPTION_VALUES } = await import('../o/embed/shared.mjs');
+  const { createWebNoderMiddleware } = await import('../o/embed/server.mjs');
+  const defaults = getCrossOriginIsolationHeaders({});
+  assert.equal(defaults['Cross-Origin-Embedder-Policy'], 'require-corp');
+  assert.equal(defaults['Cross-Origin-Opener-Policy'], 'same-origin');
+  assert.equal(defaults['Cross-Origin-Resource-Policy'], 'same-origin');
+  assert.equal(getCrossOriginIsolationHeaders({ coep: null, corp: undefined })['Cross-Origin-Embedder-Policy'], 'require-corp');
+  for (const [key, values] of Object.entries(ISOLATION_OPTION_VALUES)) for (const value of values) getCrossOriginIsolationHeaders({ [key]: value });
+  assert.equal(getCrossOriginIsolationHeaders({ coep: 'credentialless' })['Cross-Origin-Embedder-Policy'], 'credentialless');
+  for (const bad of [{ coep: 'credentialles' }, { coep: 'require-cors' }, { corp: 'same_site' }, { coop: 'unsafe-none' }, { coep: true }, { corp: '' }]) {
+    assert.throws(() => getCrossOriginIsolationHeaders(bad), error => error instanceof TypeError && error.code === 'ERR_WEBNODER_INVALID_OPTION' && error.message.includes(Object.keys(bad)[0]), JSON.stringify(bad));
+  }
+  assert.throws(() => createWebNoderMiddleware({ coep: 'credentialles' }), { code: 'ERR_WEBNODER_INVALID_OPTION' });
+});
+
+test('NTF-152: the registry proxy forwards legacy capitalised package names', async () => {
+  const http = await import('node:http');
+  const { createRegistryProxy } = await import('../o/embed/registry-proxy.mjs');
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push(decodeURIComponent(req.url));
+    const name = decodeURIComponent(req.url.slice(1));
+    if (name !== 'JSONStream') { res.writeHead(404).end('{}'); return; }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ name, 'dist-tags': { latest: '1.3.5' }, versions: { '1.3.5': { name, version: '1.3.5', dist: { tarball: 'http://' + req.headers.host + '/JSONStream/-/JSONStream-1.3.5.tgz' } } } }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const authorized = [];
+    const proxy = createRegistryProxy({ upstream: { url: origin, tarballOrigins: [] }, allowAnonymous: true, authorize: (_session, info) => { authorized.push(info.name); return true; } });
+    const response = await proxy.handle(new Request('https://ide.example.test/__webnoder__/registry/JSONStream'));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).name, 'JSONStream');
+    assert.deepEqual(seen, ['/JSONStream'], 'the upstream was asked, under the exact name');
+    /* An unsigned standard tarball path keeps its case for authorize(). */
+    const unsigned = Buffer.from(origin + '/JSONStream/-/JSONStream-1.3.5.tgz').toString('base64url');
+    await proxy.handle(new Request('https://ide.example.test/__webnoder__/registry/-/t/0/' + unsigned + '/JSONStream-1.3.5.tgz'));
+    assert.ok(authorized.includes('JSONStream'), JSON.stringify(authorized));
+    /* Scoped names stay lowercase-only, and traversal is still refused. */
+    for (const bad of ['@Acme%2fui', '..', 'a%2f..%2fb', 'UPPER%2f..%2fx']) {
+      const refused = await proxy.handle(new Request('https://ide.example.test/__webnoder__/registry/' + bad));
+      assert.ok(refused === null || refused.status === 404, bad + ' is never served');
+    }
+    assert.deepEqual(seen, ['/JSONStream', '/JSONStream/-/JSONStream-1.3.5.tgz'], 'refused names never reach the upstream');
+  } finally { server.close(); }
+});
+
+/* The SDK in a VM with a scripted channel, as in the NTF-171 test above. */
+async function scriptedKernel() {
+  const vm = await import('node:vm');
+  const posted = [];
+  const context = {
+    document: { createElement() { return { setAttribute() {}, addEventListener() {}, remove() {}, style: {}, contentWindow: { postMessage() {} } }; }, body: { appendChild() {} }, querySelector() { return null; } },
+    setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: id => clearTimeout(id),
+    Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, Promise, Error, TypeError, Object, Set, Map, URL, Date,
+    btoa: globalThis.btoa, atob: globalThis.atob,
+  };
+  context.window = context;
+  context.addEventListener = () => {}; context.removeEventListener = () => {};
+  context.globalThis = context;
+  const api = vm.runInNewContext(fs.readFileSync(new URL('../o/embed/webnoder-kernel.js', import.meta.url), 'utf8') + '\n;WebNoderKernel;', context);
+  const k = api.create({ loading: false, autostart: false });
+  k._state = 'ready'; k._ready.resolve(k); k._booted.resolve(k);
+  k._channel = { postMessage(m) { posted.push(m); }, close() {} };
+  const commands = () => posted.filter(m => m.type === 'cmd');
+  const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+  return { k, posted, commands, settle };
+}
+
+test('NTF-148: concurrent run() calls are queued, so each result carries only its own output', async () => {
+  const { k, commands, settle } = await scriptedKernel();
+  const first = k.run('echo one');
+  const second = k.run('echo two');
+  await settle();
+  assert.equal(commands().length, 1, 'the second command waits for the first');
+  k._receive({ type: 'stdout', data: 'one\n' });
+  k._receive({ type: 'done', id: commands()[0].id, code: 0 });
+  assert.deepEqual({ ...(await first) }, { code: 0, stdout: 'one\n', stderr: '', cwd: undefined, outputTruncated: false });
+  await settle();
+  assert.equal(commands().length, 2);
+  assert.equal(commands()[1].line, 'echo two');
+  k._receive({ type: 'stdout', data: 'two\n' });
+  k._receive({ type: 'done', id: commands()[1].id, code: 0 });
+  assert.equal((await second).stdout, 'two\n');
+
+  /* While queued, abort and timeout reject only that caller; nothing is stopped. */
+  const busy = k.run('sleep');
+  const controller = new AbortController();
+  const aborted = k.run('never', { signal: controller.signal });
+  const timed = k.run('never either', { timeoutMs: 20 });
+  await settle();
+  controller.abort();
+  await assert.rejects(aborted, { name: 'AbortError' });
+  await assert.rejects(timed, error => error.code === 'ETIMEDOUT' && error.queued === true);
+  assert.equal(k.state, 'ready', 'the kernel was not stopped');
+  const after = k.run('echo three');
+  k._receive({ type: 'done', id: commands()[2].id, code: 0 });
+  await busy;
+  await settle();
+  assert.deepEqual(commands().map(c => c.line), ['echo one', 'echo two', 'sleep', 'echo three'], 'cancelled calls were never sent');
+  k._receive({ type: 'done', id: commands()[3].id, code: 0 });
+  assert.equal((await after).code, 0);
+});
+
+test('NTF-149: mountPreview() and reload() reject after stop() instead of hanging', async () => {
+  const { k, settle } = await scriptedKernel();
+  const iframe = { setAttribute() {}, addEventListener() {}, removeEventListener() {}, contentWindow: { postMessage() {} } };
+  k.stop();
+  assert.equal(k.state, 'stopped');
+  const outcome = await Promise.race([
+    k.mountPreview(iframe, { port: 3000, inspector: false }).then(() => 'resolved', error => error.code),
+    new Promise(resolve => setTimeout(() => resolve('still pending'), 200)),
+  ]);
+  assert.equal(outcome, 'ERR_KERNEL_STOPPED');
+  await settle();
+});

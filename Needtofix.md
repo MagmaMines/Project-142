@@ -62,12 +62,16 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
 | 4 | Runtime part 2: `worker-runtime.js` 13,000–end; `frame-kernel.js`, `preview-bridge.js`, `stream-kit.js`, installer, other runtime files | **done**: NTF-200–222 (3 S2). `preview-bridge.js`, `api.js`, compat data, `o/netlify.toml` read in full; the rest by security-relevant reading, section map and about 400 probes. The ranges still to read line by line are listed in the session-4 method note and move to session 5, with browser confirmation of NTF-213 and 215 |
 | 5 | **Changed by the owner to a fix session** ("fix everything"). The IDE audit and browser confirmations move to session 6 | **done**: 18 findings fixed (16 fully, NTF-204 and NTF-205 partly), each with regression tests in `WebNoder/test/needtofix-fixes.test.mjs`; see the session-5 summary |
 | 6 | **Fix session, continued** (owner: "push session 5, then start session 6"). The original session-6 audit scope (tests, licensing material, competitor review, final ranking) and the IDE/browser confirmations are deferred | **done**: 17 findings fixed and 6 partly fixed, 3 new findings (NTF-223 and NTF-225 open, NTF-224 fixed); see the session-6 summary |
-| 7 | **Fix session, continued** (owner: "continue this operation"). Focus: the WebKit regression found by the session-6 evidence, then the open runtime and shell findings | **done**: NTF-225 (root cause found by bisection on CI: startup BYOB probe in the stream/web shim; boot handshake and kernel startup watchdog added; WebKit back in the README table), NTF-223 (`process.nextTick` queue) and the rest of NTF-204/205 (bash arrays and syntax, `awk`, `od`, `pushd`/`popd`, aliases), then an S3/S4 backlog batch of 11 (NTF-094, 171, 180, 182, 184, 186, 192, 198, 208, 210, 211); see the session-7 summary |
+| 7 | **Fix session, continued** (owner: "continue this operation"). Focus: the WebKit regression found by the session-6 evidence, then the open runtime and shell findings | **done**: NTF-225 (root cause found by bisection on CI: startup BYOB probe in the stream/web shim; boot handshake and kernel startup watchdog added; WebKit back in the README table), NTF-223 (`process.nextTick` queue) and the rest of NTF-204/205 (bash arrays and syntax, `awk`, `od`, `pushd`/`popd`, aliases), then two S3/S4 backlog batches of 11 each (NTF-094, 171, 180, 182, 184, 186, 192, 198, 208, 210, 211; then NTF-054, 105, 126, 148, 149, 152, 176, 181, 185, 207, 222); see the session-7 summary |
 
 ## Summary (updated each session)
 
-### After session 7 (fix session): 48 of 225 findings fully fixed, 6 partly (sessions 5 to 7)
+### After session 7 (fix session): 59 of 225 findings fully fixed, 6 partly (sessions 5 to 7)
 
+- **Second S3/S4 backlog batch: 11 more findings fixed**, each with a regression test in `WebNoder/test/needtofix-fixes.test.mjs` that fails on the previous code (checked by running the new tests against the previous runtime and SDK: 11 of 11 fail). Runtime fixtures in `WebNoder/test/fixtures/needtofix/` run through Node and the runtime and must print the same:
+  - **Runtime:** NTF-185 `Buffer` encodings and arguments; NTF-181 `process.stdout`/`stderr` as real streams, plus stream callback arguments; NTF-207 named Diffie-Hellman groups; NTF-222 `console.table` and promise inspection; NTF-054 one user identity; NTF-176 `fs` flags, modes, descriptors, trailing slashes, hard links and inodes; NTF-105 `node:test` `mock.timers` and per-test trackers.
+  - **SDK and serving:** NTF-126 invalid `coop`/`coep`/`corp` fail closed; NTF-148 `run()` calls are queued; NTF-149 `mountPreview()`/`reload()` reject after `stop()`; NTF-152 the registry proxy accepts legacy capitalised names.
+  - Breaking changes are listed in CHANGELOG.md (Unreleased).
 - **S3/S4 backlog batch: 11 more findings fixed**, each with a regression test in `WebNoder/test/needtofix-fixes.test.mjs` that fails on the previous runtime (NTF-192 also in `test/degraded-browser.test.mjs`):
   - **NTF-186 (S3):** the built-in `typescript` fallback is synchronous, keys its cache on the whole source, finds `tsconfig.json` in parent directories and reports `0.0.0-webnoder-fallback`; JSX goes through `transpileAsync()`. The heuristic type stripper was replaced with a real, position-preserving TypeScript eraser (1,593 of 1,637 real-world files token-identical to `tsc`; 1,866 of 1,866 plain JavaScript files unchanged).
   - **NTF-180 (S3)** `for await` over a failing stream; **NTF-184 (S3)** full-hash WebAssembly cache key; **NTF-210 (S3)** `npm install`/`uninstall` prune removed packages; **NTF-211 (S3)** runtime API `npm.uninstall`, `spawn` and error codes; **NTF-094 (S3) / NTF-198 (S4)** text starting with the binary marker stays text; **NTF-182 (S3)** duplicate of NTF-223.
@@ -1204,6 +1208,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-054 · Two different `os.userInfo()` and `hostname()` implementations
 - **Severity:** S3 · **Category:** BUG (verify in session 3)
+- **Status:** **fixed (session 7).** There is one identity, `RUNTIME_USER`: `os.userInfo()` returns uid and gid 1000, user `webnoder`, shell `/bin/sh` and `$HOME` (default `/`); `os.homedir()`, `process.getuid()`/`getgid()`/`geteuid()`/`getegid()` and the owners in `fs.stat` all agree, and `process.umask()` returns `0o022`. Test: `NTF-054` in `WebNoder/test/needtofix-fixes.test.mjs` checks every source against the others; it fails on the previous runtime.
 - **Where:**
   - `o/runtime/worker-runtime.js:3326-3335`: `uid: 0, gid: 0`, `homedir: '/'`, with no `shell`;
   - `o/runtime/worker-runtime.js:11813`: `uid: 1000, gid: 1000`, `shell: '/bin/sh'`;
@@ -1656,6 +1661,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-105 · `mock.timers` "does nothing", despite "anything unsupported throws"
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** `mock.timers` is a port of Node 22's `mock_timers.js`: it fakes `setTimeout`, `setInterval`, `setImmediate`, `Date` and `scheduler.wait`, with Node's ordering (time, then creation order), interval re-insertion, `tick`/`runAll`/`setTime`/`reset` and the same error codes and messages. Each test's `t.mock` is its own tracker, restored when the test ends, and `mock.method(obj, name, impl)` now uses `impl`. `--test-concurrency` stays serial; GUIDE.md now says so and no longer claims `mock.timers` does nothing. Test: `NTF-105` in `WebNoder/test/needtofix-fixes.test.mjs` runs a fixture through Node and the runtime and compares the output, then checks per-test trackers; it fails on the previous runtime. Not implemented (documented): `mock.getter`/`mock.setter`.
 - **Where:** `GUIDE.md:658-659` against `:666`
 - **What:**
   - `node:test`'s `mock.timers` is a silent no-op.
@@ -1852,6 +1858,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 
 #### NTF-126 · The `coop`/`coep`/`corp` options of the serving middleware silently ignore typos
 - **Severity:** S3 · **Category:** SEC / DX
+- **Status:** **fixed (session 7).** `getCrossOriginIsolationHeaders`, the serving middleware and the Vite plugin validate `coop`/`coep`/`corp`: unset uses the default, anything outside the documented list throws a `TypeError` with code `ERR_WEBNODER_INVALID_OPTION` at configuration time (fail closed). Test: `NTF-126` in `WebNoder/test/needtofix-fixes.test.mjs` checks the defaults, every allowed value and the typos; it fails on the previous code.
 - **Where:** `API_REFERENCE.md:276-277`
 - **What:**
   - A misspelt value such as `coep: 'require-cors'` or `coep: 'credentialles'` silently becomes the default with no warning.
@@ -2114,6 +2121,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-148 · Concurrent `run()` calls are accepted, and their output is attributed to the oldest command
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** The SDK queues `run()` calls and sends the next only after the previous one settles, so each result holds only its own output. A queued call's `timeoutMs` and `signal` also cover the wait: a call that times out or is aborted while queued rejects (`ETIMEDOUT` with `error.queued`, or `AbortError`) and is never sent. Output from background jobs still goes to the command that is running (documented). Test: `NTF-148` in `WebNoder/test/needtofix-fixes.test.mjs` drives a scripted kernel channel; it fails on the previous SDK.
 - **Where:** `o/embed/webnoder-kernel-api.template.js:1453-1466`; `API_REFERENCE.md:146`
 - **What:**
   - Output from the kernel has no command id. The SDK credits all `stdout` and `stderr` to "the oldest pending" command.
@@ -2123,6 +2131,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-149 · `mountPreview()` and `reload()` hang forever after `stop()`
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** `mountPreview()` and `handle.reload()` wait through `_whenPreviewable()`, which rejects with `ERR_KERNEL_STOPPED` once `stop()` has been called; before the first `start()` they still wait for the kernel. Test: `NTF-149` in `WebNoder/test/needtofix-fixes.test.mjs` stops a kernel and expects the rejection within 200 ms; it hangs on the previous SDK.
 - **Where:** `o/embed/webnoder-kernel-api.template.js:1194` (`await this._ready.promise`), `:545-550`
 - **What:**
   - `stop()` replaces `_ready` with a fresh deferred that only resolves on a later `start()`.
@@ -2147,6 +2156,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-152 · The registry proxy refuses legacy package names that contain capital letters
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** `PACKAGE_NAME` accepts capital letters in unscoped names (npm's legacy names, `JSONStream`, `Base64`); scoped names stay lowercase as npm requires, and the tarball path no longer lowercases the name, so the authorization hook sees the real name. `..` and encoded slashes are still refused before the upstream is contacted. Test: `NTF-152` in `WebNoder/test/needtofix-fixes.test.mjs` serves `JSONStream` from a local upstream through the proxy; it fails on the previous code.
 - **Where:** `o/embed/registry-proxy.mjs:19` (`PACKAGE_NAME`), `:229`
 - **What:** The name pattern only allows lowercase. npm still serves older packages with capitals (`JSONStream`, `Base64` and others), and they appear in many dependency trees.
 - **Evidence:** `GET /__webnoder__/registry/JSONStream` on the proxy returned **404** without contacting the upstream.
@@ -2361,6 +2371,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-176 · `fs` ignores open flags and modes on whole-file writes, plus a set of smaller divergences
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** `fs` validates open flags (`ERR_INVALID_ARG_VALUE`) and honours them in `openSync`, `writeFileSync`, `appendFileSync` and the streams (`wx` → `EEXIST`, `r+` on a missing file → `ENOENT`, `a` appends); new files get `mode & ~umask` (644 by default) and directories 755; append descriptors always write at the end; writing a read-only descriptor gives `EBADF` and opening a directory for writing `EISDIR`; a trailing slash after a file gives `ENOTDIR`; `existsSync('')` is false; `rmdirSync(path, { recursive: true })` removes the tree; `linkSync` makes a real hard link (shared content and `nlink`, for the session); inode numbers are stable per path. Test: `NTF-176` in `WebNoder/test/needtofix-fixes.test.mjs` runs a 46-line fixture through Node and the runtime and compares the output; it fails on the previous runtime.
 - **Where:** `o/runtime/worker-runtime.js:2471-2498` (`writeFileSync`), `:2557` (`appendFileSync`), `:2540` (`rmdirSync`), `:2107-2111` (`openSync`/`writeSync`/`fdEntry`); final behaviour measured after the fills at `:12162+`
 - **What** (Node 22 vs runtime, measured):
 
@@ -2429,6 +2440,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-181 · `process.stdout` and `process.stderr` aren't streams: write callbacks never run, and `once`/`removeListener` are missing
 - **Severity:** S3 · **Category:** COMP
+- **Status:** **fixed (session 7).** `process.stdout` and `process.stderr` are real `stream.Writable` objects: write callbacks run asynchronously, in the same order as in Node, `once`/`off`/`removeListener`/`cork` exist, `writable` is true, `fd` is 1 and 2, `process.stdin.fd` is 0, and `write()` validates its arguments like Node. A write after `end()` is dropped without throwing, so a program cannot crash the terminal. `process.memoryUsage.rss()` exists; `stream.finished` and `stream.pipeline` call back with Node's arguments and `Writable#destroyed` is a boolean. Test: `NTF-181` in `WebNoder/test/needtofix-fixes.test.mjs` compares two fixtures with Node; it fails on the previous runtime.
 - **Where:** `o/runtime/worker-runtime.js:2636-2640` (`stdout:{ write:(s)=>{ out(s); return true; }, … on(){}, end(){} }`, and the same for `stderr`)
 - **Evidence** (Node vs runtime): `process.stdout.write('', cb)` calls `cb` in Node and never in the runtime. The runtime also reports:
   - `typeof process.stdout.once`, `typeof process.stdout.removeListener`: `undefined`;
@@ -2463,6 +2475,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-185 · Buffer encoding and argument handling differ from Node in ways that corrupt data
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** `Buffer` encoding and argument handling were rewritten after Node: `alloc`/`fill` with buffers, strings, booleans and offsets; `ascii`/`latin1`/`binary`; hex stops at the first invalid pair; base64 and base64url skip invalid characters; `write`, `indexOf`/`lastIndexOf`/`includes`, `compare`/`equals` and `concat` take Node's arguments; invalid input throws Node's coded errors. Test: `NTF-185` in `WebNoder/test/needtofix-fixes.test.mjs` compares a 93-case fixture and a seeded fuzz fixture with Node; both fail on the previous runtime.
 - **Where:** `o/runtime/worker-runtime.js:797-804` (`Buffer.from` encodings), `:818-824` (`alloc` fill), `:827` (`concat`), `:848-849` (`equals`/`compare`), `:854` (`write`), `:931-952` (`indexOf`/`lastIndexOf`)
 - **Evidence** (Node 22 vs runtime, same script):
 
@@ -2714,6 +2727,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-207 · `crypto.getDiffieHellman('modp14')` can't generate keys or compute a secret
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** `getDiffieHellman('modp1'…'modp18')` returns a working `DiffieHellmanGroup`: `generateKeys` and `computeSecret` work and agree with Node (a modp14 exchange between the runtime and host Node gives the same secret), invalid peer keys are rejected as in Node, and the group has no `setPublicKey`/`setPrivateKey`, like Node's. Test: `NTF-207` in `WebNoder/test/needtofix-fixes.test.mjs` (and `test/crypto.test.mjs`); it fails on the previous runtime.
 - **Where:** `o/runtime/worker-runtime.js:12843-12863` (`DiffieHellmanGroup`: `generateKeys` and `computeSecret` throw at `:12862-12863`)
 - **What:** `getDiffieHellman('modp14').generateKeys()` and `.computeSecret(…)` throw `ERR_CRYPTO_INVALID_STATE`. Node supports both for all `modp1`–`modp18` groups. `createDiffieHellman(512)` works, so only the named groups are broken.
 - **Why it matters:** The named groups are the documented way to do classic DH in Node (SSH and IKE libraries, test vectors). `NODE_COMPATIBILITY_REPORT.md` scores `crypto` at 100% because `getDiffieHellman` exists, though it can't be used.
@@ -2845,6 +2859,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-222 · `console.table` draws a broken table and ignores the `properties` argument; resolved promises print as `<pending>`
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** `console.table` is a port of Node's table (an `(index)` column, `Values` for primitives, quoted strings, the `properties` argument, Node's border characters). `util.inspect` shows a promise's state and value: the global `Promise` is a transparent `Proxy` that records how each promise settles. Remaining difference (documented): promises the engine creates itself, such as an `async` function's result, still print `<pending>`. Test: `NTF-222` in `WebNoder/test/needtofix-fixes.test.mjs` compares two fixtures with Node in a plain child process (under `node --test` the host adds async-hook symbols to every promise); it fails on the previous runtime.
 - **Where:** `o/runtime/worker-runtime.js` console section (`:18716` onwards)
 - **What:**
   - `console.table([{ a: 1, b: 'x' }, { a: 2, c: true }])` has no `(index)` column. Every cell is followed by a doubled border (`│ a ││ b ││ c    ││`), and strings aren't quoted (`x` instead of `'x'`).

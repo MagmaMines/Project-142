@@ -711,10 +711,17 @@ byte-for-byte Node:
 - no native addons. `node:test` is a real runner: test files run their tests
   after the entry evaluates and exit 1 on failure, with the `spec`, `tap` and
   `dot` reporters, `--test-name-pattern`, hooks, subtests, `skip`/`todo`, and
-  `node --test` file discovery (`test/node-test-runner.test.mjs`). Not
-  implemented: `--test-concurrency` (files run one after another), coverage
-  (`--experimental-test-coverage`), snapshots, and watch mode. `mock` covers
-  `mock.fn` and `mock.method` call tracking only; `mock.timers` does nothing.
+  `node --test` file discovery (`test/node-test-runner.test.mjs`). `mock`
+  provides `mock.fn`, `mock.method` (with an optional implementation),
+  `mock.reset`/`restoreAll`, and a port of Node's `mock.timers` that fakes
+  `setTimeout`, `setInterval`, `setImmediate`, `Date` and
+  `timers/promises`'s `scheduler.wait` (`enable`, `tick`, `runAll`, `setTime`,
+  `reset`, with Node's errors). Each test's `t.mock` is its own tracker and is
+  restored when the test ends. `mock.getter`/`mock.setter` are not
+  implemented. `--test-concurrency` is accepted but test files always run one
+  after another, as with `--test-concurrency=1`. Coverage
+  (`--experimental-test-coverage`), snapshots and watch mode are not
+  implemented.
   vitest runs on all four pools (`forks`, `threads`, `vmThreads`, `vmForks`)
   with or without cross-origin isolation; memory that is really shared between
   workers needs isolation. jest 30 runs CommonJS suites, including fake

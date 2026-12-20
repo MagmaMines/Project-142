@@ -28,10 +28,31 @@ export function normalizeBasePath(basePath = DEFAULT_BASE_PATH) {
   return withLead.replace(/\/+$/, '');
 }
 
+/* The accepted isolation policies; the first value is the default. A value
+ * outside the list is a configuration error and throws (NTF-126): a typo such
+ * as `coep: 'credentialles'` used to fall back to the default without a word,
+ * so an operator could ship a different policy from the one they wrote. */
+export const ISOLATION_OPTION_VALUES = Object.freeze({
+  coop: Object.freeze(['same-origin', 'same-origin-allow-popups']),
+  coep: Object.freeze(['require-corp', 'credentialless']),
+  corp: Object.freeze(['same-origin', 'same-site', 'cross-origin']),
+});
+
+function isolationOption(options, key) {
+  const allowed = ISOLATION_OPTION_VALUES[key];
+  const value = options[key];
+  if (value === undefined || value === null) return allowed[0];
+  if (typeof value === 'string' && allowed.includes(value)) return value;
+  const error = new TypeError(`WebNoder: invalid "${key}" option ${JSON.stringify(value)}; expected ${allowed.map(item => `'${item}'`).join(', ')} (or leave it unset for '${allowed[0]}')`);
+  error.code = 'ERR_WEBNODER_INVALID_OPTION';
+  throw error;
+}
+
 export function getCrossOriginIsolationHeaders(options = {}) {
-  const coep = options.coep === 'credentialless' ? 'credentialless' : 'require-corp';
-  const corp = options.corp === 'cross-origin' ? 'cross-origin' : options.corp === 'same-site' ? 'same-site' : 'same-origin';
-  const coop = options.coop === 'same-origin-allow-popups' ? 'same-origin-allow-popups' : 'same-origin';
+  options = options || {};
+  const coep = isolationOption(options, 'coep');
+  const corp = isolationOption(options, 'corp');
+  const coop = isolationOption(options, 'coop');
   const headers = {
     [COOP_HEADER]: coop,
     [COEP_HEADER]: coep,

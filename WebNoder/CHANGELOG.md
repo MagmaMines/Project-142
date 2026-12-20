@@ -22,6 +22,13 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
   attestations; verify with `gh attestation verify` (see DEPLOYMENT.md).
 - Security reports go through GitHub private vulnerability reporting; the
   deployed site publishes `/.well-known/security.txt` (RFC 9116).
+- **Breaking (fail closed):** an unknown `coop`, `coep` or `corp` value for
+  `getCrossOriginIsolationHeaders`, the serving middleware or the Vite plugin
+  throws `ERR_WEBNODER_INVALID_OPTION` at configuration time instead of
+  silently becoming the default (NTF-126).
+- The registry proxy serves legacy unscoped package names with capital
+  letters (`JSONStream`, `Base64`) and no longer lowercases tarball names;
+  scoped names stay lowercase (NTF-152).
 - **Breaking (IDE, loopback only):** the same-origin service-worker preview
   (native ES modules and browser HMR) is now an opt-in in Editor settings,
   stored per browser. By default every host uses the sandboxed preview, and the
@@ -50,6 +57,13 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 - `createWorkspaceBackup`, `restoreWorkspace` and `WorkspaceStore` accept
   workspaces up to 384 MiB (256 MiB per file, 40 000 entries).
   `createBackup`/`validateBackup` accept `{ limits }`.
+- **Breaking:** `run()` calls are queued and run one at a time in call
+  order, so each result holds only its own output. A queued call's
+  `timeoutMs`/`signal` also cover its wait; a call that times out or is
+  aborted while queued is never sent (`ETIMEDOUT` with `error.queued`, or
+  `AbortError`) (NTF-148).
+- **Breaking:** `mountPreview()` and a preview handle's `reload()` reject with
+  `ERR_KERNEL_STOPPED` after `stop()` instead of waiting forever (NTF-149).
 
 ### IDE
 
@@ -146,6 +160,44 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 - New `awk` (POSIX awk) and `od` (GNU `od` formats). `echo -e`, `printf`
   (format and `%b`) and `tr` share one escape decoder: `\xHH`, octal, `\u`,
   `\c`.
+- **Breaking (matches Node):** `Buffer` follows Node for every encoding,
+  `alloc`/`fill` value, `write`, `indexOf`/`lastIndexOf`/`includes`,
+  `compare`/`equals` and `concat`. Hex decoding stops at the first invalid
+  pair, base64 skips invalid characters, `ascii`/`latin1` encode one byte per
+  character, and invalid arguments throw Node's coded errors
+  (`ERR_INVALID_ARG_TYPE`, `ERR_UNKNOWN_ENCODING`, `ERR_OUT_OF_RANGE`,
+  `ERR_BUFFER_OUT_OF_BOUNDS`) instead of returning something else (NTF-185).
+- **Breaking (matches Node):** `process.stdout` and `process.stderr` are real
+  `Writable` streams: write callbacks run, `once`/`off`/`removeListener` work,
+  `fd` is 1 and 2 (`process.stdin.fd` is 0), and `write()` validates its
+  arguments (`ERR_INVALID_ARG_TYPE`, `ERR_UNKNOWN_ENCODING`). A write after
+  `end()` is dropped without throwing. `process.memoryUsage.rss()` exists.
+  `stream.finished` and `stream.pipeline` call back with Node's arguments, and
+  `Writable#destroyed` is a boolean (NTF-181).
+- **Breaking (matches Node):** `crypto.getDiffieHellman('modp1'…'modp18')`
+  returns a working `DiffieHellmanGroup` (`generateKeys`, `computeSecret`,
+  interoperable with Node). Peer keys are validated and `setPrivateKey` no
+  longer recomputes the public key (NTF-207).
+- **Breaking (matches Node):** `console.table` draws Node's table (an
+  `(index)` column, quoted strings, the `properties` argument), and
+  `util.inspect` shows a promise's state and value (`Promise { 4 }`). To track
+  that, the global `Promise` is a transparent `Proxy` of the native one;
+  promises created by the engine itself (an `async` function's result) still
+  show `<pending>` (NTF-222).
+- **Breaking:** one identity everywhere: `os.userInfo()` reports uid and gid
+  1000, user `webnoder`, shell `/bin/sh` and `$HOME` (default `/`);
+  `process.getuid()`/`getgid()` and `fs.stat` owners agree (NTF-054).
+- **Breaking (matches Node):** `fs` validates and honours open flags (`wx`,
+  `a`, `r+` …) in `openSync`, `writeFileSync`, `appendFileSync` and streams;
+  new files get `0o666 & ~umask` (644) and directories `0o777 & ~umask` (755);
+  `process.umask()` returns `0o022`; append descriptors write at the end;
+  `EBADF`/`EISDIR` as in Node; a trailing slash on a file is `ENOTDIR`;
+  `existsSync('')` is `false`; `rmdirSync(…, { recursive: true })` works;
+  `linkSync` makes a real hard link for the session; inode numbers are stable
+  (NTF-176).
+- **Breaking (matches Node):** `node:test`'s `mock.timers` really fakes timers
+  and `Date` (a port of Node 22's implementation), each test's `t.mock` is its
+  own tracker, and `mock.method(obj, name, impl)` uses `impl` (NTF-105).
 
 ## 3.0.0-rc.6
 

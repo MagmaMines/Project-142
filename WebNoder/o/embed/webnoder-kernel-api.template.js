@@ -414,6 +414,10 @@
         ? options.previewSessionId.trim().toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 24) || 'session'
         : Math.random().toString(36).slice(2, 10);
       this._commandSeq = 0;
+      /* run() calls are serialized (NTF-148): kernel output carries no command
+       * id, so only one command may be in flight for its stdout/stderr to be
+       * credited correctly. Each call waits for the previous one to settle. */
+      this._runTail = Promise.resolve();
       this._state = 'idle';
       this._buffer = { stdout: '' };
       this._destroyed = false;
@@ -635,6 +639,16 @@
       return this._ready.promise;
     }
 
+    /* mountPreview()/reload() may be called before the first start() and
+     * attach once it boots (documented). After stop() or destroy() nothing
+     * will boot unless the host asks, so they fail like every other call
+     * instead of showing a loading screen forever (NTF-149). */
+    _whenPreviewable() {
+      if (this._destroyed) return Promise.reject(codedError('ERR_KERNEL_DESTROYED', 'This kernel instance was destroyed.'));
+      if (this._state === 'stopped') return Promise.reject(codedError('ERR_KERNEL_STOPPED', 'The kernel was stopped. Call start() before loading the preview.'));
+      return this._ready.promise;
+    }
+
     /* ---------------------------------------------------------------- events */
 
     /** on('stdout'|'stderr'|'server'|'exit'|'files'|'state'|'error', handler) */
@@ -819,11 +833,32 @@
         });
       } else await this._whenRunnable();
       if (signal?.aborted) throw aborted();
-      if (!this._channel || this._destroyed || this._state === 'stopped') throw codedError('ERR_KERNEL_STOPPED', 'Kernel was stopped before command started.');
+      /* Wait for earlier run() calls in call order. While queued, an abort or
+       * timeout only rejects this caller: its command was never submitted, so
+       * there is nothing to stop. The time spent queued counts against timeoutMs. */
+      const queuedAt = Date.now();
+      const previous = this._runTail;
+      let releaseSlot;
+      const slot = new Promise(resolve => { releaseSlot = resolve; });
+      this._runTail = previous.then(() => slot);
+      {
+        try {
+          await new Promise((resolve, reject) => {
+            let queueTimer = null;
+            const finish = (fn, value) => { clearTimeout(queueTimer); signal?.removeEventListener('abort', onQueuedAbort); fn(value); };
+            const onQueuedAbort = () => finish(reject, aborted());
+            signal?.addEventListener('abort', onQueuedAbort, { once: true });
+            if (timeoutMs > 0) queueTimer = setTimeout(() => finish(reject, Object.assign(new Error('Command timed out after ' + timeoutMs + ' ms while waiting for an earlier run() to finish; it was never started.'), { code: 'ETIMEDOUT', queued: true })), timeoutMs);
+            previous.then(() => finish(resolve));
+          });
+        } catch (error) { releaseSlot(); throw error; }
+      }
+      const remainingMs = timeoutMs > 0 ? Math.max(1, timeoutMs - (Date.now() - queuedAt)) : 0;
+      if (!this._channel || this._destroyed || this._state === 'stopped') { releaseSlot(); throw codedError('ERR_KERNEL_STOPPED', 'Kernel was stopped before command started.'); }
       const id = 'cmd-' + (++this._commandSeq);
       const pending = this._deferred();
       const cancel = error => { if (!this._commands.has(id)) return; pending.reject(error); this.stop(); };
-      const timer = timeoutMs > 0 ? setTimeout(() => {
+      const timer = remainingMs > 0 ? setTimeout(() => {
         /* Say what the kernel last reported, so a hang can be told apart
          * from a slow command (which process was still alive, and whether the
          * kernel had gone quiet). */
@@ -834,7 +869,7 @@
         const processes = table.map(p => p.pid + ':' + p.state + ':' + String(p.command || '').slice(0, 60)).join('; ');
         const failure = Object.assign(new Error('Command timed out after ' + timeoutMs + ' ms; kernel stopped. Last kernel message ' + (silentMs === null ? 'never' : silentMs + ' ms ago') + '; output so far ' + ((entry?.stdout.length || 0) + (entry?.stderr.length || 0)) + ' characters; processes: ' + (processes || 'none reported') + '.'), { code: 'ETIMEDOUT', kernelSilentMs: silentMs, processes: table.slice() });
         cancel(failure);
-      }, timeoutMs) : null;
+      }, remainingMs) : null;
       const onAbort = () => cancel(aborted());
       const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
       const perfStart = this._profiler.enabled && typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
@@ -842,6 +877,7 @@
       signal?.addEventListener('abort', onAbort, { once: true });
       try { this._channel.postMessage({ type: 'cmd', id, line: command }); }
       catch (error) { this._commands.delete(id); cleanup(); pending.reject(error); }
+      pending.promise.then(releaseSlot, releaseSlot);
       return pending.promise;
     }
 
@@ -1283,7 +1319,7 @@
         iframe.setAttribute('sandbox', 'allow-scripts allow-forms');
         previewLoading = this._options.loading === false ? null : global.WebNoderBootScreen.mount(iframe, { frame: true, phase: 'preview', message: 'Connecting virtual app…' });
         try {
-          await this._ready.promise;
+          await this._whenPreviewable();
           const srcdoc = await this._buildPreviewSrcdoc(targetPort, currentPath, token);
           await previewLoading?.ready;
           if (disposed || sequence !== loadSequence) throw codedError('ERR_PREVIEW_CANCELLED', 'Preview load was cancelled.');

@@ -223,7 +223,12 @@ test('Diffie-Hellman negotiates the same shared secret as Node', () => {
     assert.equal(hex(oursGroup.getPrime()), nodeGroup.getPrime().toString('hex'), group + ' prime');
     assert.equal(hex(oursGroup.getGenerator()), nodeGroup.getGenerator().toString('hex'), group + ' generator');
     assert.ok(oursGroup instanceof CRYPTO.DiffieHellmanGroup);
-    assert.throws(() => oursGroup.generateKeys(), error => error.code === 'ERR_CRYPTO_INVALID_STATE');
+    // NTF-207: a named group negotiates like Node's (it used to throw).
+    if (group === 'modp1' || group === 'modp14') {
+      const ourKey = Buffer.from(oursGroup.generateKeys());
+      const nodeKey = nodeGroup.generateKeys();
+      assert.equal(hex(oursGroup.computeSecret(nodeKey)), nodeGroup.computeSecret(ourKey).toString('hex'), group + ' secret');
+    }
   }
   const custom = CRYPTO.getDiffieHellman('modp14');
   const peer = CRYPTO.createDiffieHellman(Buffer.from(custom.getPrime()), Buffer.from(custom.getGenerator()));

@@ -16,7 +16,10 @@
  */
 import { jsonResponse, toNodeMiddleware } from './http-adapter.mjs';
 
-const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9._~-][a-z0-9._~-]*$/;
+/* Scoped names are lowercase. Unscoped names may carry capitals: npm still
+ * serves legacy packages such as JSONStream and Base64, and they sit in many
+ * dependency trees (NTF-152). Names are case-sensitive, so none is folded. */
+const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._~-]*\/[a-z0-9._~-][a-z0-9._~-]*|[A-Za-z0-9._~-][A-Za-z0-9._~-]*)$/;
 const SCOPE_NAME = /^@[a-z0-9][a-z0-9._~-]*$/;
 const PASS_REQUEST_HEADERS = ['accept', 'range', 'if-none-match', 'if-modified-since', 'npm-command', 'user-agent'];
 const PASS_RESPONSE_HEADERS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified'];
@@ -53,7 +56,7 @@ function tarballPackageName(target, upstreamUrl) {
   const match = /^((?:@[^/]+\/)?[^/@][^/]*)\/-\/(?:@[^/]+\/)?[^/]+\.tgz$/.exec(target.pathname.slice(basePathname.length));
   if (!match) return null;
   let name;
-  try { name = decodeURIComponent(match[1]).toLowerCase(); } catch { return null; }
+  try { name = decodeURIComponent(match[1]); } catch { return null; }
   if (name.length > 214 || !PACKAGE_NAME.test(name) || name.split('/').some(part => part === '.' || part === '..')) return null;
   return name;
 }
