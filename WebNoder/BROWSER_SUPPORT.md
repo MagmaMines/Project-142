@@ -39,7 +39,10 @@ here instead of repeating counts.
   50640628991, 50640636620 (`9c1b12a`, second S3/S4 batch; 50640628991
   recorded in BROWSER_TEST_RESULTS.json), 50642798683, 50642806865
   (`4cf6326`), 50649726094 and 50649733107 (`b9f340d`) 15/15, apart from one
-  WebKit macOS suite in 50642806865, see below. Failure 50484311474 (`f0ef1f0`, `sql-example`)
+  WebKit macOS suite in 50642806865, see below; 50664538753 and 50664546005
+  (`4c706b9`, third S3/S4 batch; 50664538753 recorded in
+  BROWSER_TEST_RESULTS.json) 15/15, apart from one WebKit macOS suite in
+  50664538753, see below. Failure 50484311474 (`f0ef1f0`, `sql-example`)
   was message wording only: an HMR save landed first, so the late-cycle error
   named `/src/cycle-a.js?t=<timestamp>`. The message now drops the dev
   server's cache-buster (`831a162`).
@@ -91,7 +94,9 @@ here instead of repeating counts.
   BROWSER_TEST_RESULTS.json), then 50640628991, 50640636620, 50642798683,
   50642806865, 50649726094 and 50649733107 (`9c1b12a`, `4cf6326` and
   `b9f340d`, the second S3/S4 batch; 50640628991 recorded in
-  BROWSER_TEST_RESULTS.json): 31 of 32 runs, with no watchdog restart outside
+  BROWSER_TEST_RESULTS.json), then 50664538753 and 50664546005 (`4c706b9`,
+  the third S3/S4 batch; 50664538753 recorded in BROWSER_TEST_RESULTS.json):
+  33 of 34 runs, with no watchdog restart outside
   the `boot-handshake` suite, which forces two on every engine. The
   one failure, 50515149809 (`8674811`, `react-api-ide`, 14/15), happened after
   the project had installed and its server was listening: the IDE's preview
@@ -102,7 +107,7 @@ here instead of repeating counts.
   WebKit on macOS: 15/15 in 50482462492, 50484311474, 50484318639,
   50486198394, 50486205858, 50495389840, 50495398081, 50502917499, 50502926432,
   50515140623, 50515149809, 50517422339, 50640628991, 50640636620,
-  50642798683, 50649726094 and 50649733107. Failure 50482455646 (`loading`, 14/15)
+  50642798683, 50649726094, 50649733107 and 50664546005. Failure 50482455646 (`loading`, 14/15)
   was a test race: the IDE preview's backend replied after 1.2 s and the
   loader was gone before the test looked. It now replies after 6 s
   (`f0ef1f0`). Failure 50517429193 (`957d953`, `sql-example`, 14/15): all 8
@@ -115,11 +120,19 @@ here instead of repeating counts.
   installed); the same SDK passed that suite in the five other runs. Two of
   the last twelve WebKit macOS runs crashed there and none elsewhere, so it is
   tracked as an intermittent WebKit macOS page-process crash in `sql-example`.
+  Failure 50664538753 (`4c706b9`, `react-api-ide`, 14/15) was the WebKit Linux
+  failure above on macOS: the project installed and its server listened, then
+  the preview loading document did not report its `load` event within 60 s.
+  The third batch changed only how that document's message token is generated
+  (Web Crypto, NTF-169); the same timeout predates it (50515149809), and the
+  same SDK passed the suite in the PR run 50664546005 and on every other
+  engine. It is tracked as an intermittent WebKit preview-loading timeout.
 - **Branded browsers (first run 50022622485, `7bb13cd`, same SDK):** Google
   Chrome 159.0.8154.107 and Microsoft Edge 159.0.4402.55 passed 14/14 on
   Linux; Chrome 159.0.8154.112 and Edge 159.0.4402.72 passed 15/15 in every
   run since `8ae6c74` (latest 50640628991, 50640636620, 50642798683,
-  50642806865, 50649726094 and 50649733107, `9c1b12a` to `b9f340d`). These
+  50642806865, 50649726094, 50649733107, 50664538753 and 50664546005,
+  `9c1b12a` to `4c706b9`). These
   are evidence-only and are not merged into the README table.
 - **Synchronous child processes on Safari (new at `1a48dec`):** WebKit's kernel
   frame cannot carry a SharedArrayBuffer (see below). But the workers it
