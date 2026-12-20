@@ -1,0 +1,84 @@
+WebNoder Proprietary License
+Copyright (c) Beyoneer XYZ team. All rights reserved.
+
+WebNoder (the runtime library, its SDK, adapters, service worker, IDE,
+documentation, examples, tests, tools and every other file in this repository
+or distributed with it, in source or compiled form, the "Software") is
+proprietary software of the Beyoneer XYZ team ("Beyoneer XYZ", "we", "us").
+
+1. No license without a signed agreement
+   No right to use the Software is granted by this file. Any use of the
+   Software, including evaluation, development, testing, production use,
+   embedding it in another product or service, hosting it, or redistributing
+   it, requires a written license agreement signed by Beyoneer XYZ (an
+   "Agreement"). Each Agreement is evidenced by a WebNoder License Certificate
+   that names the licensee, the licensed scope, the term and the support plan.
+   If you do not hold a current Agreement, you may not use the Software.
+
+   To buy a license, contact the Beyoneer XYZ team at https://beyoneer.xyz.
+   See LICENSING.md for license types and SUPPORT_AND_SLA.md for support.
+
+2. Publicly visible source
+   Where the source is published in a public code-hosting repository, it is
+   visible for reading only. The hosting provider's own terms may let its users
+   view and fork the repository on that platform; nothing in this file adds to
+   those rights, and no right to run, copy outside that platform, modify, build,
+   deploy or distribute the Software follows from it.
+
+3. Restrictions
+   Except as an Agreement expressly allows, you may not, and may not permit
+   others to:
+   (a) use, run, copy, modify, translate, adapt or create derivative works of
+       the Software;
+   (b) distribute, sublicense, rent, sell, lease, host for others, rebrand,
+       publish or otherwise make the Software available to any third party;
+   (c) remove or alter any copyright, trademark, attribution or license notice;
+   (d) use the WebNoder or Beyoneer names, logos or branding, or imply that
+       Beyoneer XYZ sponsors or endorses you, without written permission;
+   (e) reverse engineer, decompile or disassemble the Software, except to the
+       extent applicable law expressly permits this despite this restriction;
+   (f) use the Software to build a competing runtime or product.
+
+4. Third-party components
+   The Software contains third-party components (listed with their full
+   license texts in THIRD_PARTY_NOTICES.md). Each remains under its own
+   license. Nothing in this file or in an Agreement limits the rights those
+   licenses give you for those components on their own.
+
+5. Trademarks
+   "WebNoder" and "Beyoneer" are marks of Beyoneer XYZ. Node.js(R) is a
+   registered trademark of the OpenJS Foundation. Beyoneer XYZ and WebNoder are
+   not affiliated with, endorsed by or sponsored by the OpenJS Foundation or
+   the Node.js project. Other names and logos are trademarks of their
+   respective owners and are used only to identify compatibility. See LEGAL.md.
+
+6. Ownership
+   The Software is licensed, not sold. Beyoneer XYZ and its licensors keep all
+   right, title and interest in the Software, including all intellectual
+   property rights. Unauthorized use infringes those rights; see LEGAL.md for
+   how we enforce them.
+
+7. No warranty
+   Unless an Agreement states otherwise, THE SOFTWARE IS PROVIDED "AS IS",
+   WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE AND
+   NON-INFRINGEMENT.
+
+8. Limitation of liability
+   Unless an Agreement states otherwise, TO THE MAXIMUM EXTENT PERMITTED BY LAW,
+   BEYONEER XYZ SHALL NOT BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL,
+   CONSEQUENTIAL OR PUNITIVE DAMAGES, OR ANY LOSS OF DATA, PROFITS OR BUSINESS,
+   ARISING OUT OF OR IN CONNECTION WITH THE SOFTWARE.
+
+9. Termination
+   Any license under an Agreement ends when that Agreement ends or is
+   terminated. You must then stop all use and destroy all copies, except as
+   the Agreement says otherwise. Sections 3 to 9 survive.
+
+10. Agreement controls
+   If this file and a signed Agreement conflict, the Agreement controls.
+   Governing law, venue, fees, term, warranties, indemnities and service
+   levels are set out in the Agreement.
+
+Contact: https://beyoneer.xyz
+WebNoder is made by the Beyoneer XYZ team.

@@ -1,0 +1,25 @@
+const assert = require('assert');
+const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const passport = require('passport');
+const { Strategy: JwtStrategy, ExtractJwt } = require('passport-jwt');
+const hs = jwt.sign({ sub: 'u1', role: 'admin' }, 'secret', { expiresIn: '1h', issuer: 'webnoder' });
+assert.equal(jwt.verify(hs, 'secret', { issuer: 'webnoder' }).role, 'admin');
+assert.throws(() => jwt.verify(hs, 'wrong'), /invalid signature/);
+const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const rs = jwt.sign({ sub: 'u2' }, privateKey, { algorithm: 'RS256' });
+assert.equal(jwt.verify(rs, publicKey, { algorithms: ['RS256'] }).sub, 'u2');
+const ec = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const es = jwt.sign({ sub: 'u3' }, ec.privateKey, { algorithm: 'ES256' });
+assert.equal(jwt.verify(es, ec.publicKey).sub, 'u3');
+const expired = jwt.sign({ sub: 'x', exp: Math.floor(Date.now() / 1000) - 10 }, 'secret');
+assert.throws(() => jwt.verify(expired, 'secret'), e => e.name === 'TokenExpiredError');
+const hash = bcrypt.hashSync('pa55word', 8);
+assert.ok(bcrypt.compareSync('pa55word', hash)); assert.ok(!bcrypt.compareSync('nope', hash));
+passport.use(new JwtStrategy({ jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(), secretOrKey: 'secret' }, (payload, done) => done(null, { id: payload.sub })));
+const req = { headers: { authorization: 'Bearer ' + hs } };
+passport.authenticate('jwt', { session: false }, (err, user) => {
+  assert.ifError(err); assert.deepEqual(user, { id: 'u1' });
+  console.log('PASS auth-crypto');
+})(req, {}, () => {});

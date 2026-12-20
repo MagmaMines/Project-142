@@ -1,0 +1,31 @@
+{
+  "name": "heavy-cloud-sdk",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@aws-sdk/client-s3": "latest",
+    "@aws-sdk/client-dynamodb": "latest",
+    "@aws-sdk/lib-dynamodb": "latest",
+    "@aws-sdk/s3-request-presigner": "latest",
+    "@aws-sdk/client-sqs": "latest",
+    "@azure/storage-blob": "latest",
+    "@google-cloud/storage": "latest",
+    "openai": "latest",
+    "@anthropic-ai/sdk": "latest",
+    "stripe": "latest",
+    "@octokit/rest": "latest",
+    "@slack/web-api": "latest",
+    "@sentry/node": "latest",
+    "@opentelemetry/api": "~1.9.0",
+    "@opentelemetry/sdk-trace-base": "latest",
+    "@opentelemetry/context-async-hooks": "latest",
+    "got": "latest",
+    "node-fetch": "latest",
+    "undici": "latest",
+    "graphql-request": "latest",
+    "graphql": "latest",
+    "jose": "latest",
+    "@grpc/grpc-js": "latest",
+    "@grpc/proto-loader": "latest"
+  }
+}

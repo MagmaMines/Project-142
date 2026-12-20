@@ -1,0 +1,3 @@
+import http from 'node:http';
+const srv = http.createServer((req, res) => { res.setHeader('x-num', 5); res.setHeader('x-arr', ['a', 'b']); res.writeHead(200, { 'content-length': 2, 'x-bool': true, 'Set-Cookie': ['a=1', 'b=2'] }); res.end('ok'); });
+srv.listen(0, () => http.get({ port: srv.address().port, headers: { 'x-req': 7 } }, r => { const h = r.headers; console.log(JSON.stringify(h['content-length']), JSON.stringify(h['x-num']), JSON.stringify(h['x-arr']), JSON.stringify(h['x-bool']), JSON.stringify(h['set-cookie']), JSON.stringify(r.rawHeaders.filter((_, i) => i % 2 === 0))); r.resume(); r.on('end', () => srv.close()); }));
