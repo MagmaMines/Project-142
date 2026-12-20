@@ -478,11 +478,10 @@ process.nextTick(() => { log('t2'); process.nextTick(() => log('t3')); Promise.r
 process.nextTick((a, b) => log('args:' + a + b), 1, 2);
 setTimeout(() => {
   Promise.resolve().then(() => log('tp')); process.nextTick(() => log('tt'));
-  setTimeout(() => { log('T3'); process.nextTick(() => log('T3t')); }, 0);
+  setTimeout(() => { log('T3'); process.nextTick(() => { log('T3t'); setTimeout(() => console.log(out.join(' ')), 0); }); }, 0);
 }, 0);
 setTimeout(() => { log('T2'); process.nextTick(() => log('T2t')); Promise.resolve().then(() => log('T2p')); }, 0);
-setTimeout(() => console.log(out.join(' ')), 30);
-`;
+`; // printed after the last event, not after a fixed delay, so a loaded machine cannot cut it short
   const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'ntf223-'));
   const cases = [
     ['ticks.cjs', ordering],

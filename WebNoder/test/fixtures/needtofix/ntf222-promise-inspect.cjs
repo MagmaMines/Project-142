@@ -7,7 +7,7 @@ console.log(m instanceof MyP, m instanceof Promise, m.then(x => x) instanceof My
 console.log(util.inspect(m), util.inspect(new Promise(r => r({ deep: { er: [1, 2] } }))));
 console.log(util.inspect(Promise.all([1, 2])), util.inspect(Promise.resolve(Promise.resolve(9))));
 const followed = new Promise(r => r(Promise.resolve(3)));
-setTimeout(() => console.log('later', util.inspect(followed), util.inspect(Promise.resolve(1).then(() => 2))), 5);
+setTimeout(() => console.log('later', util.inspect(followed), util.inspect(Promise.resolve(1).then(() => 2))), 60); // well after 'chain', even on a loaded machine
 Promise.resolve(1).then(v => v + 1).then(v => setTimeout(() => console.log('chain', util.inspect(prom2)), 1));
 const prom2 = Promise.resolve(10).then(v => v * 2);
 const r = Promise.reject(new Error('boom')); r.catch(() => {});
@@ -18,4 +18,4 @@ try { Promise(); } catch (e) { console.log(e.constructor.name); }
 console.log(util.inspect(Promise.withResolvers ? 'wr' : 'no'));
 const { promise, resolve } = Promise.withResolvers(); resolve('w'); console.log(util.inspect(promise));
 console.log(util.inspect(Promise.allSettled([Promise.resolve(1)])));
-setTimeout(() => console.log('done'), 20);
+setTimeout(() => console.log('done'), 120);

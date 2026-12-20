@@ -4,7 +4,8 @@ for (const name of ['modp1', 'modp2', 'modp5', 'modp14', 'modp15']) {
   const a = c.getDiffieHellman(name), b = c.getDiffieHellman(name);
   const pa = a.generateKeys(), pb = b.generateKeys('hex');
   const s1 = a.computeSecret(pb, 'hex'), s2 = b.computeSecret(pa, null, 'base64');
-  console.log(name, Buffer.isBuffer(pa), pa.length, typeof pb, a.getPrime().length, s1.length, s1.toString('base64') === s2, a.getGenerator('hex'), a.getPrivateKey().length > 0, a.getPublicKey('hex') === pa.toString('hex'), a.verifyError);
+  // Public keys carry no leading zero bytes (as in Node), so their length varies: check the range, not the exact length.
+  console.log(name, Buffer.isBuffer(pa), pa.length <= a.getPrime().length && BigInt('0x' + pa.toString('hex')) > 1n && BigInt('0x' + pa.toString('hex')) < BigInt('0x' + a.getPrime('hex')), typeof pb, a.getPrime().length, s1.length, s1.toString('base64') === s2, a.getGenerator('hex'), a.getPrivateKey().length > 0, a.getPublicKey('hex') === pa.toString('hex'), a.verifyError);
 }
 const g = c.getDiffieHellman('modp14');
 console.log('methods', ['setPublicKey', 'setPrivateKey', 'generateKeys', 'computeSecret', 'getPublicKey', 'getPrivateKey', 'getPrime', 'getGenerator'].map(m => m + ':' + typeof g[m]).join(' '));
