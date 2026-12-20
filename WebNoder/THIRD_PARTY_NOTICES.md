@@ -18,7 +18,7 @@ npm packages that users install at run time are **not** part of this distributio
 | [@noble/hashes](#tp-noble-hashes) | 1.8.0 | MIT | IDE, SDK | Hash functions for node:crypto (bundled as WebNoderHashes) |
 | [brotli-wasm](#tp-brotli-wasm) | 3.0.1 | Apache-2.0 | IDE, SDK | Brotli for node:zlib (pkg.node build, unmodified) |
 | [brotli and brotli-decompressor (Rust crates, Dropbox rust-brotli)](#tp-rust-brotli) | 5.0.0 / 4.0.0 | BSD-3-Clause OR MIT | IDE, SDK | Compiled into brotli_wasm_bg.wasm |
-| [Node.js (lib/path.js, lib/querystring.js, lib/internal/querystring.js; adapted ports of util.inspect, util.isDeepStrictEqual and assert)](#tp-nodejs) | v22.12.0 | MIT | IDE, SDK | node:path and node:querystring (Node's own files, unmodified, v22.12.0); util.inspect, deep-equality and node:assert messages/diffs (adapted ports of lib/internal/util/inspect.js, lib/internal/util/comparisons.js, lib/assert.js, lib/internal/assert/assertion_error.js, myers_diff.js, utils.js and error_source.js at v22.22.3) |
+| [Node.js (lib/path.js, lib/querystring.js, lib/internal/querystring.js, lib/url.js; adapted ports of util.inspect, util.isDeepStrictEqual and assert)](#tp-nodejs) | v22.12.0 | MIT | IDE, SDK | node:path and node:querystring (Node's own files, unmodified, v22.12.0); the legacy node:url API (lib/url.js, unmodified, v22.22.3); util.inspect, deep-equality and node:assert messages/diffs (adapted ports of lib/internal/util/inspect.js, lib/internal/util/comparisons.js, lib/assert.js, lib/internal/assert/assertion_error.js, myers_diff.js, utils.js and error_source.js at v22.22.3) |
 | [@rollup/wasm-node (Rollup's WebAssembly parser)](#tp-rollup-wasm) | 4.68.2 | MIT | IDE, SDK | Parser for projects that install Rollup or Vite (native.js and bindings_wasm, unmodified) |
 
 Vendored WebAssembly binaries are byte-identical to the upstream release (sha256 pinned in `third_party/components.json` and checked in CI).
@@ -541,7 +541,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## <a id="tp-nodejs"></a>Node.js (lib/path.js, lib/querystring.js, lib/internal/querystring.js; adapted ports of util.inspect, util.isDeepStrictEqual and assert) v22.12.0
+## <a id="tp-nodejs"></a>Node.js (lib/path.js, lib/querystring.js, lib/internal/querystring.js, lib/url.js; adapted ports of util.inspect, util.isDeepStrictEqual and assert) v22.12.0
 
 - License: MIT
 - Source: https://github.com/nodejs/node/blob/v22.12.0/LICENSE

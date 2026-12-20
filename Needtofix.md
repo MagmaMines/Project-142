@@ -62,12 +62,17 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
 | 4 | Runtime part 2: `worker-runtime.js` 13,000–end; `frame-kernel.js`, `preview-bridge.js`, `stream-kit.js`, installer, other runtime files | **done**: NTF-200–222 (3 S2). `preview-bridge.js`, `api.js`, compat data, `o/netlify.toml` read in full; the rest by security-relevant reading, section map and about 400 probes. The ranges still to read line by line are listed in the session-4 method note and move to session 5, with browser confirmation of NTF-213 and 215 |
 | 5 | **Changed by the owner to a fix session** ("fix everything"). The IDE audit and browser confirmations move to session 6 | **done**: 18 findings fixed (16 fully, NTF-204 and NTF-205 partly), each with regression tests in `WebNoder/test/needtofix-fixes.test.mjs`; see the session-5 summary |
 | 6 | **Fix session, continued** (owner: "push session 5, then start session 6"). The original session-6 audit scope (tests, licensing material, competitor review, final ranking) and the IDE/browser confirmations are deferred | **done**: 17 findings fixed and 6 partly fixed, 3 new findings (NTF-223 and NTF-225 open, NTF-224 fixed); see the session-6 summary |
-| 7 | **Fix session, continued** (owner: "continue this operation"). Focus: the WebKit regression found by the session-6 evidence, then the open runtime and shell findings | **done**: NTF-225 (root cause found by bisection on CI: startup BYOB probe in the stream/web shim; boot handshake and kernel startup watchdog added; WebKit back in the README table), NTF-223 (`process.nextTick` queue) and the rest of NTF-204/205 (bash arrays and syntax, `awk`, `od`, `pushd`/`popd`, aliases), then two S3/S4 backlog batches of 11 each (NTF-094, 171, 180, 182, 184, 186, 192, 198, 208, 210, 211; then NTF-054, 105, 126, 148, 149, 152, 176, 181, 185, 207, 222); see the session-7 summary |
+| 7 | **Fix session, continued** (owner: "continue this operation"). Focus: the WebKit regression found by the session-6 evidence, then the open runtime and shell findings | **done**: NTF-225 (root cause found by bisection on CI: startup BYOB probe in the stream/web shim; boot handshake and kernel startup watchdog added; WebKit back in the README table), NTF-223 (`process.nextTick` queue) and the rest of NTF-204/205 (bash arrays and syntax, `awk`, `od`, `pushd`/`popd`, aliases), then two S3/S4 backlog batches of 11 each (NTF-094, 171, 180, 182, 184, 186, 192, 198, 208, 210, 211; then NTF-054, 105, 126, 148, 149, 152, 176, 181, 185, 207, 222; then NTF-151, 158, 164, 165, 166, 169, 172, 187, 188, 189, 196); see the session-7 summary |
 
 ## Summary (updated each session)
 
-### After session 7 (fix session): 59 of 225 findings fully fixed, 6 partly (sessions 5 to 7)
+### After session 7 (fix session): 70 of 225 findings fully fixed, 6 partly (sessions 5 to 7)
 
+- **Third S3/S4 backlog batch: 11 more findings fixed**, each with a regression test that fails on the previous code (checked by running the new tests against the previous runtime, SDK and server helpers: 11 of 11 fail). Runtime fixtures are in `WebNoder/test/fixtures/needtofix/`; the SSO tests are in `WebNoder/test/sso.test.mjs`, next to its mock identity provider.
+  - **Runtime:** NTF-196 request-handler errors go to `uncaughtException`/`unhandledRejection` and a crash resets the client instead of sending the stack; NTF-188 MaxListeners warnings and Node's `process.emitWarning`; NTF-189 Node's own `lib/url.js` for the legacy `url` API, and Node's `fileURLToPath` rules; NTF-187 runtime internals are not builtins and `node:` names only builtins.
+  - **Server helpers:** NTF-151 `writeFetchResponse` settles when a client disconnects under backpressure; NTF-158 the Fetch asset helper reads the kernel once; NTF-164 tokens without `kid` try every key; NTF-165 sign-in in several tabs; NTF-166 no logout by cross-site GET; NTF-172 `publicOrigin` required with `trustProxy`, and no `escape`/`unescape`.
+  - **SDK and preview:** NTF-169 preview labels and bridge tokens come from Web Crypto.
+  - Breaking changes are listed in CHANGELOG.md (Unreleased).
 - **Second S3/S4 backlog batch: 11 more findings fixed**, each with a regression test in `WebNoder/test/needtofix-fixes.test.mjs` that fails on the previous code (checked by running the new tests against the previous runtime and SDK: 11 of 11 fail). Runtime fixtures in `WebNoder/test/fixtures/needtofix/` run through Node and the runtime and must print the same:
   - **Runtime:** NTF-185 `Buffer` encodings and arguments; NTF-181 `process.stdout`/`stderr` as real streams, plus stream callback arguments; NTF-207 named Diffie-Hellman groups; NTF-222 `console.table` and promise inspection; NTF-054 one user identity; NTF-176 `fs` flags, modes, descriptors, trailing slashes, hard links and inodes; NTF-105 `node:test` `mock.timers` and per-test trackers.
   - **SDK and serving:** NTF-126 invalid `coop`/`coep`/`corp` fail closed; NTF-148 `run()` calls are queued; NTF-149 `mountPreview()`/`reload()` reject after `stop()`; NTF-152 the registry proxy accepts legacy capitalised names.
@@ -97,6 +102,7 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
   - After the S3/S4 batch (`8674811`, evidence `957d953`): `npm run verify` passes 727/727 with the refreshed evidence (run 50515140623), the Node differential 137/137, and `check`, `typecheck` and `docs:check` are clean. CI at `957d953`: `verify` and every engine passed in both runs except one WebKit macOS suite (`sql-example`, page process crash after all checks passed). Chromium, Firefox, Chrome and Edge passed 15/15 in all four runs of the batch. WebKit Linux and macOS each passed 3 of 4, each with one different, unreproduced failure that is recorded in BROWSER_SUPPORT.md.
   - After the second S3/S4 batch (`9c1b12a`): `npm test` passes 738/738 with the refreshed evidence (737/738 before, the evidence check only). The Node differential passes 137/137, and `check`, `typecheck` and `docs:check` are clean. CI run 50640628991: Chromium, Firefox, WebKit Linux and macOS, Chrome and Edge all passed. Evidence was refreshed from that run (Chromium 159, Firefox 159, WebKit 27.2, all 15/15).
   - The push run of the evidence commit (`4cf6326`) failed `verify` while its PR run passed. On a loaded machine, six parallel runs of the needtofix tests reproduced three non-deterministic comparisons (exact DH public-key length, two short timers); none was a runtime fault, and all three were made deterministic in `b9f340d`. Six more loaded runs passed 300 of 300 tests. The verify job now annotates failing tests, because job logs can't always be downloaded. CI at `b9f340d`: both runs fully green (`verify`, plus Chromium, Firefox, WebKit Linux and macOS, Chrome and Edge, each 15/15). One WebKit macOS page-process crash in `sql-example` (50642806865) is recorded in BROWSER_SUPPORT.md.
+  - After the third S3/S4 batch: `npm test` passes 748/749 before the browser evidence is refreshed (the evidence check is the one failure), the Node differential 137/137, fidelity 86/86, and `check`, `typecheck`, `docs:check` and every `npm run verify` generator and notice check are clean. Six parallel loops of the timing-sensitive new tests (NTF-151, 158, 188, 196) passed 30 of 30 runs on a loaded 2-core machine.
 
 Not fixed yet: NTF-093's archive limits, the partly fixed NTF-003/022/047/048/049/061, and the rest of the S3/S4 backlog.
 
@@ -2151,6 +2157,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-151 · `writeFetchResponse` never settles when the client disconnects during backpressure
 - **Severity:** S3 · **Category:** BUG
+- **Status:** **fixed (session 7).** The backpressure wait in `writeFetchResponse` also ends on the response's `'close'` or `'error'`, the body reader is cancelled, and the function returns; it no longer waits for a `'drain'` that a closed socket never sends. Test: `NTF-151` in `WebNoder/test/needtofix-fixes.test.mjs` streams an endless body to a raw socket that never reads, destroys it after 300 ms and expects the promise to resolve and the body to be cancelled; it stays pending on the previous code.
 - **Where:** `o/embed/http-adapter.mjs:39-52` (line 47: `await new Promise(resolve => res.once('drain', resolve))`)
 - **What:** If `res.write()` returns `false` and the socket then closes, `drain` never fires. `onClose` cancels the reader, but the loop is stuck on the drain promise, so `writeFetchResponse` (and the middleware) never returns.
 - **Evidence:** A `node:http` server streamed 200 MiB through `writeFetchResponse`. The client paused and was destroyed after 300 ms. 2.5 s later the promise was still `pending`.
@@ -2209,6 +2216,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-158 · `createWebAssetResponse` rebuilds its file cache on every call
 - **Severity:** S4 · **Category:** OPS
+- **Status:** **fixed (session 7).** Asset bodies are cached per file for every handler (re-read only when size, mtime or ctime change), and `createWebAssetResponse` keeps one handler per distinct option set (at most 32), which re-checks the file at most once a second. `createAssetHandler` keeps checking on each call, so its callers still see an edited bundle at once. Test: `NTF-158` in `WebNoder/test/needtofix-fixes.test.mjs` makes 25 requests with fresh options literals and counts one read and at most two `stat` calls; the previous code read the file 25 times.
 - **Where:** `o/embed/server.mjs:44-45`; `o/embed/shared.mjs:65-82`
 - **What:**
   - Each call creates a new `createAssetHandler`, so its in-memory cache is always empty. Every kernel request runs `fs.statSync` and then `fs.readFileSync` of the 7.7 MB bundle.
@@ -2259,18 +2267,21 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-164 · The JWT verifier tries only the first matching key when a token has no `kid`
 - **Severity:** S4 · **Category:** BUG
+- **Status:** **fixed (session 7).** With no `kid`, `createJwtVerifier` tries every key of the right type (at most 8) until one verifies; a malformed key in the set is skipped instead of failing the token. Test: `NTF-164` in `WebNoder/test/sso.test.mjs` verifies tokens signed by the first and by the second key of a set (with a broken key between them) and still refuses a key outside the set; the previous code refused the second key's tokens.
 - **Where:** `o/embed/sso.mjs:125-141`
 - **What:** With no `kid`, every key of the right type is a candidate, but only `candidates[0]` is tried. During key rotation, when the JWKS holds both the old and new keys, valid tokens signed with the second key fail as `ERR_JWT_SIGNATURE`.
 - **Why it matters:** Some edge proxies and in-house IdPs don't send `kid`. Sign-in breaks for the length of every rotation.
 
 #### NTF-165 · Starting sign-in in two tabs makes the first one fail
 - **Severity:** S4 · **Category:** UX
+- **Status:** **fixed (session 7).** Each sign-in sets its own state cookie, `<cookieName>-tx-<first 16 characters of the state>`; the callback reads the cookie named after its `state` and clears only that one. The failure message now says the sign-in "expired or did not start in this browser". Test: `NTF-165` in `WebNoder/test/sso.test.mjs` starts two sign-ins and completes both, first one first; the previous code failed the first.
 - **Where:** `o/embed/sso.mjs:309`, `:351`, `:362-364`
 - **What:** The state cookie has one fixed name (`webnoder-session-tx`), so a second `/login` overwrites the first. Finishing the first tab's sign-in then shows "the sign-in request expired or was started in another browser".
 - **Why it matters:** Users often open several IDE links at once after their session expires. The message wrongly blames "another browser".
 
 #### NTF-166 · Logout works over a plain GET
 - **Severity:** S4 · **Category:** SEC
+- **Status:** **fixed (session 7).** A `GET` logout ends the session only when `Sec-Fetch-Site` is `same-origin` or `none` (a typed URL), or, without that header, when there is no `Referer` or it is same-origin. A cross-site or same-site `GET` gets a confirmation page (`text/html`, CSP `form-action 'self'`, `frame-ancestors 'none'`) whose button POSTs the logout. A POST is refused for a foreign `Origin` and also for a cross-site `Sec-Fetch-Site` without `Origin`. Documented in PRIVATE_REGISTRIES_AND_SSO.md and API_REFERENCE.md. Test: `NTF-166` in `WebNoder/test/sso.test.mjs`; it fails on the previous code.
 - **Where:** `o/embed/sso.mjs:400-424`, `:433`
 - **What:**
   - POST logout checks `Origin`, but `GET /__webnoder__/auth/logout` ends the session with no check.
@@ -2293,6 +2304,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-169 · Preview ids and tokens use `Math.random()`
 - **Severity:** S4 · **Category:** SEC
+- **Status:** **fixed (session 7).** The preview session label (16 hex characters), the preview bridge token, the loading-screen frame token, the preview WebSocket and module-graph prefixes and the service-worker socket ids all come from `crypto.getRandomValues`. Test: `NTF-169` in `WebNoder/test/needtofix-fixes.test.mjs` checks that the four sources have no `Math.random` and that 20 SDK instances get 20 distinct 16-hex-digit labels; it fails on the previous code. (`Math.random` is still used inside the runtime for pids, ephemeral ports, `$RANDOM` and temporary names, where nothing depends on it being unguessable.)
 - **Where:** `o/embed/webnoder-kernel-api.template.js:400` (`previewSessionId`), `:1098` (bridge token); `o/site/coi-sw.js:69`, `:569`
 - **What:** The wildcard preview subdomain label and the preview bridge token come from `Math.random()`, which isn't a cryptographic generator. Web Crypto is available everywhere these run.
 - **Why it matters:** The label is the only thing separating preview origins (`p3000-<id>.preview.example.com`). The token's job is to authenticate bridge messages. Both should be unguessable.
@@ -2312,6 +2324,7 @@ Method: every line of the files below was read. The behaviour was checked in Nod
 
 #### NTF-172 · The registry proxy builds tarball links from the request's Host header, and uses deprecated APIs
 - **Severity:** S4 · **Category:** SEC
+- **Status:** **fixed (session 7).** `createRegistryProxy` throws when `trustProxy` is set without `publicOrigin`, and requires `publicOrigin` to be an http(s) URL (only its origin is used). Tarball ids and Basic credentials are base64-encoded as UTF-8 through `TextEncoder`/`TextDecoder` (fatal on invalid UTF-8) instead of `escape`/`unescape`. PRIVATE_REGISTRIES_AND_SSO.md and the API reference explain where tarball links get their origin, and the Pattern A example sets `publicOrigin`. Test: `NTF-172` in `WebNoder/test/needtofix-fixes.test.mjs` (configuration errors, a forged `X-Forwarded-Host`, a non-ASCII tarball URL round trip); it fails on the previous code.
 - **Where:** `o/embed/registry-proxy.mjs:165`, `:24`; `o/embed/http-adapter.mjs:19-24`
 - **What:**
   - Without `publicOrigin`, rewritten tarball URLs use `new URL(request.url).origin`. That comes from `Host`, or from `X-Forwarded-Host` with `trustProxy`, and neither is checked against an allowlist.
@@ -2512,12 +2525,14 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-187 · Non-Node "builtins" (`dws`, `test_module`, bare `test`) hide npm packages of the same name
 - **Severity:** S4 · **Category:** COMP
+- **Status:** **fixed (session 7).** One rule (`runtimeBuiltinId`) now decides `require()`, `module.isBuiltin()`, `module.builtinModules`, `process.getBuiltinModule()` and `repl.builtinModules`. `dws`, `test_module`, the `typescript` fallback and `crypto/webcrypto` are runtime internals and are never builtins, so an npm package with one of those names loads. As in Node, bare `test` is not builtin (only `node:test`). A `node:` specifier never falls back to `node_modules`, and one Node does not know throws `ERR_UNKNOWN_BUILTIN_MODULE`. Test: `NTF-187` in `WebNoder/test/needtofix-fixes.test.mjs` compares a fixture with Node and loads npm packages named `dws`, `test` and `test_module`; it fails on the previous runtime. `test/node-prefix.test.mjs` had encoded the old behaviour (`isBuiltin('test')` true) and was corrected. Not provided (documented): `node:sea`, `node:sqlite`, `node:test/reporters` and the `_`-prefixed internals.
 - **Where:** `o/runtime/worker-runtime.js:8562-8564` (`test`, `test_module`, `dws` in `CORE`), `:15296-15297` (`builtinModules` and `isBuiltin` derived from every `CORE` key), `:17213` (`CORE` is checked before `node_modules`)
 - **Evidence:** In the runtime, `builtinModules.includes('dws')` and `builtinModules.includes('test_module')` are `true`, and `require('dws')` and `require('test_module')` succeed with no package installed. `isBuiltin('test')` is `true`; Node returns `false`, because `test` is only builtin with the `node:` prefix.
 - **Why it matters:** The npm packages `test` and `dws` (and any future `test_module`) can't be required. Tools that use `builtinModules` to decide what to bundle or externalise (esbuild, rollup and webpack plugins, `is-builtin-module`) treat the npm package `test` as a Node builtin and leave it out of bundles.
 
 #### NTF-188 · Warnings are never shown: no MaxListeners warning, and `emitWarning` drops the type, code and detail
 - **Severity:** S4 · **Category:** COMP
+- **Status:** **fixed (session 7).** EventEmitter warns once per event when listeners pass `getMaxListeners()`: a `MaxListenersExceededWarning` with Node's message and `emitter`, `type` and `count`. `process.emitWarning` follows Node: the `(warning, type, code, ctor)` and `(warning, { type, code, detail, ctor })` forms, argument checks (`ERR_INVALID_ARG_TYPE`), `'warning'` on the next tick, and stderr output `(node:PID) [CODE] Name: message` (plus the detail) with the `--trace-warnings` or `--trace-deprecation` hint once. `--no-warnings` and `NODE_NO_WARNINGS=1` print nothing but keep the event; `--no-deprecation`, `--throw-deprecation` and `--trace-deprecation` work (also from `NODE_OPTIONS`). Test: `NTF-188` in `WebNoder/test/needtofix-fixes.test.mjs` compares the listener output and the stderr of a fixture with Node, with no flag, `--no-warnings` and `--no-deprecation`; it fails on the previous runtime. Known gap: Node counts its own printer as a `'warning'` listener, so `listenerCount('warning')` is 1 there and 0 here.
 - **Where:** `o/runtime/worker-runtime.js:1098-1104` (`eeAdd` never checks `getMaxListeners()`), `:2643` (`emitWarning(w)` uses only the first argument and forces `name = 'Warning'`)
 - **Evidence:**
   - After adding 11 listeners, Node emits one `MaxListenersExceededWarning`; the runtime emits none. The string `MaxListenersExceeded` doesn't appear anywhere in the runtime.
@@ -2527,6 +2542,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-189 · `url.resolve` throws on a relative base, and `fileURLToPath` accepts a remote host
 - **Severity:** S4 · **Category:** COMP
+- **Status:** **fixed (session 7).** The legacy `url` API is Node 22.22.3's `lib/url.js`, vendored unmodified (`WebNoder/o/compat/node-url/`, generated into the runtime by `tools/gen-node-url.mjs`, checked by `npm run verify` and attributed in THIRD_PARTY_NOTICES.md). It is loaded on first use. `url.parse`, `format`, `resolve`, `resolveObject` and `Url` are Node's own; the `resolveObject` stub and the `Url = URL` override are gone. `fileURLToPath` follows Node's `internal/url.js`: `ERR_INVALID_FILE_URL_HOST`, `ERR_INVALID_FILE_URL_PATH` for an encoded slash, `ERR_INVALID_URL`, `ERR_INVALID_ARG_TYPE`, and `{ windows: true }`. `domainToUnicode` decodes punycode. Test: `NTF-189` in `WebNoder/test/needtofix-fixes.test.mjs` compares a 44-line fixture with Node; it fails on the previous runtime.
 - **Where:** `o/runtime/worker-runtime.js:4302` (`resolve:(a,b)=>new URL(String(b), String(a)).href`), `:11874-11898` (final `fileURLToPath`)
 - **Evidence:**
   - `url.resolve('/one/two', 'three')` gives `/one/three` in Node; the runtime throws `ERR_INVALID_URL`.
@@ -2595,6 +2611,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 
 #### NTF-196 · An async request handler's rejection is answered with a 500 that contains the full stack trace
 - **Severity:** S4 · **Category:** SEC
+- **Status:** **fixed (session 7).** A request handler that throws is an `uncaughtException`, and a rejected `async` handler is an `unhandledRejection`, delivered to the program's listeners as in Node (`uncaughtExceptionMonitor` first; `--unhandled-rejections` throw, strict, warn, none and warn-with-error-code; a non-Error rejection is wrapped in Node's `ERR_UNHANDLED_REJECTION`). With no listener the program crashes with Node's report. The client never gets the error: on a crash its connection is reset (`ECONNRESET`, "socket hang up", also across processes and for http2), and when a listener handles the error the request stays open, as in Node. A listener that throws crashes the program with its own error. Listeners are removed when a program ends. A client request destroyed before its response emits `ECONNRESET`, as in Node. Test: `NTF-196` in `WebNoder/test/needtofix-fixes.test.mjs` compares a fixture with Node and checks the crash, a throwing listener and listener cleanup; it fails on the previous runtime.
 - **Where:** `o/runtime/worker-runtime.js:2873` (`value.catch(e=>{ … res.end(String(e?.stack||e)); })`)
 - **Evidence:** A handler that returns `Promise.reject(new Error('secret-internal-detail'))`: Node exits with an unhandled rejection; the runtime answers `500` with the stack and message in the body.
 - **Why it matters:** Error messages and file paths are sent to whatever client is connected, including a shared preview tab. This also hides the crash that Node would show, so a developer can ship a handler that relies on a behaviour real Node doesn't have.

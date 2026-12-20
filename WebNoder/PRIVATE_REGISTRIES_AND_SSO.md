@@ -56,6 +56,8 @@ const registry = createRegistryProxy({
   scopes: { '@acme': { url: 'https://npm.pkg.github.com/', token: process.env.GITHUB_PACKAGES_TOKEN } },
   authenticate: oidc.authenticate,
   authorize: (session, { scope }) => scope !== '@acme-secret' || session.user.groups.includes('<secret-team-id>'),
+  publicOrigin: 'https://ide.example.com',         // tarball links in packuments point here
+  trustProxy: true,                                // requires publicOrigin
 });
 
 const app = express();
@@ -77,6 +79,12 @@ await kernel.run('npm install @acme/design-system react');
 `lock: true` stops workspace files from pointing installs anywhere else, which
 also closes the dependency-confusion route of an `.npmrc` that names a lookalike
 registry.
+
+The proxy rewrites each tarball URL in a packument to point back at itself.
+It takes the origin from `publicOrigin` when you set it, and otherwise from the
+request (its `Host` header). Behind a load balancer or CDN, set `publicOrigin`:
+`createRegistryProxy` refuses `trustProxy: true` without it, because the origin
+would then come from `X-Forwarded-Host`, which nothing checks.
 
 Per-user or short-lived registry tokens come from `credentials`. For example,
 if the registry accepts your IdP's access tokens:
@@ -156,15 +164,21 @@ authorization code flow with PKCE (S256). Register the redirect URI
 | Ping / OneLogin / JumpCloud | Discovery issuer URL | Standard OIDC |
 
 What it does: discovery with an issuer check, `state` bound to the browser
-by a short-lived cookie (login CSRF), a `nonce`, PKCE S256, and ID token
-signature verification against the provider JWKS (RS/PS/ES 256-512 and EdDSA,
-with key rotation; `none` and HMAC are refused). It also checks issuer,
+by a short-lived cookie per sign-in (login CSRF; sign-ins started in several
+tabs each complete), a `nonce`, PKCE S256, and ID token signature verification
+against the provider JWKS (RS/PS/ES 256-512 and EdDSA, with key rotation, also
+for tokens without a `kid`; `none` and HMAC are refused). It also checks issuer,
 audience, `azp`, expiry and not-before. Sessions are server-side with an
 opaque `__Host-` HttpOnly cookie and a new id on every sign-in. It enforces
 email-domain and group rules (a verified email is required for domain rules),
 supports RP-initiated logout at the IdP, and refreshes access tokens with
 `keepTokens`. `GET /__webnoder__/auth/session` tells the page who is signed in
 without exposing any token.
+
+Logout is `POST /__webnoder__/auth/logout` (a cross-site `Origin` or
+`Sec-Fetch-Site` is refused). A `GET` logs out only when it comes from your own
+site or a typed URL; a link or redirect from another site gets a confirmation
+page whose button posts the logout, so no other site can sign your users out.
 
 ## SAML
 

@@ -28,8 +28,9 @@ export interface RegistryProxyOptions {
   tarballSecret?: string;
   /** Per-package access control. */
   authorize?: (session: SsoSession | any, target: { name: string; scope: string | null; upstream: string }) => boolean | Promise<boolean>;
-  /** Origin used in rewritten tarball URLs when behind a proxy. */
+  /** The site's public origin (http/https), used in rewritten tarball URLs. Required when `trustProxy` is set. */
   publicOrigin?: string;
+  /** Read X-Forwarded-Proto/-Host; only behind a proxy that sets them. Requires `publicOrigin`. */
   trustProxy?: boolean;
   maxPackumentBytes?: number;
   timeoutMs?: number;

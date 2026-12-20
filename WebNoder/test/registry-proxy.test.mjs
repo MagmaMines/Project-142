@@ -180,7 +180,7 @@ function loadSdk(pageHref = APP + '/editor') {
   const source = fs.readFileSync(new URL('../o/embed/webnoder-kernel.js', import.meta.url), 'utf8');
   const context = {
     document: {}, setTimeout, clearTimeout, Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, Promise, Error, TypeError, Object, Set, Map, URL,
-    Response, Headers, Request, btoa, atob, unescape, encodeURIComponent, console, location: { href: pageHref },
+    Response, Headers, Request, btoa, atob, unescape, encodeURIComponent, console, location: { href: pageHref }, crypto: globalThis.crypto,
     fetch: () => { throw new Error('the SDK must use hostFetch here'); },
   };
   context.window = context; context.globalThis = context;

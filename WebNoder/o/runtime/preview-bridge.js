@@ -545,7 +545,7 @@
   let socketSequence = 0;
   // Several preview documents can share one kernel; their socket IDs must not
   // collide, including when a document reloads and resets its counter.
-  const socketPrefix = 'ws-' + Math.random().toString(36).slice(2) + '-';
+  const socketPrefix = 'ws-' + Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, '0')).join('') + '-';
   const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]']);
   function virtualSocketTarget(url) {
     try {
@@ -1048,7 +1048,7 @@
     typeof HTMLScriptElement.supports === 'function' && HTMLScriptElement.supports('importmap');
   const nativeGraphReady = Promise.resolve();
   const nativeGraphNodes = new Map();
-  const nativeGraphPrefix = 'webnoder-module-' + Math.random().toString(36).slice(2) + '-';
+  const nativeGraphPrefix = 'webnoder-module-' + Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, '0')).join('') + '-';
   let nativeGraphSequence = 0, nativeGraphTail = Promise.resolve();
   let initialMapPromise = null, initialMapInserted = false, lateMapsSupported = null;
   const pendingMapImports = Object.create(null), pendingMapNodes = [];

@@ -83,7 +83,13 @@ export function applyNodeIsolationHeaders(res, headersMap) {
   }
 }
 
-export function createAssetHandler(options = {}) {
+/* Asset bodies are shared by every handler (NTF-158): createWebAssetResponse()
+ * builds a handler per call, and a per-handler cache meant a fresh 7.7 MB
+ * readFileSync on every request. A file is re-read only when its size, mtime
+ * or ctime changes; `revalidateMs` lets a caller skip even the stat for a while. */
+const ASSET_BODIES = new Map();
+
+export function createAssetHandler(options = {}, { revalidateMs = 0 } = {}) {
   const assets = resolveEmbedAssets();
   const basePath = normalizeBasePath(options.basePath);
   const kernelFile = options.kernelPath ? path.resolve(options.kernelPath) : assets.kernelPath;
@@ -93,16 +99,16 @@ export function createAssetHandler(options = {}) {
   const kernelRoute = basePath + '/webnoder-kernel.js';
   const baseSwRoute = basePath + '/coi-sw.js';
   const rootSwRoute = '/coi-sw.js';
-  const cache = new Map();
-
   function readCached(filePath) {
-    let entry = cache.get(filePath);
+    let entry = ASSET_BODIES.get(filePath);
+    const now = Date.now();
+    if (entry && revalidateMs > 0 && now - entry.checkedAt < revalidateMs) return entry.body;
     const stat = fs.statSync(filePath);
     if (!entry || entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs || entry.ctimeMs !== stat.ctimeMs) {
       const body = fs.readFileSync(filePath);
-      entry = { body, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
-      cache.set(filePath, entry);
-    }
+      entry = { body, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, checkedAt: now };
+      ASSET_BODIES.set(filePath, entry);
+    } else entry.checkedAt = now;
     return entry.body;
   }
 

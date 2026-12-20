@@ -85,9 +85,10 @@ const cookieOf = (response, name) => {
 async function signIn(auth, idp, { claims, returnTo = '/workspace?x=1' } = {}) {
   const start = await auth.handle(new Request(APP + '/__webnoder__/auth/login?returnTo=' + encodeURIComponent(returnTo)));
   assert.equal(start.status, 302);
-  const tx = cookieOf(start, '__Host-webnoder-session-tx');
+  const txPair = start.headers.getSetCookie().find(c => c.startsWith('__Host-webnoder-session-tx-')).split(';')[0];
   const grant = idp.state.authorize(start.headers.get('location'), claims);
-  const back = await auth.handle(new Request(grant.redirectUri + '?code=' + grant.code + '&state=' + grant.state, { headers: { cookie: '__Host-webnoder-session-tx=' + tx } }));
+  assert.equal(txPair, '__Host-webnoder-session-tx-' + grant.state.slice(0, 16) + '=' + grant.state, 'the state cookie is named after its sign-in');
+  const back = await auth.handle(new Request(grant.redirectUri + '?code=' + grant.code + '&state=' + grant.state, { headers: { cookie: txPair } }));
   return { start, back, session: cookieOf(back, '__Host-webnoder-session') };
 }
 
@@ -216,7 +217,7 @@ test('OIDC: the Node middleware adapter serves the same routes', async () => {
     const login = await fetch(base + '/__webnoder__/auth/login', { redirect: 'manual' });
     assert.equal(login.status, 302);
     assert.ok(login.headers.get('location').startsWith(idp.state.issuer + '/authorize?'));
-    assert.match(login.headers.getSetCookie()[0], /^webnoder-session-tx=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600$/, 'no Secure/__Host- prefix on plain http');
+    assert.match(login.headers.getSetCookie()[0], /^webnoder-session-tx-[A-Za-z0-9_-]{16}=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600$/, 'no Secure/__Host- prefix on plain http');
   } finally {
     await new Promise(r => app.close(r));
     await new Promise(r => idp.server.close(r));
@@ -269,4 +270,83 @@ test('http adapter passes through when a handler returns null', async () => {
   await new Promise(r => app.listen(0, '127.0.0.1', r));
   try { assert.equal(await (await fetch('http://127.0.0.1:' + app.address().port + '/')).text(), 'next'); }
   finally { await new Promise(r => app.close(r)); }
+});
+
+test('NTF-164: a token without kid verifies against any matching key in the JWKS (key rotation)', async () => {
+  const oldKey = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const newKey = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = key => ({ ...key.publicKey.export({ format: 'jwk' }), alg: 'RS256', use: 'sig' }); // no kid, as some edge proxies send
+  const keys = [jwk(oldKey), { kty: 'RSA', n: '!!', e: 'AQAB' }, jwk(newKey)];
+  const verifier = createJwtVerifier({ jwksUri: 'https://idp.test/jwks', fetch: async () => new Response(JSON.stringify({ keys }), { headers: { 'content-type': 'application/json' } }) });
+  const now = Math.floor(Date.now() / 1000);
+  const claims = { sub: 'u1', iat: now, exp: now + 300 };
+  const noKid = key => sign(claims, { key: key.privateKey, header: { kid: undefined } }); // JSON drops the kid
+  assert.equal((await verifier.verify(noKid(newKey))).sub, 'u1', 'signed by the second key of the set');
+  assert.equal((await verifier.verify(noKid(oldKey))).sub, 'u1', 'signed by the first key of the set');
+  await assert.rejects(verifier.verify(noKid(rogue)), { code: 'ERR_JWT_SIGNATURE' }, 'a key outside the set is still refused');
+});
+
+test('NTF-165: sign-in started in two tabs completes in both', async () => {
+  const idp = await createIdp();
+  try {
+    const auth = createOidcAuth({ issuer: idp.state.issuer, clientId: 'webnoder-client' });
+    const begin = async () => {
+      const start = await auth.handle(new Request(APP + '/__webnoder__/auth/login'));
+      const pair = start.headers.getSetCookie().find(c => c.startsWith('__Host-webnoder-session-tx-')).split(';')[0];
+      return { pair, grant: idp.state.authorize(start.headers.get('location')) };
+    };
+    const first = await begin();
+    const second = await begin();
+    assert.notEqual(first.pair.split('=')[0], second.pair.split('=')[0], 'each sign-in has its own state cookie');
+    const jar = first.pair + '; ' + second.pair; // the browser now holds both
+    const finish = ({ grant }) => auth.handle(new Request(grant.redirectUri + '?code=' + grant.code + '&state=' + grant.state, { headers: { cookie: jar } }));
+    const one = await finish(first);
+    assert.equal(one.status, 302, 'the first tab signs in although a second sign-in started later');
+    assert.ok(cookieOf(one, '__Host-webnoder-session'));
+    assert.ok(one.headers.getSetCookie().some(c => c.startsWith(first.pair.split('=')[0] + '=;') && /Max-Age=0/.test(c)), 'only its own state cookie is cleared');
+    const two = await finish(second);
+    assert.equal(two.status, 302);
+    /* Without the cookie the message no longer blames another browser. */
+    const third = await begin();
+    const lost = await auth.handle(new Request(third.grant.redirectUri + '?code=' + third.grant.code + '&state=' + third.grant.state));
+    assert.equal(lost.status, 400);
+    const text = await lost.text();
+    assert.doesNotMatch(text, /another browser/);
+    assert.match(text, /expired or did not start in this browser/);
+  } finally { await new Promise(r => idp.server.close(r)); }
+});
+
+test('NTF-166: a cross-site GET cannot log the user out; it gets a confirmation page', async () => {
+  const idp = await createIdp();
+  try {
+    const auth = createOidcAuth({ issuer: idp.state.issuer, clientId: 'webnoder-client' });
+    const { session } = await signIn(auth, idp);
+    const cookie = '__Host-webnoder-session=' + session;
+    const signedIn = async () => (await (await auth.handle(new Request(APP + '/__webnoder__/auth/session', { headers: { cookie } }))).json()).authenticated;
+    for (const headers of [{ 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' }, { referer: 'https://evil.test/page' }]) {
+      const page = await auth.handle(new Request(APP + '/__webnoder__/auth/logout', { headers: { cookie, ...headers } }));
+      assert.equal(page.status, 200, JSON.stringify(headers));
+      assert.match(page.headers.get('content-type'), /^text\/html/);
+      assert.equal(page.headers.getSetCookie().length, 0, 'the session cookie is kept');
+      const html = await page.text();
+      assert.match(html, /<form method="post" action="\/__webnoder__\/auth\/logout">/);
+      assert.match(page.headers.get('content-security-policy'), /form-action 'self'/);
+      assert.equal(await signedIn(), true, 'still signed in after ' + JSON.stringify(headers));
+    }
+    const post = await auth.handle(new Request(APP + '/__webnoder__/auth/logout', { method: 'POST', headers: { cookie, 'sec-fetch-site': 'cross-site' } }));
+    assert.equal(post.status, 403, 'a cross-site POST without Origin is refused too');
+    assert.equal(await signedIn(), true);
+    /* The confirmation form posts from the same origin and logs out. */
+    const confirmed = await auth.handle(new Request(APP + '/__webnoder__/auth/logout', { method: 'POST', headers: { cookie, origin: APP, 'sec-fetch-site': 'same-origin', accept: 'text/html' } }));
+    assert.equal(confirmed.status, 302);
+    assert.equal(await signedIn(), false);
+    /* A same-origin link or a typed URL (Sec-Fetch-Site none) still logs out by GET. */
+    const again = await signIn(auth, idp);
+    for (const site of ['same-origin', 'none']) {
+      const fresh = site === 'none' ? (await signIn(auth, idp)).session : again.session;
+      const out = await auth.handle(new Request(APP + '/__webnoder__/auth/logout', { headers: { cookie: '__Host-webnoder-session=' + fresh, 'sec-fetch-site': site } }));
+      assert.equal(out.status, 302, site);
+      assert.match(out.headers.getSetCookie()[0], /Max-Age=0/);
+    }
+  } finally { await new Promise(r => idp.server.close(r)); }
 });

@@ -69,6 +69,8 @@ const JWS_ALGORITHMS = {
   EdDSA: { kty: 'OKP', crv: 'Ed25519', importAlg: { name: 'Ed25519' }, verifyAlg: { name: 'Ed25519' } },
 };
 const DEFAULT_ALGORITHMS = Object.keys(JWS_ALGORITHMS);
+// Upper bound on keys tried for one token without a `kid` (a JWKS rarely has more than 2-3).
+const MAX_KEY_CANDIDATES = 8;
 
 export function decodeJwt(token) {
   const parts = String(token || '').split('.');
@@ -122,7 +124,10 @@ export function createJwtVerifier(options = {}) {
     return inflight;
   }
 
-  async function keyFor(header, forceRefresh) {
+  /* Every key that may have signed the token. Without a `kid` that is each key
+   * of the right type, and all of them are tried (NTF-164): during a rotation
+   * the JWKS holds the old and the new key, and either may be the signer. */
+  async function keysFor(header, forceRefresh) {
     const spec = JWS_ALGORITHMS[header.alg];
     const keys = await loadKeys(forceRefresh);
     const candidates = keys.filter(key => key.kty === spec.kty
@@ -131,13 +136,16 @@ export function createJwtVerifier(options = {}) {
       && (!key.use || key.use === 'sig')
       && (!header.kid || key.kid === header.kid));
     if (!candidates.length) return null;
-    const jwk = candidates[0];
-    const cacheKey = header.alg + '|' + (jwk.kid || JSON.stringify([jwk.n, jwk.x, jwk.y]));
-    if (!imported.has(cacheKey)) {
-      const { kty, n, e, crv, x, y } = jwk;
-      imported.set(cacheKey, subtle.importKey('jwk', { kty, n, e, crv, x, y, ext: true }, spec.importAlg, false, ['verify']));
-    }
-    return imported.get(cacheKey);
+    return candidates.slice(0, MAX_KEY_CANDIDATES).map(jwk => {
+      const cacheKey = header.alg + '|' + (jwk.kid || '') + '|' + JSON.stringify([jwk.n, jwk.x, jwk.y]);
+      if (!imported.has(cacheKey)) {
+        const { kty, n, e, crv, x, y } = jwk;
+        const pending = subtle.importKey('jwk', { kty, n, e, crv, x, y, ext: true }, spec.importAlg, false, ['verify']);
+        pending.catch(() => {});
+        imported.set(cacheKey, pending);
+      }
+      return imported.get(cacheKey);
+    });
   }
 
   return {
@@ -145,10 +153,16 @@ export function createJwtVerifier(options = {}) {
       const { header, payload, signingInput, signature } = decodeJwt(token);
       if (typeof header.alg !== 'string' || !algorithms.includes(header.alg)) throw ssoError('ERR_JWT_ALG', 'JWT algorithm is not allowed: ' + String(header.alg));
       if (header.crit !== undefined) throw ssoError('ERR_JWT_CRIT', 'JWT uses unsupported critical header parameters.');
-      let key = await keyFor(header, false);
-      if (!key) key = await keyFor(header, true);
-      if (!key) throw ssoError('ERR_JWT_KEY', 'No signing key matches this JWT.');
-      const valid = await subtle.verify(JWS_ALGORITHMS[header.alg].verifyAlg, await key, signature, encoder.encode(signingInput));
+      let keys = await keysFor(header, false);
+      if (!keys) keys = await keysFor(header, true);
+      if (!keys) throw ssoError('ERR_JWT_KEY', 'No signing key matches this JWT.');
+      const data = encoder.encode(signingInput);
+      let valid = false;
+      for (const pending of keys) {
+        let key;
+        try { key = await pending; } catch { continue; } // a malformed JWK in the set does not hide the others
+        if (await subtle.verify(JWS_ALGORITHMS[header.alg].verifyAlg, key, signature, data)) { valid = true; break; }
+      }
       if (!valid) throw ssoError('ERR_JWT_SIGNATURE', 'JWT signature is invalid.');
       const t = Math.floor(now() / 1000);
       const expectedIssuer = expectations.issuer || issuer;
@@ -254,6 +268,23 @@ function deniedResponse(request, loginUrl) {
   }
   return jsonResponse(401, { error: 'unauthenticated', message: 'Sign in required.' }, loginUrl ? { 'x-webnoder-login': loginUrl } : {});
 }
+/* Whether a GET came from this origin: Sec-Fetch-Site (every current browser
+ * sends it), else the Referer. A request with neither is not a browser
+ * navigation from another site (curl, a typed URL in an old browser). */
+function sameSiteNavigation(request, ownOrigin, fetchSite) {
+  if (fetchSite) return fetchSite === 'same-origin' || fetchSite === 'none';
+  const referer = request.headers.get('referer');
+  if (!referer) return true;
+  try { return new URL(referer).origin === ownOrigin; } catch { return false; }
+}
+function logoutConfirmPage(action) {
+  const escaped = String(action).replace(/[&<>"']/g, ch => '&#' + ch.charCodeAt(0) + ';');
+  const html = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+    + '<title>Sign out</title><body style="font:16px system-ui,sans-serif;max-width:32em;margin:4em auto;padding:0 1em">'
+    + '<h1 style="font-size:1.4em">Sign out of WebNoder?</h1><p>Another site sent you here. Sign out only if you meant to.</p>'
+    + '<form method="post" action="' + escaped + '"><button type="submit" style="font:inherit;padding:.4em 1.2em">Sign out</button></form></body>';
+  return new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'", 'referrer-policy': 'same-origin' } });
+}
 function errorPage(status, message) {
   return new Response('WebNoder sign-in failed: ' + message + '\n', { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 }
@@ -266,7 +297,9 @@ function errorPage(status, message) {
  *   GET  /login?returnTo=/path   starts sign-in (PKCE S256, state, nonce)
  *   GET  /callback               completes it and sets the session cookie
  *   GET  /session                { authenticated, user, expiresAt } (no tokens)
- *   GET|POST /logout             ends the session (and the IdP session when supported)
+ *   POST /logout                 ends the session (and the IdP session when supported)
+ *   GET  /logout                 the same from this site; a cross-site GET gets a
+ *                                confirmation page instead (no logout CSRF)
  * With `protect`, every other request needs a session: page navigations are
  * redirected to sign-in, other requests get 401.
  */
@@ -315,6 +348,9 @@ export function createOidcAuth(options = {}) {
   /* "__Host-" binds the cookie to this exact origin (Secure, Path=/, no Domain). */
   const cookieName = (request, name) => (secureFor(request) ? '__Host-' : '') + name;
   const txCookie = cookieBase + '-tx';
+  /* One state cookie per sign-in, named after its state (NTF-165): a second tab
+   * that starts sign-in no longer overwrites the first one's cookie. */
+  const txCookieFor = state => txCookie + '-' + String(state).slice(0, 16);
   const redirectUriFor = request => options.redirectUri || new URL(basePath + '/callback', options.publicOrigin || request.url).href;
 
   async function tokenRequest(params) {
@@ -356,20 +392,24 @@ export function createOidcAuth(options = {}) {
     target.searchParams.set('code_challenge', challenge);
     target.searchParams.set('code_challenge_method', 'S256');
     const headers = new Headers({ location: target.href, 'cache-control': 'no-store' });
-    headers.append('set-cookie', serializeCookie(cookieName(request, txCookie), state, { maxAge: 600, secure: secureFor(request) }));
+    headers.append('set-cookie', serializeCookie(cookieName(request, txCookieFor(state)), state, { maxAge: 600, secure: secureFor(request) }));
     return new Response(null, { status: 302, headers });
   }
 
   async function callback(request) {
     const url = new URL(request.url);
-    const clearTx = serializeCookie(cookieName(request, txCookie), '', { maxAge: 0, secure: secureFor(request) });
-    const fail = (status, message) => { const response = errorPage(status, message); response.headers.append('set-cookie', clearTx); return response; };
-    if (url.searchParams.get('error')) return fail(401, 'the identity provider returned "' + String(url.searchParams.get('error')).replace(/[^\w.-]/g, '').slice(0, 60) + '".');
     const state = url.searchParams.get('state') || '';
     const code = url.searchParams.get('code') || '';
-    const bound = parseCookies(request.headers.get('cookie'))[cookieName(request, txCookie)];
-    /* The state must match the browser that started sign-in (login CSRF). */
-    if (!state || !code || !bound || bound !== state) return fail(400, 'the sign-in request expired or was started in another browser. Try again.');
+    const validState = /^[A-Za-z0-9_-]{16,128}$/.test(state);
+    const txName = cookieName(request, validState ? txCookieFor(state) : txCookie);
+    const clearTx = serializeCookie(txName, '', { maxAge: 0, secure: secureFor(request) });
+    const fail = (status, message) => { const response = errorPage(status, message); response.headers.append('set-cookie', clearTx); return response; };
+    if (url.searchParams.get('error')) return fail(401, 'the identity provider returned "' + String(url.searchParams.get('error')).replace(/[^\w.-]/g, '').slice(0, 60) + '".');
+    const bound = validState ? parseCookies(request.headers.get('cookie'))[txName] : undefined;
+    /* The state must match the browser that started sign-in (login CSRF). A
+     * missing cookie means it expired (10 minutes) or this browser did not
+     * start this sign-in; other tabs' sign-ins have their own cookies. */
+    if (!state || !code || !bound || bound !== state) return fail(400, 'the sign-in request expired or did not start in this browser. Start sign-in again.');
     const tx = await store.get('tx:' + state);
     await store.delete('tx:' + state);
     if (!tx) return fail(400, 'the sign-in request expired. Try again.');
@@ -406,9 +446,15 @@ export function createOidcAuth(options = {}) {
   }
 
   async function logout(request) {
+    const ownOrigin = new URL(request.url).origin;
+    const fetchSite = String(request.headers.get('sec-fetch-site') || '').toLowerCase();
     if (request.method === 'POST') {
       const origin = request.headers.get('origin');
-      if (origin && origin !== new URL(request.url).origin) return jsonResponse(403, { error: 'forbidden', message: 'Cross-site logout refused.' });
+      if ((origin && origin !== ownOrigin) || fetchSite === 'cross-site' || fetchSite === 'same-site') return jsonResponse(403, { error: 'forbidden', message: 'Cross-site logout refused.' });
+    } else if (!sameSiteNavigation(request, ownOrigin, fetchSite)) {
+      /* A link or redirect from another site must not end the session (and the
+       * IdP session) by itself (NTF-166): ask, and log out by a same-origin POST. */
+      return logoutConfirmPage(new URL(request.url).pathname);
     }
     const session = await readSession(request);
     if (session) await store.delete('sess:' + session.id);

@@ -35,6 +35,26 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
   IDE answers `/__webnoder_preview__/` requests with 403 unless the opt-in is on.
   Upgrade note: on `localhost`, tick "Same-origin preview with HMR" to get the
   previous behaviour.
+- **Breaking:** `createRegistryProxy` throws when `trustProxy` is set without
+  `publicOrigin`, and checks that `publicOrigin` is an http(s) URL. Tarball links
+  in packuments no longer come from an unchecked `X-Forwarded-Host`. Upgrade
+  note: pass `publicOrigin: 'https://your.site'` next to `trustProxy: true`.
+  Ids and Basic credentials are base64-encoded as UTF-8 without the deprecated
+  `escape`/`unescape` (NTF-172).
+- **Breaking:** a cross-site `GET /__webnoder__/auth/logout` (by
+  `Sec-Fetch-Site`, else `Referer`) no longer ends the session; it shows a
+  same-origin confirmation page that logs out by POST. A cross-site POST is
+  refused even without an `Origin` header. Same-origin links and typed URLs
+  still log out by GET (NTF-166).
+- The preview subdomain label, the preview bridge token and the loading-screen
+  token come from `crypto.getRandomValues`, not `Math.random` (NTF-169).
+- `createJwtVerifier` (and so `createOidcAuth`/`createJwtHeaderAuth`) tries
+  every matching key for a token without `kid`, so sign-in keeps working while
+  a JWKS holds both the old and the new key (NTF-164).
+- `createOidcAuth` gives each sign-in its own state cookie
+  (`<cookieName>-tx-<state prefix>`), so starting sign-in in a second tab no
+  longer breaks the first. The failure message no longer blames "another
+  browser" (NTF-165).
 
 ### SDK
 
@@ -65,6 +85,15 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 - **Breaking:** `mountPreview()` and a preview handle's `reload()` reject with
   `ERR_KERNEL_STOPPED` after `stop()` instead of waiting forever (NTF-149).
 
+### Server helpers
+
+- `writeFetchResponse` (and so the SSO and registry-proxy middleware) settles
+  when a client disconnects while the socket is full, and cancels the body.
+  Before, every download cancelled mid-transfer left a pending promise (NTF-151).
+- `createWebAssetResponse` reuses one asset handler per option set and reads the
+  kernel bundle once; it checks the file for changes at most once a second
+  instead of reading 7.7 MB on every request (NTF-158).
+
 ### IDE
 
 - A Next.js production build (direct or through a package script) prints a
@@ -85,6 +114,41 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 
 ### Runtime
 
+- **Breaking (matches Node):** an error thrown by an HTTP request handler, or a
+  rejection of an `async` handler, goes to the program's `uncaughtException` or
+  `unhandledRejection` listeners (honouring `--unhandled-rejections`), and
+  without one the program crashes with Node's report. The client never sees
+  the error: it gets ECONNRESET ("socket hang up") from a crash, and the
+  request stays open when a listener handles it. Before, the runtime answered
+  500 with the stack trace. Destroying a client request that has no response
+  yet emits ECONNRESET, as in Node (NTF-196).
+- EventEmitter warns once per event when listeners pass `getMaxListeners()`
+  (`MaxListenersExceededWarning`, with `emitter`, `type` and `count`).
+  `process.emitWarning` accepts Node's `(warning, type, code)` and
+  `(warning, { type, code, detail })` forms, checks its arguments, emits
+  `'warning'` and prints `(node:PID) [CODE] Name: message` with the
+  `--trace-warnings` hint. `--no-warnings`, `NODE_NO_WARNINGS=1`,
+  `--no-deprecation`, `--throw-deprecation` and `--trace-deprecation` work.
+  Known gap: Node counts its printer as a `'warning'` listener; the runtime
+  does not (NTF-188).
+- **Breaking (matches Node):** the legacy `url` API is Node 22.22.3's own
+  `lib/url.js`, vendored unmodified. `url.resolve()` resolves relative bases
+  (`url.resolve('/one/two', 'three')` is `/one/three`, not a `file:` URL),
+  `resolveObject()` is real instead of a stub that returned an empty object,
+  `url.Url` is the legacy class again, and `parse()`/`format()` keep Node's
+  behaviour (no path normalisation, IDNA hosts, `\` handling).
+  `url.fileURLToPath()` throws `ERR_INVALID_FILE_URL_HOST` for a host other
+  than `localhost`, `ERR_INVALID_FILE_URL_PATH` for an encoded `/`,
+  `ERR_INVALID_URL` for a relative string and `ERR_INVALID_ARG_TYPE` for other
+  types, and supports `{ windows: true }`. `url.domainToUnicode()` decodes
+  punycode (NTF-189).
+- **Breaking (matches Node):** `dws`, `test_module` and the `typescript`
+  fallback are runtime internals, not builtins: they are gone from
+  `module.builtinModules`, `isBuiltin()`, `process.getBuiltinModule()` and
+  `repl.builtinModules`, and an npm package with one of those names now loads.
+  Bare `test` is not a builtin either (only `node:test`). A `node:` specifier
+  never falls back to `node_modules`; an unknown one throws
+  `ERR_UNKNOWN_BUILTIN_MODULE` (NTF-187).
 - **Breaking:** the built-in `typescript` fallback (used when no `typescript`
   package is installed) is rebuilt. `transpile()`/`transpileModule()` are
   always synchronous; JSX throws `ERR_WEBNODER_TYPESCRIPT_FALLBACK` there and

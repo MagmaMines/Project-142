@@ -264,6 +264,26 @@ Node's own implementation details, not API. The runtime does not ship them and
 does not advertise them in `builtinModules` — advertising a module that cannot be
 loaded is exactly the failure mode described above.
 
+The runtime's own internals (`dws`, `test_module` and the `typescript`
+fallback) are not builtins either: `builtinModules`, `isBuiltin()` and
+`process.getBuiltinModule()` leave them out, and an npm package with one of
+those names loads normally. As in Node, bare `test` is not a builtin (only
+`node:test` is), a `node:` specifier never falls back to `node_modules`, and an
+unknown one throws `ERR_UNKNOWN_BUILTIN_MODULE`.
+
+The legacy `url` API (`url.parse`, `format`, `resolve`, `resolveObject`,
+`Url`) is Node 22.22.3's own `lib/url.js`, unmodified, so legacy resolution
+and parsing match Node's quirks exactly.
+
+An error thrown by an HTTP request handler (or a rejection of an `async`
+handler) behaves as in Node: the program's `uncaughtException` or
+`unhandledRejection` listener gets it, and without one the program crashes
+with Node's report while the client sees a reset connection (ECONNRESET). The
+client never receives the error text. Warnings (`process.emitWarning`,
+EventEmitter's MaxListeners leak warning) print as
+`(node:PID) [CODE] Name: message` and honour `--no-warnings`,
+`--no-deprecation`, `--throw-deprecation` and `NODE_NO_WARNINGS=1`.
+
 The baseline (`o/compat/node-compat.json`) is committed and `npm run verify` fails
 if coverage drops, while `test/compat-report.test.mjs` fails if any single module
 gets worse. That makes the number a regression test instead of a slogan.

@@ -1326,7 +1326,7 @@ self.onmessage = async ev => {
         const route = httpRoutes.get(message.id); if (!route || route.target !== actor.actorKey) return;
         clearTimeout(route.timer); httpRoutes.delete(message.id);
         if (!(message.body instanceof Uint8Array) || message.body.length > 8 * 1024 * 1024) route.reject(error('EFBIG', 'Invalid or oversized HTTP response.'));
-        else route.resolve({ status: message.status, statusMessage: message.statusMessage, headers: message.headers || {}, body: message.body }); return;
+        else route.resolve({ status: message.status, statusMessage: message.statusMessage, headers: message.headers || {}, body: message.body, ...(message.reset === true ? { reset: true } : {}) }); return;
       }
       if (message.type === 'listen') { if (listeners.get(message.port) === actor.actorKey) { sendHost(message); publishTable(); } return; }
       if (message.type === 'close') { if (listeners.get(message.port) === actor.actorKey) { listeners.delete(message.port); sendHost(message); publishTable(); } return; }

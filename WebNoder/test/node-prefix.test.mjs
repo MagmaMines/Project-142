@@ -50,8 +50,10 @@ test('isBuiltin accepts both spellings and rejects everything else', () => {
   const verdicts = sync(`(() => {
     const { isBuiltin } = require('module');
     return {
-      yes: ['fs', 'node:fs', 'path/win32', 'node:path/win32', 'dgram', 'wasi', 'test'].map(name => [name, isBuiltin(name)]),
-      no: ['left-pad', 'node:sqlite', 'fs/promises/nope', '', '_http_agent', 'node:_stream_readable'].map(name => [name, isBuiltin(name)]),
+      yes: ['fs', 'node:fs', 'path/win32', 'node:path/win32', 'dgram', 'wasi', 'node:test'].map(name => [name, isBuiltin(name)]),
+      // Bare 'test' is an npm package in Node (node:test needs the prefix), and
+      // dws/test_module/typescript are runtime internals, not builtins (NTF-187).
+      no: ['left-pad', 'node:sqlite', 'fs/promises/nope', '', '_http_agent', 'node:_stream_readable', 'test', 'dws', 'test_module', 'typescript', 'node:dws'].map(name => [name, isBuiltin(name)]),
     };
   })()`);
   for (const [name, value] of verdicts.yes) assert.equal(value, true, name + ' is a builtin');

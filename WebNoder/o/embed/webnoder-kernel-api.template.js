@@ -412,7 +412,8 @@
       this._previewOrigin = typeof options.previewOrigin === 'string' && options.previewOrigin.trim() ? options.previewOrigin.trim() : null;
       this._previewSessionId = typeof options.previewSessionId === 'string' && options.previewSessionId.trim()
         ? options.previewSessionId.trim().toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 24) || 'session'
-        : Math.random().toString(36).slice(2, 10);
+        // The label is all that separates preview origins: so it comes from Web Crypto (NTF-169).
+        : Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, '0')).join('');
       this._commandSeq = 0;
       /* run() calls are serialized (NTF-148): kernel output carries no command
        * id, so only one command may be in flight for its stdout/stderr to be
@@ -1223,7 +1224,7 @@
       if (!iframe || typeof iframe.setAttribute !== 'function') throw codedTypeError('ERR_INVALID_ARG_TYPE', 'mountPreview requires a target iframe element.');
       const targetPort = checkedPort(port);
       let currentPath = checkedPreviewPath(path);
-      const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+      const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''); // authenticates bridge messages (NTF-169)
       const activeInspector = inspector === false ? null : (inspector || new PreviewInspector());
       let bridgePort = null;
       let disposed = false;

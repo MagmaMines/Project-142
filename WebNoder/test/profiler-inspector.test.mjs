@@ -66,6 +66,7 @@ test('WebNoderKernel profiler aggregates host and worker spans cleanly', async (
     btoa: s => Buffer.from(s, 'binary').toString('base64'),
     console,
   };
+  if (!fakeWindow.crypto) fakeWindow.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   const ctx = vm.createContext(fakeWindow);
   vm.runInContext(source, ctx);
   const kernel = ctx.WebNoderKernel.create({ autostart: false });
@@ -234,6 +235,7 @@ test('preview-bridge.js and coi-sw.js inspect handlers respond cleanly for DOM/c
     setTimeout,
     clearTimeout,
     btoa: s => Buffer.from(s, 'binary').toString('base64'),
+    crypto: globalThis.crypto,
   });
   ctx.parent = parentObj;
   parentObj.postMessage = msg => replies.push(msg);

@@ -66,7 +66,8 @@
   // Render inside the preview browsing context, never as a host-page overlay.
   function mountFrame(frame, options) {
     const view = frame.ownerDocument.defaultView;
-    const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+    // Authenticates the frame's messages, so it must be unguessable (NTF-169).
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     let ended = false, resolveReady, rejectReady;
     let state = { value: 5, text: options.message || 'Connecting virtual app…' };
     const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
@@ -566,7 +567,7 @@ const PREVIEW_WS_SHIM = `(function () {
       return new NativeWebSocket(url, protocols);
     }
     var self = this;
-    this._uid = 'sw-' + (++nextId) + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    this._uid = 'sw-' + (++nextId) + '-' + Date.now().toString(36) + '-' + Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(6)), function (byte) { return (byte < 16 ? '0' : '') + byte.toString(16); }).join('');
     this.url = String(url);
     this.readyState = 0;
     this.protocol = '';

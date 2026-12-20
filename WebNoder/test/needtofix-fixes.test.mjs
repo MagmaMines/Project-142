@@ -655,6 +655,7 @@ test('NTF-094/198 and NTF-171: the kernel keeps marker text as text and never re
   context.window = context;
   context.addEventListener = () => {}; context.removeEventListener = () => {};
   context.globalThis = context;
+  if (!context.crypto) context.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   const api = vm.runInNewContext(fs.readFileSync(new URL('../o/embed/webnoder-kernel.js', import.meta.url), 'utf8') + '\n;WebNoderKernel;', context);
   const k = api.create({ loading: false, autostart: false });
   k._state = 'ready'; k._ready.resolve(k); k._booted.resolve(k);
@@ -915,6 +916,7 @@ async function scriptedKernel() {
   context.window = context;
   context.addEventListener = () => {}; context.removeEventListener = () => {};
   context.globalThis = context;
+  if (!context.crypto) context.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   const api = vm.runInNewContext(fs.readFileSync(new URL('../o/embed/webnoder-kernel.js', import.meta.url), 'utf8') + '\n;WebNoderKernel;', context);
   const k = api.create({ loading: false, autostart: false });
   k._state = 'ready'; k._ready.resolve(k); k._booted.resolve(k);
@@ -970,4 +972,163 @@ test('NTF-149: mountPreview() and reload() reject after stop() instead of hangin
   ]);
   assert.equal(outcome, 'ERR_KERNEL_STOPPED');
   await settle();
+});
+
+/* ---- Batch: NTF-151, 158, 164, 165, 166, 169, 172, 187, 188, 189, 196 ----
+ * (NTF-164, 165 and 166 are in sso.test.mjs, next to its mock identity provider.) */
+import { spawnSync } from 'node:child_process';
+
+test('NTF-189: url.resolve/resolveObject/parse/format are Node\'s, and fileURLToPath applies Node\'s rules', async () => {
+  const rt = loadRuntime({ keep: true });
+  await sameAsNodeFixtures(rt, 'ntf189-', ['ntf189-url.cjs']);
+});
+
+test('NTF-187: dws, test_module, typescript and bare test are not builtins; node: names only builtins', async () => {
+  const rt = loadRuntime({ keep: true });
+  await sameAsNodeFixtures(rt, 'ntf187-', ['ntf187-builtins.cjs']);
+  /* An npm package named like a runtime internal is the one require() loads. */
+  rt.FS['/project/node_modules'] = rt.FS['/project/node_modules'] || { d: true, m: Date.now() };
+  for (const name of ['dws', 'test', 'test_module']) {
+    rt.FS['/project/node_modules/' + name] = { d: true, m: Date.now() };
+    rt.FS['/project/node_modules/' + name + '/package.json'] = { c: JSON.stringify({ name, version: '1.0.0', main: 'index.js' }), m: Date.now() };
+    rt.FS['/project/node_modules/' + name + '/index.js'] = { c: 'module.exports = "npm:' + name + '";', m: Date.now() };
+  }
+  const r = await runNodeScript(rt, 'ntf187-npm.cjs', `console.log(require('dws'), require('test'), require('test_module'), typeof require('node:test').test);`);
+  assert.equal(r.stdout, 'npm:dws npm:test npm:test_module function\n');
+});
+
+test('NTF-188: EventEmitter leak warnings and process.emitWarning reach listeners and stderr as in Node', async () => {
+  const rt = loadRuntime({ keep: true });
+  await sameAsNodeFixtures(rt, 'ntf188-', ['ntf188-warnings.cjs']);
+  /* stderr: Node's "(node:PID) [CODE] Name: message" lines, with the hint once. */
+  const scratch = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'ntf188-'));
+  try {
+    const source = needtofixFixture('ntf188-warnings.cjs');
+    fs.writeFileSync(nodePath.join(scratch, 'w.cjs'), source);
+    const pid = text => text.replace(/\(node:\d+\)/g, '(node:PID)');
+    const node = flags => pid(spawnSync(process.execPath, [...flags, nodePath.join(scratch, 'w.cjs')], { encoding: 'utf8' }).stderr);
+    rt.FS['/project/w.cjs'] = { c: source, m: Date.now() };
+    const runtime = async flags => pid((await rt.run(['node', ...flags, 'w.cjs'].join(' '))).stderr);
+    const expected = node([]);
+    assert.match(expected, /MaxListenersExceededWarning: Possible EventEmitter memory leak detected\. 11 x listeners added/);
+    assert.equal(await runtime([]), expected);
+    assert.equal(await runtime(['--no-warnings']), node(['--no-warnings']), '--no-warnings prints nothing');
+    assert.equal(await runtime(['--no-deprecation']), node(['--no-deprecation']), '--no-deprecation drops DeprecationWarnings');
+  } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+});
+
+test('NTF-196: request-handler errors go to process listeners, never to the client, and a crash resets the connection', async () => {
+  const rt = loadRuntime({ keep: true });
+  await sameAsNodeFixtures(rt, 'ntf196-', ['ntf196-http-handler-errors.cjs']);
+  /* No listener: the program crashes with Node's report; the client was reset. */
+  const source = `const http = require('http');
+    const s = http.createServer(async () => { throw new Error('secret-internal-detail'); });
+    s.listen(0, () => http.get('http://127.0.0.1:' + s.address().port + '/', r => console.log('response', r.statusCode)).on('error', e => console.log('client', e.code)));`;
+  rt.FS['/project/ntf196-crash.cjs'] = { c: source, m: Date.now() };
+  const r = await rt.run('node ntf196-crash.cjs; echo code=$?');
+  assert.match(r.stdout, /code=1/);
+  assert.doesNotMatch(r.stdout, /response/, 'no response reached the client');
+  assert.match(r.stderr, /Error: secret-internal-detail/);
+  /* A listener that throws crashes with its own error. */
+  rt.FS['/project/ntf196-rethrow.cjs'] = { c: `process.on('uncaughtException', () => { throw new Error('listener-failed'); });
+    setTimeout(() => { throw new Error('first'); }, 0);`, m: Date.now() };
+  const again = await rt.run('node ntf196-rethrow.cjs; echo code=$?');
+  assert.match(again.stdout, /code=[1-9]/);
+  assert.match(again.stderr, /listener-failed/);
+  /* Listeners belong to one program: the next one starts with none. */
+  rt.FS['/project/ntf196-next.cjs'] = { c: `console.log(process.listenerCount('uncaughtException'), process.listenerCount('unhandledRejection'), process.listenerCount('warning'));`, m: Date.now() };
+  assert.equal((await rt.run('node ntf196-next.cjs')).stdout, '0 0 0\n');
+});
+
+test('NTF-151: writeFetchResponse settles when the client disconnects while the socket is full', async () => {
+  const http = await import('node:http');
+  const net = await import('node:net');
+  const { writeFetchResponse } = await import('../o/embed/http-adapter.mjs');
+  let outcome = 'pending', cancelled = false;
+  const chunk = new Uint8Array(1024 * 1024);
+  const server = http.createServer((req, res) => {
+    const body = new ReadableStream({ pull(controller) { controller.enqueue(chunk); }, cancel() { cancelled = true; } }, { highWaterMark: 1 });
+    writeFetchResponse(res, new Response(body)).then(() => { outcome = 'resolved'; }, () => { outcome = 'rejected'; });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const socket = net.connect(server.address().port, '127.0.0.1');
+    socket.write('GET / HTTP/1.1\r\nHost: x\r\n\r\n');
+    socket.pause(); // never reads, so the server's writes back up
+    await new Promise(resolve => setTimeout(resolve, 300));
+    socket.destroy();
+    for (let i = 0; i < 40 && outcome === 'pending'; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(outcome, 'resolved', 'the response promise settled');
+    assert.equal(cancelled, true, 'the body stream was cancelled');
+  } finally { server.close(); }
+});
+
+test('NTF-158: createWebAssetResponse reads the kernel bundle once, not on every request', async () => {
+  const { createWebAssetResponse } = await import('../o/embed/server.mjs');
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'ntf158-'));
+  const kernelPath = nodePath.join(dir, 'kernel.js');
+  fs.writeFileSync(kernelPath, 'kernel-v1');
+  const realRead = fs.readFileSync, realStat = fs.statSync;
+  let reads = 0, stats = 0;
+  fs.readFileSync = function (file, ...rest) { if (String(file) === kernelPath) reads++; return realRead.call(this, file, ...rest); };
+  fs.statSync = function (file, ...rest) { if (String(file) === kernelPath) stats++; return realStat.call(this, file, ...rest); };
+  try {
+    for (let i = 0; i < 25; i++) {
+      // A fresh options literal per request, as route handlers write it.
+      const response = createWebAssetResponse(new Request('https://app.test/__webnoder__/webnoder-kernel.js'), { kernelPath });
+      assert.equal(await response.text(), 'kernel-v1');
+    }
+    assert.equal(reads, 1, 'read once');
+    assert.ok(stats <= 2, 'not stat-ed per request (' + stats + ')');
+  } finally {
+    fs.readFileSync = realRead; fs.statSync = realStat;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('NTF-169: preview ids and bridge tokens come from crypto.getRandomValues, never Math.random', async () => {
+  const sources = {
+    'o/embed/webnoder-kernel-api.template.js': fs.readFileSync(new URL('../o/embed/webnoder-kernel-api.template.js', import.meta.url), 'utf8'),
+    'o/runtime/boot-screen.js': fs.readFileSync(new URL('../o/runtime/boot-screen.js', import.meta.url), 'utf8'),
+    'o/runtime/preview-bridge.js': fs.readFileSync(new URL('../o/runtime/preview-bridge.js', import.meta.url), 'utf8'),
+    'o/site/coi-sw.js': fs.readFileSync(new URL('../o/site/coi-sw.js', import.meta.url), 'utf8'),
+  };
+  for (const [file, text] of Object.entries(sources)) assert.doesNotMatch(text, /Math\.random/, file);
+  const vm = await import('node:vm');
+  const context = { document: {}, setTimeout, clearTimeout, Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, Promise, Error, TypeError, Object, Set, Map, URL, Date, crypto: globalThis.crypto, location: { href: 'https://app.test/' } };
+  context.window = context; context.globalThis = context;
+  const api = vm.runInNewContext(fs.readFileSync(new URL('../o/embed/webnoder-kernel.js', import.meta.url), 'utf8') + '\n;WebNoderKernel;', context);
+  const ids = new Set();
+  for (let i = 0; i < 20; i++) ids.add(api.create({ loading: false, autostart: false })._previewSessionId);
+  assert.equal(ids.size, 20);
+  for (const id of ids) assert.match(id, /^[0-9a-f]{16}$/);
+});
+
+test('NTF-172: the registry proxy requires publicOrigin with trustProxy and encodes ids without escape/unescape', async () => {
+  const http = await import('node:http');
+  const { createRegistryProxy } = await import('../o/embed/registry-proxy.mjs');
+  assert.throws(() => createRegistryProxy({ allowAnonymous: true, trustProxy: true }), /publicOrigin/);
+  assert.throws(() => createRegistryProxy({ allowAnonymous: true, publicOrigin: 'javascript:alert(1)' }), /publicOrigin/);
+  const source = fs.readFileSync(new URL('../o/embed/registry-proxy.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /\bescape\(|\bunescape\(/);
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push(decodeURIComponent(req.url));
+    if (req.url.includes('/-/')) { res.writeHead(200, { 'content-type': 'application/octet-stream' }).end('tgz'); return; }
+    const tarball = 'http://' + req.headers.host + '/pkg/-/pkg-1.0.0-é.tgz';
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ name: 'pkg', versions: { '1.0.0': { name: 'pkg', version: '1.0.0', dist: { tarball } } } }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const proxy = createRegistryProxy({ upstream: origin, allowAnonymous: true, trustProxy: true, publicOrigin: 'https://ide.example.test/ignored-path' });
+    const middlewareRequest = new Request('https://ide.example.test/__webnoder__/registry/pkg', { headers: { 'x-forwarded-host': 'evil.test' } });
+    const packument = await (await proxy.handle(middlewareRequest)).json();
+    const link = new URL(packument.versions['1.0.0'].dist.tarball);
+    assert.equal(link.origin, 'https://ide.example.test', 'tarball links use publicOrigin, never the forwarded host');
+    const tarball = await proxy.handle(new Request(link.href));
+    assert.equal(tarball.status, 200);
+    assert.equal(await tarball.text(), 'tgz');
+    assert.equal(seen.at(-1), '/pkg/-/pkg-1.0.0-é.tgz', 'a non-ASCII tarball URL round-trips through the id');
+  } finally { server.close(); }
 });

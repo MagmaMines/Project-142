@@ -24,11 +24,18 @@ const SCOPE_NAME = /^@[a-z0-9][a-z0-9._~-]*$/;
 const PASS_REQUEST_HEADERS = ['accept', 'range', 'if-none-match', 'if-modified-since', 'npm-command', 'user-agent'];
 const PASS_RESPONSE_HEADERS = ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified'];
 
-function b64url(text) { return btoa(unescape(encodeURIComponent(text))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+/* UTF-8 base64url through TextEncoder/TextDecoder, not the deprecated escape functions (NTF-172). */
+function utf8Base64(text) {
+  let bin = '';
+  for (const byte of new TextEncoder().encode(text)) bin += String.fromCharCode(byte);
+  return btoa(bin);
+}
+function b64url(text) { return utf8Base64(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
 function unb64url(text) {
   if (!/^[A-Za-z0-9_-]+$/.test(text)) throw new Error('bad id');
   const value = text.replace(/-/g, '+').replace(/_/g, '/');
-  return decodeURIComponent(escape(atob(value + '='.repeat((4 - (value.length % 4)) % 4))));
+  const bin = atob(value + '='.repeat((4 - (value.length % 4)) % 4));
+  return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bin, ch => ch.charCodeAt(0)));
 }
 /* Tarball ids are signed so the proxy only fetches URLs it wrote into a
  * packument itself (NTF-136): a forged id cannot point the service token at
@@ -80,7 +87,7 @@ function authorizationFor(creds) {
   const headers = {};
   if (typeof creds.token === 'string' && creds.token) headers.authorization = 'Bearer ' + creds.token;
   else if (typeof creds.basic === 'string' && creds.basic) headers.authorization = 'Basic ' + creds.basic;
-  else if (typeof creds.username === 'string' && typeof creds.password === 'string') headers.authorization = 'Basic ' + btoa(unescape(encodeURIComponent(creds.username + ':' + creds.password)));
+  else if (typeof creds.username === 'string' && typeof creds.password === 'string') headers.authorization = 'Basic ' + utf8Base64(creds.username + ':' + creds.password);
   if (creds.headers && typeof creds.headers === 'object') {
     for (const [key, value] of Object.entries(creds.headers)) {
       const name = String(key).toLowerCase();
@@ -119,10 +126,25 @@ async function readLimited(response, limit) {
  * @param {boolean}  [options.allowAnonymous]  serve without a session (only for trusted networks)
  * @param {Function} [options.authorize]       async (session, { name, scope, upstream }) => boolean, per-package access control
  * @param {string}   [options.tarballSecret]   shared key (32+ characters) for signed tarball ids when several proxy instances serve one site
+ * @param {string}   [options.publicOrigin]    the site's public origin, used in rewritten tarball URLs (required with trustProxy)
+ * @param {boolean}  [options.trustProxy]      read X-Forwarded-Proto/-Host (only behind a proxy that sets them)
  */
 export function createRegistryProxy(options = {}) {
   if (typeof options.authenticate !== 'function' && options.allowAnonymous !== true) {
     throw new TypeError('createRegistryProxy: pass `authenticate` (for example oidc.authenticate) or `allowAnonymous: true`.');
+  }
+  /* Tarball links are written from publicOrigin, else from the request's own
+   * origin. Behind a proxy that origin would come from X-Forwarded-Host, which
+   * nothing checks, so trusting the proxy requires naming the origin (NTF-172). */
+  let publicOrigin = null;
+  if (options.publicOrigin !== undefined && options.publicOrigin !== null) {
+    let parsed = null;
+    try { parsed = new URL(String(options.publicOrigin)); } catch { /* reported below */ }
+    if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')) throw new TypeError('createRegistryProxy: publicOrigin must be an http(s) URL such as https://ide.example.com.');
+    publicOrigin = parsed.origin;
+  }
+  if (options.trustProxy && !publicOrigin) {
+    throw new TypeError('createRegistryProxy: set `publicOrigin` (for example https://ide.example.com) when `trustProxy` is on; tarball URLs must not come from X-Forwarded-Host.');
   }
   const basePath = '/' + String(options.basePath || '/__webnoder__/registry').replace(/^\/+|\/+$/g, '');
   const fetchImpl = options.fetch || globalThis.fetch;
@@ -204,7 +226,7 @@ export function createRegistryProxy(options = {}) {
     delete headers.range;
     const response = await upstreamFetch(upstream.url + name.replace('/', '%2f'), headers, upstream, 'GET');
     if (!response.ok) return upstreamError(response, name);
-    const origin = options.publicOrigin ? new URL(options.publicOrigin).origin : new URL(request.url).origin;
+    const origin = publicOrigin || new URL(request.url).origin;
     const bytes = await readLimited(response, maxPackumentBytes);
     let doc;
     try { doc = JSON.parse(new TextDecoder().decode(bytes)); } catch { return jsonResponse(502, { error: 'upstream_error', message: 'The registry returned an invalid packument for ' + name + '.' }); }

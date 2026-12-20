@@ -49,7 +49,7 @@ protected by copyright. The source being visible in a public repository does
 not grant a license ([LICENSE](LICENSE), section 2).
 
 Parts of WebNoder are derived from open-source projects (for example Node.js
-`lib/path.js`, `lib/querystring.js` and adapted ports of `util.inspect` and
+`lib/path.js`, `lib/querystring.js`, `lib/url.js` and adapted ports of `util.inspect` and
 `assert`, all MIT). Those parts stay under their original licenses, their
 copyright notices are kept in the code, and their full license texts are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Every embedded component is
@@ -107,7 +107,7 @@ projects, with thanks:
 
 CodeMirror · xterm.js · esbuild (with the Go runtime in its WebAssembly build) ·
 pako · semver · @noble/hashes · brotli-wasm and Dropbox rust-brotli · Node.js
-(`path`, `querystring`, `util.inspect`, `assert` ports) · Rollup's WebAssembly
+(`path`, `querystring`, `url`, `util.inspect`, `assert` ports) · Rollup's WebAssembly
 parser.
 
 Versions, copyright holders and full license texts are in

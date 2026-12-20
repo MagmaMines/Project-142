@@ -37,18 +37,32 @@ export async function writeFetchResponse(res, response) {
   if (response.statusText) res.statusMessage = response.statusText;
   if (!response.body) { res.end(); return; }
   const reader = response.body.getReader();
-  let aborted = false;
-  const onClose = () => { aborted = true; reader.cancel().catch(() => {}); };
+  let aborted = Boolean(res.destroyed);
+  let wake = null;
+  /* A client that disconnects while the socket is full never sends 'drain', so
+   * the wait also ends on 'close' or 'error' (NTF-151); otherwise every
+   * cancelled download left this promise, and its stream, pending forever. */
+  const onClose = () => { aborted = true; reader.cancel().catch(() => {}); if (wake) wake(); };
   res.once('close', onClose);
+  res.once('error', onClose);
   try {
-    for (;;) {
+    while (!aborted) {
       const { value, done } = await reader.read();
       if (done || aborted) break;
-      if (!res.write(value)) await new Promise(resolve => res.once('drain', resolve));
+      if (!res.write(value) && !aborted) {
+        await new Promise(resolve => {
+          wake = resolve;
+          res.once('drain', resolve);
+        });
+        res.off('drain', wake);
+        wake = null;
+      }
     }
   } finally {
     res.off('close', onClose);
-    if (!res.writableEnded) res.end();
+    res.off('error', onClose);
+    if (aborted) reader.cancel().catch(() => {});
+    if (!res.writableEnded && !res.destroyed) res.end();
   }
 }
 

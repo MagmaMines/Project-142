@@ -124,6 +124,7 @@ test('preview VirtualWebSocket handles Blob, ArrayBuffer, primitives, and FIFO c
     clearTimeout,
     Promise,
   };
+  if (!context.crypto) context.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   vm.runInNewContext(source, context, { filename: 'preview-bridge.js' });
   for (const fn of listeners.get('message') || []) {
     fn({ source: fakeWindow, data: { type: 'webnoder-preview', token: 'tok' }, ports: [fakePort] });
@@ -251,6 +252,7 @@ test('preview module rewriter ignores strings, comments, regexes, templates, and
     clearTimeout,
     Promise,
   };
+  if (!context.crypto) context.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   vm.runInNewContext(source, context, { filename: 'preview-bridge.js' });
   for (const fn of listeners.get('message') || []) {
     fn({ source: fakeWindow, data: { type: 'webnoder-preview', token: 'tok-mod' }, ports: [fakePort] });

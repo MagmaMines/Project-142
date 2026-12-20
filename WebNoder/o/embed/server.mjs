@@ -41,8 +41,25 @@ export function createWebNoderMiddleware(options = {}) {
  * otherwise. Suitable for Next App Router route handlers, Hono, Remix, and
  * SvelteKit hooks.
  */
+/* One handler per distinct option set: Fetch-style hosts call this with a fresh
+ * options literal on every request (NTF-158). Bodies are revalidated at most
+ * once a second, so a request no longer stats or reads the bundle each time. */
+const WEB_ASSET_HANDLERS = new Map();
+function webAssetHandler(options) {
+  let key;
+  try { key = JSON.stringify(options, (name, value) => (typeof value === 'function' || value instanceof RegExp ? String(value) : value)); }
+  catch { return createAssetHandler(options); }
+  let handler = WEB_ASSET_HANDLERS.get(key);
+  if (!handler) {
+    if (WEB_ASSET_HANDLERS.size >= 32) WEB_ASSET_HANDLERS.delete(WEB_ASSET_HANDLERS.keys().next().value);
+    handler = createAssetHandler(options, { revalidateMs: 1000 });
+    WEB_ASSET_HANDLERS.set(key, handler);
+  }
+  return handler;
+}
+
 export function createWebAssetResponse(request, options = {}) {
-  const handler = createAssetHandler(options);
+  const handler = webAssetHandler(options || {});
   const method = String(request?.method || 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') return null;
   const hit = handler.matchAsset(request?.url || '/');

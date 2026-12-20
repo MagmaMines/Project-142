@@ -136,6 +136,7 @@ test('writeFileBytes, setFiles, removeFile and destroy maintain kernel/mirror in
   context.window = context;
   context.addEventListener ??= () => {}; context.removeEventListener ??= () => {};   // kernel hello handshake
   context.globalThis = context;
+  if (!context.crypto) context.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   const api = vm.runInNewContext(source + '\n;WebNoderKernel;', context);
   const kernel = api.create({ loading: false, autostart: false, files: { '/project/old.txt': 'old', '/project/dir/child.txt': 'c' } });
   kernel._channel = { postMessage(msg) { posted.push(msg); if(msg.type === 'setfiles') queueMicrotask(() => kernel._receive({ type: 'host-reply', id: msg.id, result: { epoch: 1 } })); }, close() {} };
@@ -198,6 +199,7 @@ test('WebNoderKernel supports VirtualCookieJar, wildcard previewOrigin resolutio
   context.window = context;
   context.addEventListener ??= () => {}; context.removeEventListener ??= () => {};   // kernel hello handshake
   context.globalThis = context;
+  if (!context.crypto) context.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   const api = vm.runInNewContext(source + '\n;WebNoderKernel;', context);
 
   const kernel = api.create({
@@ -304,6 +306,7 @@ test('readFileBytes, kill(all), http URL normalisation and start() rejection are
   context.window = context;
   context.addEventListener ??= () => {}; context.removeEventListener ??= () => {};   // kernel hello handshake
   context.globalThis = context;
+  if (!context.crypto) context.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   const api = vm.runInNewContext(source + '\n;WebNoderKernel;', context);
 
   // readFileBytes round-trips binary; readFile returns null for binary
@@ -368,6 +371,7 @@ test('waitForServer ignores static fallback responses until a process actually l
   const context = { document: {}, setTimeout, clearTimeout, Uint8Array, TextEncoder, TextDecoder, URL, console };
   context.window = context;
   context.addEventListener ??= () => {}; context.removeEventListener ??= () => {};   // kernel hello handshake
+  if (!context.crypto) context.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   const api = vm.runInNewContext(fs.readFileSync(outputPath, 'utf8') + '\n;WebNoderKernel;', context);
   const kernel = api.create({ loading: false, autostart: false });
   let calls = 0;
@@ -417,6 +421,7 @@ test('kernel init answers the kernel hello, not the frame load event (WebKit fir
   context.addEventListener = (type, fn) => { if (!windowListeners.has(type)) windowListeners.set(type, new Set()); windowListeners.get(type).add(fn); };
   context.removeEventListener = (type, fn) => windowListeners.get(type)?.delete(fn);
   context.globalThis = context;
+  if (!context.crypto) context.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   const api = vm.runInNewContext(source + '\n;WebNoderKernel;', context);
   const dispatch = (data, sourceWindow) => { for (const fn of [...(windowListeners.get('message') || [])]) fn({ data, source: sourceWindow }); };
 
@@ -473,6 +478,7 @@ test('kernel init retries are bounded and stop at teardown', async () => {
   context.addEventListener = (type, fn) => { if (!windowListeners.has(type)) windowListeners.set(type, new Set()); windowListeners.get(type).add(fn); };
   context.removeEventListener = (type, fn) => windowListeners.get(type)?.delete(fn);
   context.globalThis = context;
+  if (!context.crypto) context.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   const api = vm.runInNewContext(source + '\n;WebNoderKernel;', context);
   const hello = () => { for (const fn of [...(windowListeners.get('message') || [])]) fn({ data: { type: 'webnoder-kernel-hello' }, source: kernelWindow }); };
   const kernel = api.create({ loading: false, autostart: false });
@@ -490,6 +496,7 @@ test('calls on a never-started, stopped or destroyed kernel reject at once inste
   const context = { document: {}, setTimeout, clearTimeout, Uint8Array, TextEncoder, TextDecoder, URL, console, AbortController };
   context.window = context;
   context.addEventListener ??= () => {}; context.removeEventListener ??= () => {};
+  if (!context.crypto) context.crypto = globalThis.crypto; // every browser has Web Crypto (the SDK uses it for ids, NTF-169)
   const api = vm.runInNewContext(fs.readFileSync(outputPath, 'utf8') + '\n;WebNoderKernel;', context);
   const kernel = api.create({ loading: false, autostart: false });
   const settlesWith = async (promise, code) => {
