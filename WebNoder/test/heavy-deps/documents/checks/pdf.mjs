@@ -1,0 +1,31 @@
+import assert from 'node:assert';
+import fs from 'node:fs';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import PDFKit from 'pdfkit';
+// pdf-lib: create, embed a font, draw, save, reload, merge, fill metadata.
+const doc = await PDFDocument.create();
+const font = await doc.embedFont(StandardFonts.HelveticaBold);
+const page = doc.addPage([400, 300]);
+page.drawText('Invoice #1042', { x: 40, y: 250, size: 22, font, color: rgb(0.1, 0.2, 0.6) });
+page.drawRectangle({ x: 40, y: 40, width: 120, height: 60, borderColor: rgb(1, 0, 0), borderWidth: 2 });
+doc.setTitle('Invoice'); doc.setAuthor('Heavy deps');
+const bytes = await doc.save();
+assert.equal(Buffer.from(bytes.subarray(0, 5)).toString(), '%PDF-');
+const loaded = await PDFDocument.load(bytes);
+assert.equal(loaded.getTitle(), 'Invoice'); assert.equal(loaded.getPageCount(), 1);
+const merged = await PDFDocument.create();
+for (const p of await merged.copyPages(loaded, [0, 0])) merged.addPage(p);
+assert.equal((await PDFDocument.load(await merged.save())).getPageCount(), 2);
+// PDFKit: the streaming generator (Node streams + its own font metrics files from disk).
+const kit = new PDFKit({ size: 'A4', info: { Title: 'Kit' } });
+const out = fs.createWriteStream('kit.pdf');
+kit.pipe(out);
+kit.fontSize(18).text('Hello from PDFKit', 72, 72).moveDown().fontSize(10).text('Lorem ipsum '.repeat(200), { width: 400, align: 'justify' });
+kit.addPage().circle(200, 200, 50).fill('#3366cc');
+kit.end();
+await new Promise((resolve, reject) => { out.on('finish', resolve); out.on('error', reject); });
+const kitBytes = fs.readFileSync('kit.pdf');
+assert.equal(kitBytes.subarray(0, 5).toString(), '%PDF-');
+assert.match(kitBytes.subarray(-8).toString(), /%%EOF/);
+assert.equal((await PDFDocument.load(kitBytes)).getPageCount() >= 2, true);
+console.log('PASS pdf');

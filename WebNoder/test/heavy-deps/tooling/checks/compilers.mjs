@@ -1,0 +1,25 @@
+import assert from 'node:assert';
+import ts from 'typescript';
+import * as babel from '@babel/core';
+import { minify } from 'terser';
+import MagicString from 'magic-string';
+import * as acorn from 'acorn';
+import swc from '@swc/wasm';
+// TypeScript: a full Program with type errors, then transpile.
+const host = ts.createCompilerHost({ strict: true });
+const files = { 'a.ts': 'export const n: number = "x";\nexport function f(s: string) { return s.toUpperCase(); }\nf(1);' };
+const read = host.readFile; host.readFile = name => files[name] ?? read(name); const exists = host.fileExists; host.fileExists = name => name in files || exists(name);
+const program = ts.createProgram(['a.ts'], { strict: true, noEmit: true, skipLibCheck: true }, host);
+const diags = ts.getPreEmitDiagnostics(program).map(d => d.code).sort();
+assert.deepEqual(diags, [2322, 2345]);
+assert.match(ts.transpileModule('enum E { A = 1 } export const x = E.A as number;', { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText, /E\[E\["A"\] = 1\] = "A"/);
+const out = await babel.transformAsync('const f = async (a?: number) => a ?? 1; class C { #p = 1; get p() { return this.#p; } }', { filename: 'x.ts', presets: [['@babel/preset-env', { targets: 'ie 11' }], '@babel/preset-typescript'], babelrc: false, configFile: false });
+assert.ok(!/=>|\?\?|#p/.test(out.code)); assert.match(out.code, /regeneratorRuntime|_asyncToGenerator|function/);
+const min = await minify('function add(first, second) { const result = first + second; return result; } console.log(add(1, 2));', { compress: { passes: 2 }, mangle: true });
+assert.ok(min.code.length < 60 && !/result|first|second/.test(min.code), min.code);
+const s = new MagicString('const answer = 41;'); s.overwrite(15, 17, '42'); s.prepend('/* gen */ ');
+assert.equal(s.toString(), '/* gen */ const answer = 42;'); assert.equal(s.generateMap({ hires: true }).mappings.length > 0, true);
+assert.equal(acorn.parse('let x = a?.b ?? 1', { ecmaVersion: 'latest' }).body[0].declarations[0].init.type, 'LogicalExpression');
+const swcOut = swc.transformSync('const x: number = 1; export default <T,>(a: T) => a;', { jsc: { parser: { syntax: 'typescript', tsx: true }, target: 'es5' } });
+assert.ok(!/: number/.test(swcOut.code)); assert.match(swcOut.code, /var x = 1/);
+console.log('PASS compilers');

@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>React + Vite mini IDE with hot reload · WebNoder SDK example</title>
+<link rel="stylesheet" href="shared/kit.css">
+<style>
+.ide{display:grid;grid-template-columns:220px minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto 250px;gap:10px;height:calc(100vh - 230px);min-height:640px}
+@media(max-width:1100px){.ide{grid-template-columns:1fr;grid-template-rows:auto;height:auto}}
+.tree{list-style:none;margin:0;padding:6px;overflow:auto;font:13px var(--mono)}
+.tree button{display:block;width:100%;text-align:left;background:none;border:1px solid transparent;padding:4px 8px;border-radius:5px;font:inherit}
+.tree button[aria-current=true]{background:var(--panel2);border-color:var(--line)}
+.tree .dir{color:var(--muted);padding:6px 8px 2px;font-size:12px}
+.tabsbar{display:flex;gap:2px;background:var(--panel2);border-bottom:1px solid var(--line);overflow:auto}
+.tabsbar button{border:0;border-right:1px solid var(--line);border-radius:0;background:none;font:12px var(--mono);color:var(--muted);padding:8px 12px}
+.tabsbar button[aria-selected=true]{background:#0b1018;color:var(--text)}
+#editor{flex:1;height:100%;resize:none}
+.urlbar{display:flex;gap:6px;padding:6px;background:var(--panel2);border-bottom:1px solid var(--line)}.urlbar input{flex:1;font:12px var(--mono);padding:5px 8px}
+#preview{flex:1;height:100%}
+.bottom{grid-column:1/-1;display:grid;grid-template-columns:1.4fr 1fr;gap:10px;min-height:0}
+@media(max-width:1100px){.bottom{grid-template-columns:1fr}}
+#term{flex:1;min-height:0}
+.cmd{display:flex;gap:6px;padding:6px;border-top:1px solid var(--line)}.cmd input{flex:1;font:12.5px var(--mono)}
+#console{flex:1;min-height:0}
+.saved{font-size:12px;color:var(--muted)}
+.row-span{grid-row:1;min-height:0}
+</style></head><body><main>
+<h1>React + Vite mini IDE with hot reload</h1>
+<p class="lede">The core of an online IDE in one page: a file tree, an editor with tabs, a terminal and a live preview. The project is a real <b>Vite 7 + React 19</b> app with <code>@vitejs/plugin-react</code>. Typing autosaves through <code>kernel.writeFile()</code>, and <b>React Fast Refresh</b> updates the preview while component state is kept. The measured edit-to-DOM time is shown after each save.</p>
+<div class="badges"><span class="badge">npm: vite 7, react 19, @vitejs/plugin-react</span><span class="badge ok">Fast Refresh keeps state</span><span class="badge">SDK: mountPreview · PreviewInspector · writeFile · run</span></div>
+<div class="toolbar"><button id="start" class="primary">Install &amp; run dev server</button><button id="build" disabled>Production build</button><button id="newfile" disabled>New file</button><span class="spacer"></span>
+  <div class="metrics"><div class="metric"><b id="m-install">–</b><span>npm install</span></div><div class="metric"><b id="m-dev">–</b><span>dev server ready</span></div><div class="metric"><b id="m-hmr">–</b><span>last edit → DOM</span></div></div></div>
+<p id="status" class="status" role="status" aria-live="polite">Press “Install &amp; run dev server”. The first run downloads about 14 packages.</p>
+<div class="ide">
+  <section class="panel row-span" aria-labelledby="files-title"><div class="head"><h2 id="files-title">Files</h2></div><ul class="tree" id="tree"></ul></section>
+  <section class="panel row-span" aria-labelledby="editor-title"><h2 id="editor-title" class="sr-only">Editor</h2><div class="tabsbar" role="tablist" id="tabs" aria-label="Open files"></div>
+    <textarea id="editor" class="code" spellcheck="false" aria-label="File editor"></textarea>
+    <div class="head" style="border-top:1px solid var(--line);border-bottom:0"><span class="saved" id="saved">Autosave on</span></div></section>
+  <section class="panel row-span" aria-labelledby="preview-title"><h2 id="preview-title" class="sr-only">Preview</h2><div class="urlbar"><button id="reload" disabled title="Reload preview">⟳</button><input id="url" aria-label="Preview path" value="/"><button id="go" disabled>Go</button></div>
+    <iframe id="preview" class="preview" title="App preview"></iframe></section>
+  <div class="bottom">
+    <section class="panel" aria-labelledby="term-title"><div class="head"><h2 id="term-title">Terminal</h2><span class="meta">kernel.run · on('stdout')</span></div><pre class="term" id="term" role="log" aria-label="Terminal output"></pre>
+      <form class="cmd" id="cmd"><input id="command" aria-label="Command" value="npx vite --version"><button id="exec" disabled>Run</button></form></section>
+    <section class="panel" aria-labelledby="console-title"><div class="head"><h2 id="console-title">Preview console &amp; errors</h2><span class="meta">PreviewInspector</span><button id="refresh-console" disabled style="padding:3px 8px;font-size:12px">Refresh</button></div><pre class="term" id="console" aria-label="Preview console"></pre></section>
+  </div>
+</div>
+<details class="howto"><summary>How this uses the SDK</summary><div>
+<pre class="code"><code>await kernel.run('npm install');
+await kernel.run('npm run dev &amp;');                       // vite --port 5173 --strictPort
+await kernel.waitForServer(5173, { timeoutMs: 60000 });
+const preview = await kernel.mountPreview(iframe, { port: 5173 });
+const before = (await preview.inspector.ping(5173)).mutationVersion;
+await kernel.writeFile('src/App.jsx', editor.value);        // Vite HMR → Fast Refresh
+await preview.inspector.waitUntil(5173, { text: 'new heading' });
+const logs = await preview.inspector.console(5173);</code></pre></div></details>
+<div id="compare"></div>
+</main>
+<script type="module">
+import { create } from '../o/embed/kernel.mjs';
+import { $, terminal, status, actions, describeError, ms, mountComparison, mountHeader, escapeHtml, projectTree } from './shared/kit.mjs';
+import { EXAMPLES } from './shared/compare-data.mjs';
+mountHeader('react-ide.html');
+mountComparison($('compare'), EXAMPLES.reactIde);
+
+const PROJECT = {
+  'package.json': JSON.stringify({ name: 'react-vite-app', private: true, type: 'module', scripts: { dev: 'vite --port 5173 --strictPort', build: 'vite build' }, dependencies: { react: '19.1.1', 'react-dom': '19.1.1' }, devDependencies: { vite: '7.1.3', '@vitejs/plugin-react': '5.0.2' } }, null, 2),
+  'vite.config.js': "import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\n\nexport default defineConfig({ plugins: [react()] });\n",
+  'index.html': '<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8"><title>React app</title></head>\n  <body>\n    <div id="root"></div>\n    <script type="module" src="/src/main.jsx"><\/script>\n  </body>\n</html>\n',
+  'src/main.jsx': "import { StrictMode } from 'react';\nimport { createRoot } from 'react-dom/client';\nimport App from './App.jsx';\nimport './App.css';\n\ncreateRoot(document.getElementById('root')).render(<StrictMode><App /></StrictMode>);\n",
+  'src/App.jsx': "import Counter from './components/Counter.jsx';\nimport TodoList from './components/TodoList.jsx';\n\nexport default function App() {\n  return (\n    <main className=\"app\">\n      <h1 id=\"title\">Hello from React in WebNoder</h1>\n      <p>Edit <code>src/App.jsx</code>. The counter keeps its value through Fast Refresh.</p>\n      <Counter />\n      <TodoList />\n    </main>\n  );\n}\n",
+  'src/components/Counter.jsx': "import { useState } from 'react';\n\nexport default function Counter() {\n  const [count, setCount] = useState(0);\n  return <button id=\"counter\" onClick={() => setCount(c => c + 1)}>Clicked {count} times</button>;\n}\n",
+  'src/components/TodoList.jsx': "import { useState } from 'react';\n\nexport default function TodoList() {\n  const [items, setItems] = useState(['Install dependencies', 'Start Vite']);\n  const [text, setText] = useState('');\n  const add = event => { event.preventDefault(); if (text.trim()) { setItems([...items, text.trim()]); setText(''); } };\n  return (\n    <form onSubmit={add} className=\"todos\">\n      <input value={text} onChange={e => setText(e.target.value)} placeholder=\"Add a todo\" aria-label=\"New todo\" />\n      <button>Add</button>\n      <ul>{items.map((item, i) => <li key={i}>{item}</li>)}</ul>\n    </form>\n  );\n}\n",
+  'src/App.css': ".app { font: 16px/1.5 system-ui, sans-serif; max-width: 640px; margin: 32px auto; padding: 0 16px; color: #1f2328; }\nh1 { color: #0b57d0; }\nbutton { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #c4c9d0; background: #f6f8fa; cursor: pointer; }\n.todos { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 8px; }\n.todos ul { flex-basis: 100%; padding-left: 20px; }\n.todos input { flex: 1; padding: 6px 10px; border-radius: 6px; border: 1px solid #c4c9d0; }\n",
+};
+const PORT = 5173;
+const kernel = create({ autostart: false, files: PROJECT, storageNamespace: 'react-ide-example' });
+const term = terminal($('term'));
+let preview = null, installed = false, openTabs = ['src/App.jsx'], active = 'src/App.jsx', saveTimer = null;
+// Edits made before the runtime starts; written into the kernel when it boots.
+const drafts = {};
+const ui = actions(['start', 'build', 'newfile', 'exec', 'reload', 'go', 'refresh-console'], error => { status($('status'), 'Error: ' + describeError(error), 'bad'); term.line(describeError(error)); });
+const syncControls = () => { const up = kernel.ports.includes(PORT) && !ui.busy; for (const id of ['build', 'reload', 'go', 'refresh-console']) $(id).disabled = !up; $('newfile').disabled = !kernel.ready || ui.busy; $('exec').disabled = !kernel.ready || ui.busy; };
+for (const type of ['stdout', 'stderr']) kernel.on(type, ({ data }) => term.write(data));
+
+const fileTable = () => { const tree = projectTree(kernel); return Object.keys(tree).length ? tree : Object.fromEntries(Object.keys(PROJECT).map(p => [p, { dir: false }])); };
+const projectFiles = () => Object.keys(fileTable()).filter(p => !fileTable()[p].dir && !p.startsWith('node_modules/') && !p.startsWith('dist/') && !p.includes('/.') && p !== 'package-lock.json').sort((a, b) => (a.split('/').length - b.split('/').length) || a.localeCompare(b));
+function renderTree() {
+  const groups = {};
+  for (const file of projectFiles()) { const dir = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : ''; (groups[dir] ||= []).push(file); }
+  $('tree').innerHTML = Object.keys(groups).sort().map(dir => (dir ? `<li class="dir">${escapeHtml(dir)}/</li>` : '') + groups[dir].map(f => `<li><button data-file="${escapeHtml(f)}" aria-current="${f === active}" style="padding-left:${dir ? 18 : 8}px">${escapeHtml(f.split('/').pop())}</button></li>`).join('')).join('');
+  for (const b of $('tree').querySelectorAll('button')) b.onclick = () => open(b.dataset.file);
+}
+function renderTabs() {
+  $('tabs').innerHTML = openTabs.map(f => `<button role="tab" aria-selected="${f === active}" data-file="${escapeHtml(f)}">${escapeHtml(f.split('/').pop())}</button>`).join('');
+  for (const b of $('tabs').querySelectorAll('button')) b.onclick = () => open(b.dataset.file);
+}
+function open(file) {
+  flushSave();
+  active = file; if (!openTabs.includes(file)) openTabs.push(file);
+  $('editor').value = drafts[file] ?? kernel.readFile(file) ?? PROJECT[file] ?? '';
+  renderTabs(); renderTree();
+}
+async function save(file, text) {
+  if (!kernel.ready) { drafts[file] = text; $('saved').textContent = 'Kept in this tab; saved when the runtime starts'; return; }
+  let before = null;
+  try { if (preview?.inspector && kernel.ports.includes(PORT)) before = (await preview.inspector.ping(PORT, { timeoutMs: 1500 })).mutationVersion; } catch { before = null; }
+  const t = performance.now();
+  await kernel.writeFile(file, text);
+  $('saved').textContent = 'Saved ' + file + ' · ' + new Date().toLocaleTimeString();
+  if (before === null || !/\.(jsx?|css)$/.test(file)) return;
+  // Measure Fast Refresh: wait until the preview DOM changes after the write.
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 50));
+    try { const v = (await preview.inspector.ping(PORT, { timeoutMs: 1000 })).mutationVersion; if (v !== before) { $('m-hmr').textContent = ms(performance.now() - t); return; } } catch { /* reloading */ }
+  }
+}
+function flushSave() { if (saveTimer) { clearTimeout(saveTimer.id); const { file, text } = saveTimer; saveTimer = null; save(file, text).catch(error => term.line(describeError(error))); } }
+$('editor').addEventListener('input', () => { if (saveTimer) clearTimeout(saveTimer.id); const file = active, text = $('editor').value; $('saved').textContent = 'Editing…'; saveTimer = { file, text, id: setTimeout(() => { saveTimer = null; save(file, text).catch(error => term.line(describeError(error))); }, 300) }; });
+$('editor').addEventListener('keydown', event => { if (event.key === 'Tab') { event.preventDefault(); const el = event.target, s = el.selectionStart; el.setRangeText('  ', s, el.selectionEnd, 'end'); el.dispatchEvent(new Event('input')); } });
+
+async function refreshConsole() {
+  if (!preview?.inspector) { $('console').textContent = 'Inspector unavailable for this preview.'; return; }
+  const [logs, errors] = await Promise.all([preview.inspector.console(PORT, { timeoutMs: 3000 }), preview.inspector.errors(PORT, { timeoutMs: 3000 })]);
+  const lines = [...logs.map(l => `[${l.level}] ${l.args.join(' ')}`), ...errors.map(e => `[${e.type}] ${e.message}`)];
+  $('console').textContent = lines.length ? lines.slice(-200).join('\n') : 'No console output or errors from the preview.';
+}
+
+$('start').onclick = () => ui.run(async () => {
+  if (!kernel.ready) {
+    status($('status'), 'Booting the runtime…'); await kernel.start(); await kernel.whenReady();
+    for (const [file, text] of Object.entries(drafts)) { await kernel.writeFile(file, text); delete drafts[file]; }
+    flushSave();   // a save still waiting on its timer is newer than the drafts
+    renderTree();
+  }
+  if (!installed) {
+    status($('status'), 'npm install: react, react-dom, vite, @vitejs/plugin-react…');
+    term.line('$ npm install'); const t = performance.now();
+    const r = await kernel.run('npm install', { timeoutMs: 240000 });
+    if (r.code !== 0) throw new Error('npm install exited ' + r.code);
+    installed = true; $('m-install').textContent = ms(performance.now() - t);
+  }
+  if (!kernel.ports.includes(PORT)) {
+    status($('status'), 'Starting Vite…'); term.line('$ npm run dev &'); const t = performance.now();
+    await kernel.run('npm run dev &');
+    await kernel.waitForServer(PORT, { timeoutMs: 90000 });
+    $('m-dev').textContent = ms(performance.now() - t);
+  }
+  preview?.destroy();
+  preview = await kernel.mountPreview($('preview'), { port: PORT });
+  status($('status'), 'Dev server on virtual port 5173. Edit a file: autosave → Vite HMR → React Fast Refresh.', 'ok');
+}).then(syncControls);
+$('build').onclick = () => ui.run(async () => {
+  term.line('$ npx vite build'); const t = performance.now();
+  const r = await kernel.run('npx vite build', { timeoutMs: 180000 });
+  if (r.code !== 0) throw new Error('vite build exited ' + r.code);
+  const tree = projectTree(kernel);
+  const out = Object.keys(tree).filter(p => p.startsWith('dist/') && !tree[p].dir);
+  const sized = out.map(p => { const b = kernel.readFileBytes(p); return p + '  ' + (b ? (b.length / 1024).toFixed(1) + ' kB' : ''); });
+  term.line('Built ' + out.length + ' files in ' + ms(performance.now() - t) + ':\n  ' + sized.join('\n  '));
+  status($('status'), 'Production build done in ' + ms(performance.now() - t) + ' (dist/).', 'ok');
+}).then(syncControls);
+$('newfile').onclick = () => ui.run(async () => {
+  const name = prompt('New file path (inside src/):', 'src/components/Hello.jsx'); if (!name) return;
+  const path = name.replace(/^\/+/, '');
+  if (!/^[\w./-]+$/.test(path) || path.includes('..')) throw new Error('Use a simple relative path such as src/components/Hello.jsx');
+  await kernel.writeFile(path, path.endsWith('.jsx') ? "export default function Hello() {\n  return <p>Hello!</p>;\n}\n" : '');
+  open(path);
+}).then(syncControls);
+$('cmd').onsubmit = event => { event.preventDefault(); ui.run(async () => { const command = $('command').value.trim(); if (!command) return; term.line('$ ' + command); const r = await kernel.run(command, { timeoutMs: 120000 }); if (r.code !== 0) term.line('(exit ' + r.code + ')'); renderTree(); }).then(syncControls); };
+$('reload').onclick = () => ui.run(() => preview.reload()).then(syncControls);
+$('go').onclick = () => ui.run(() => preview.reload($('url').value || '/')).then(syncControls);
+$('refresh-console').onclick = () => ui.run(refreshConsole).then(syncControls);
+kernel.on('state', syncControls);
+renderTree(); renderTabs(); $('editor').value = PROJECT[active]; syncControls();
+window.addEventListener('pagehide', () => { preview?.destroy(); kernel.destroy(); }, { once: true });
+window.__example = { kernel, get preview() { return preview; }, PORT };
+</script></body></html>

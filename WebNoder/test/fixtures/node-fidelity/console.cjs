@@ -1,0 +1,12 @@
+console.log({a:1,b:'x'});
+console.log([1,2,3,4,5,6,7,8,9,10]);
+console.log(new Map([['k',{v:[1,2]}]]));
+console.log({l1:{l2:{l3:{l4:1}}}});
+console.log('str', 5, {s:"it's"});
+const o={a:1};o.self=o;console.log(o);
+console.log(new (class Foo{constructor(){this.x=1}})());
+console.log([undefined,null,-0,1n,Symbol('q')]);
+console.log(Object.create(null));
+console.log({name:'webnoder-runtime',version:'3.0.0-rc.6',description:'A browser Node runtime',main:'index.js'});
+console.log(new Set(['a']), [[]], {}, []);
+console.log(function named(){}, class K{});

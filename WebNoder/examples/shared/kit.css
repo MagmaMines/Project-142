@@ -1,0 +1,65 @@
+/* Shared look for the WebNoder SDK example apps. Plain CSS, no build step. */
+:root{--bg:#0d1117;--panel:#141b26;--panel2:#1a2332;--line:#2b3647;--text:#e6edf3;--muted:#9aa8bb;--accent:#58a6ff;--ok:#3fb950;--bad:#f85149;--warn:#d29922;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 system-ui,-apple-system,Segoe UI,sans-serif}
+a{color:var(--accent)}
+header.app{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:14px 24px;border-bottom:1px solid var(--line);background:#0f1520}
+header.app .brand{font-weight:700;letter-spacing:.2px}
+header.app .brand small{display:block;font-weight:400;color:var(--muted);font-size:12px}
+header.app nav{margin-left:auto;display:flex;gap:14px;flex-wrap:wrap;font-size:13px}
+main{max-width:1500px;margin:0 auto;padding:20px 24px 48px}
+h1{font-size:24px;margin:0 0 6px}
+h2{font-size:15px;margin:0}
+.lede{color:var(--muted);max-width:980px;margin:0 0 14px}
+.badges{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px}
+.badge{font-size:12px;padding:2px 9px;border:1px solid var(--line);border-radius:99px;color:var(--muted);background:var(--panel)}
+.badge.ok{color:var(--ok);border-color:#2a5a35}.badge.bad{color:var(--bad);border-color:#6b2a28}.badge.warn{color:var(--warn);border-color:#5f4a1a}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:7px 11px}
+button{cursor:pointer;white-space:nowrap}button:hover:not(:disabled){border-color:var(--accent)}
+button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff;font-weight:600}
+button.primary:hover:not(:disabled){background:#388bfd}
+button:disabled{opacity:.45;cursor:default}
+.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 12px}
+.spacer{flex:1}
+.status{min-height:22px;color:var(--muted);font-size:13px}
+.status.ok{color:var(--ok)}.status.bad{color:var(--bad)}
+.panel{border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden;min-width:0;display:flex;flex-direction:column}
+.panel>.head{display:flex;align-items:center;gap:8px;padding:9px 12px;background:var(--panel2);border-bottom:1px solid var(--line)}
+.panel>.head h2{font-size:13px;font-weight:600}
+.panel>.head .meta{margin-left:auto;color:var(--muted);font-size:12px}
+.panel>.body{padding:12px;min-width:0}
+.grid{display:grid;gap:14px}
+.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:1fr 1fr 1fr}
+@media(max-width:1000px){.g2,.g3{grid-template-columns:1fr}main{padding:14px}}
+textarea.code,pre.code{display:block;width:100%;margin:0;border:0;border-radius:0;background:#0b1018;color:#dbe7f5;font:13px/1.55 var(--mono);tab-size:2;resize:vertical;padding:12px;white-space:pre;overflow:auto}
+pre.term{margin:0;padding:10px 12px;background:#070b11;color:#c9d6e3;font:12.5px/1.5 var(--mono);white-space:pre-wrap;word-break:break-word;overflow:auto}
+iframe.preview{display:block;width:100%;border:0;background:#fff}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;font-size:13px}.kv dt{color:var(--muted)}.kv dd{margin:0;font-family:var(--mono)}
+.metric{display:inline-flex;flex-direction:column;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);min-width:110px}
+.metric b{font-size:18px}.metric span{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+.metrics{display:flex;gap:8px;flex-wrap:wrap}
+details.howto{margin:16px 0;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+details.howto summary{cursor:pointer;padding:10px 14px;font-weight:600}
+details.howto>div{padding:0 14px 14px}
+code{font-family:var(--mono);font-size:12.5px;background:#0b1018;padding:1px 5px;border-radius:4px}
+pre code{background:none;padding:0}
+/* comparison */
+section.compare{margin-top:28px}
+section.compare h2.title{font-size:18px;margin:0 0 4px}
+section.compare .note{color:var(--muted);font-size:13px;margin:0 0 12px;max-width:1100px}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-top:14px}
+.tabs button{border:1px solid transparent;border-bottom:0;border-radius:6px 6px 0 0;background:none;color:var(--muted)}
+.tabs button[aria-selected=true]{background:var(--panel2);border-color:var(--line);color:var(--text)}
+.tabpanel{border:1px solid var(--line);border-top:0;border-radius:0 0 10px 10px;overflow:hidden}
+table.cmp{width:100%;border-collapse:collapse;font-size:13px;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+table.cmp th,table.cmp td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+table.cmp th{background:var(--panel2);font-weight:600}
+table.cmp{table-layout:fixed;min-width:760px}
+table.cmp th:first-child{width:24%}
+table.cmp td.s{white-space:normal;overflow-wrap:anywhere}
+table.cmp td.s>span{white-space:nowrap}
+.s-yes{color:var(--ok)}.s-no{color:var(--bad)}.s-partial{color:var(--warn)}.s-na{color:var(--muted)}
+table.cmp small{display:block;color:var(--muted)}
+.sources{font-size:12px;color:var(--muted);margin-top:8px}
+.sources li{margin:2px 0}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}

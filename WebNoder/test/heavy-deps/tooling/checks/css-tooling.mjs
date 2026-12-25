@@ -1,0 +1,12 @@
+import assert from 'node:assert';
+import postcss from 'postcss';
+import autoprefixer from 'autoprefixer';
+import * as sass from 'sass';
+import less from 'less';
+const prefixed = await postcss([autoprefixer({ overrideBrowserslist: ['safari 8', 'ie 10'] })]).process('.a { display: flex; user-select: none; }', { from: undefined });
+assert.match(prefixed.css, /display: -webkit-(box|flex)/); assert.match(prefixed.css, /display: -ms-flexbox/); assert.match(prefixed.css, /-ms-user-select: none/);
+const scss = sass.compileString('$c: #336; @use "sass:color"; .btn { color: $c; &:hover { color: color.adjust($c, $lightness: 20%); } @each $s in sm, lg { &-#{$s} { padding: 1px; } } }', { style: 'compressed' });
+assert.match(scss.css, /\.btn:hover\{color:#/); assert.match(scss.css, /\.btn-lg\{padding:1px\}/);
+const lessOut = await less.render('@w: 10px; .m(@x) { margin: @x * 2; } .box { .m(@w); width: ~"calc(100% - @{w})"; }');
+assert.match(lessOut.css, /margin: 20px;/); assert.match(lessOut.css, /calc\(100% - 10px\)/);
+console.log('PASS css-tooling');
