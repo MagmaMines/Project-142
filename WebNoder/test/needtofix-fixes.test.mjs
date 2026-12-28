@@ -1309,3 +1309,10 @@ test('NTF-154: the host-fetch relay caps the response body', async () => {
   assert.ok(reply, 'the host answered');
   assert.equal(reply.error !== undefined, true);
 });
+
+test('NTF-213: preview bridge accepts messages only from its embedding IDE and never restores hidden tokens', () => {
+  const source = fs.readFileSync(new URL('../o/runtime/preview-bridge.js', import.meta.url), 'utf8');
+  assert.match(source, /window\\.addEventListener\\('message', event => \\{\\s*\\/\\*[\\s\\S]*?if \\(event\\.source !== parent\\) return;/);
+  assert.match(source, /node\\.type === 'password' \\|\\| node\\.type === 'file' \\|\\| node\\.type === 'hidden'/);
+  assert.match(source, /if \\(event\\.source !== parent\\) return;[\\s\\S]*?webnoder-preview-restore/);
+});

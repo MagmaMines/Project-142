@@ -444,6 +444,9 @@
   function controlKey(node, index) { return node.id || node.name || (node.form && node.form.id ? node.form.id + ':' : '') + index; }
   function controlNodes() { return Array.from(document.querySelectorAll('input,textarea,select')); }
   window.addEventListener('message', event => {
+    /* Only the embedding IDE may request inspection or transfer preview state.
+     * Checking source (not origin) also works for this intentionally opaque-origin frame. */
+    if (event.source !== parent) return;
     const data = event.data;
     if (!data || typeof data !== 'object') return;
     if (data.type === 'webnoder-inspect-request') {
@@ -461,7 +464,9 @@
     if (data.type === 'webnoder-preview-capture') {
       const state = { scroll: [Math.round(window.scrollX || 0), Math.round(window.scrollY || 0)], fields: [], focus: null };
       controlNodes().forEach((node, index) => {
-        if (node.type === 'password' || node.type === 'file') return;
+        /* Never carry hidden fields across a document reload: these commonly hold
+         * one-time CSRF/nonces and must be issued again by the new document. */
+        if (node.type === 'password' || node.type === 'file' || node.type === 'hidden') return;
         const key = controlKey(node, index);
         if (node instanceof HTMLInputElement && (node.type === 'checkbox' || node.type === 'radio')) state.fields.push({ key, checked: Boolean(node.checked) });
         else state.fields.push({ key, value: String(node.value ?? '').slice(0, 4096) });
