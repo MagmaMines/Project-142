@@ -24,7 +24,7 @@ Made by the **Beyoneer XYZ team** · <https://beyoneer.xyz>
   packages, and supports private registries and single sign-on.
 - **Serves previews.** Virtual HTTP servers and WebSockets on an in-page
   loopback, shown in a sandboxed preview with hot reload. Vite, React,
-  Express, Nuxt (4.4.x), Astro (5.x), Next.js builds and 43 framework templates
+  Express, Nuxt (4.4.x), Astro (5.x), Next.js builds and 43 framework/package scenarios
   are tested; the built-in Nuxt template pins 4.4.8. Nuxt 4.5+ and Astro 6
   do not run yet (`@latest` installs them), and a Next.js production build
   needs about 3.5 GB of tab memory (see [FRAMEWORK_COMPATIBILITY_REPORT.md](FRAMEWORK_COMPATIBILITY_REPORT.md)).
@@ -36,7 +36,7 @@ Made by the **Beyoneer XYZ team** · <https://beyoneer.xyz>
 A complete reference IDE (`webnoder-standalone.html`, one file) ships with it.
 
 <!-- browser-support:start -->
-## Supported on your Browsers
+## Browser support
 
 Support below means the **recorded headless Linux acceptance run**, not every
 version/device or complete Node compatibility. Stars represent 8 tested

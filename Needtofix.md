@@ -67,7 +67,7 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
 
 ## Summary (updated each session)
 
-### After session 8 (fix session): 92 of 225 findings fully fixed, 8 partly (sessions 5 to 8)
+### After session 8 (fix session): 95 of 225 findings fully fixed, 8 partly (sessions 5 to 9)
 
 - **NTF-147 (S3) fixed.** A preview can reach only the port it was mounted on: the sandboxed bridge (`preview-bridge.js`) refuses cross-port `fetch()`, `XMLHttpRequest` and `WebSocket`, the embed SDK's preview path forces the mounted port and passes `credentials: 'omit'` (document cookies alone, no host jar), and the same rule is enforced in the IDE's in-page preview and popup bridges. Tests: `NTF-147` in `test/needtofix-fixes.test.mjs` (vm harness over the real bridge; mutation-checked) and updated `test/preview-backend.test.mjs` and `test/browser/react-express-e2e.cjs`.
 - **NTF-177 / NTF-197 (S3 PERF / S4 DOC/BUG): the ENOSPC refusal left the write behind.** `writeFileSync` mutated the entry, the hot record and the accounting cache before checking the quota, so a refused write left the new contents in the file, `error.bytes` reported the wrong number, and a `writeSync` caller saw its `record` priced at the new size. Worst case: a large file over the limit became an unbounded append. The fix runs the per-file and total checks on a computed resulting size (`assertWriteFits`) before any state is mutated — including the `writeSync` hot path, which now validates before splicing the record — and reports the whole logical workspace in `error.bytes`. Regression tests: `storage-budget.test.mjs` (existing refusal tests plus a new fd hot-path test; all mutation-checked).
@@ -75,7 +75,7 @@ Categories: `UX` user experience · `HCI` human interaction and accessibility ·
 - **Status lines** added to Needtofix.md for the session-7/8 findings that had none (NTF-133, 141–146, 150, 153, 154, 161, 162, 167, 170, 175, 177, 178, 179, 193, 197, 199); NTF-147's earlier Status line was kept.
 - **Verification:** `npm run verify` passes 759 of 760 tests (the single failure is the README browser-evidence snapshot, which needs a fresh CI browser-matrix run for the changed kernel); the bundle was rebuilt (`npm run build`), the embedded sources, SDK, standalone artifact and publish directory are byte-identical, and `check`, `typecheck` and `docs:check` are clean. The Node differential is not re-run this session (the diff is in the same tree the 760 tests cover).
 
-Not fixed yet: NTF-093's archive limits, NTF-183 (vm isolation), NTF-190 (Node-parity probes), the partly fixed NTF-003/022/047/048/049/061, and the rest of the S3/S4 backlog.
+Not fixed yet: NTF-183 (vm isolation), NTF-190 (Node-parity probes), the partly fixed NTF-003/022/047/048/049/061, and the rest of the S3/S4 backlog.
 
 ### After session 7 (fix session): 70 of 225 findings fully fixed, 6 partly (sessions 5 to 7)
 
@@ -778,6 +778,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
   - A buyer who checks with `require('node:sqlite')` will find the gap, and then distrust the rest of the claims.
 
 #### NTF-002 · "43 framework templates" are not 43 templates, or 43 frameworks
+- **Status:** **fixed (session 9).** The README now accurately calls these 43 framework/package scenarios, matching the framework matrix entries.
 - **Severity:** S3 · **Category:** DOCS / LANG
 - **Where:** `WebNoder/README.md:26`; source `WebNoder/o/compat/framework-matrix.json`
 - **What:** The figure comes from the 43 `results` entries in the framework matrix. Those entries are package smoke scenarios, not templates.
@@ -816,6 +817,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 - **Why it matters:** The documents break their own published trademark policy. It is low risk, but a trademark reviewer will notice.
 
 #### NTF-005 · "Supported on your Browsers": odd heading wording and capitalisation
+- **Status:** **fixed (session 9).** The README heading is now the concise, consistently capitalised “Browser support”.
 - **Severity:** S4 · **Category:** LANG
 - **Where:** `WebNoder/README.md:35`
 - **What:** The heading has an unneeded "your", and "Browsers" is capitalised mid-sentence. "Browser support" would be clearer and would match the linked `BROWSER_SUPPORT.md`.
@@ -873,6 +875,7 @@ Every tracked file (391). ⬜ not read · 🟡 partly read · ✅ read (session)
 - **Why it matters:** A short note in `DEPLOYMENT.md` saying "do not hot-link the SDK" would prevent confused support tickets.
 
 #### NTF-011 · netlify comment says "two headers" but three are set
+- **Status:** **fixed (session 9).** The comment in both active Netlify configs now correctly says “three headers”.
 - **Severity:** S4 · **Category:** DOCS
 - **Where:** `netlify.toml:10-12`
 - **What:** The comment says "Without these two headers the IDE still boots…". The block sets COOP, COEP and CORP: three cross-origin headers, and seven headers in total.
