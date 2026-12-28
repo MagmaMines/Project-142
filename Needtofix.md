@@ -2831,6 +2831,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 - **Why it matters:** It is a second, unmaintained API surface next to the documented SDK. It looks supported, has the bugs above, and gives readers and integrators a false picture of what is available.
 
 #### NTF-213 · Preview live reload restores stale hidden inputs (CSRF tokens), and any frame can trigger a restore
+- **Status:** **fixed (session 10).** Preview bridge messages are accepted only from the embedding parent window; password, file and hidden controls are excluded from live-reload state so one-time CSRF/nonces are reissued by the refreshed document. Regression coverage added in `test/needtofix-fixes.test.mjs`.
 - **Severity:** S3 · **Category:** BUG / SEC
 - **Where:** `o/runtime/preview-bridge.js:427-475` (`controlNodes()` selects every `input,textarea,select`; the `webnoder-preview-capture` and `webnoder-preview-restore` branches have no `event.source` check); `:432-434` (the inspect token check is skipped when the message has no token).
 - **What:**
@@ -2885,6 +2886,7 @@ Method: lines 1–2,922 (prelude, path, Buffer, EventEmitter, streams, fs, works
 - **Why it matters:** Libraries that feature-detect or depend on these details (upload progress bars, socket reconnect logic, path-scoped auth cookies) behave differently in the preview than in a real browser, which is the one thing a preview must not do.
 
 #### NTF-218 · `.npmrc` tokens for registry.npmjs.org are never sent, so private npm packages can't be installed
+- **Status:** **fixed (session 10).** `registryFetch` now obtains auth through `registryAuthHeader` for the public npm registry too. The existing longest-match nerf-dart scoping limits the token to its configured registry path, and credentialed requests retain redirect refusal. Regression coverage added in `test/needtofix-fixes.test.mjs`.
 - **Severity:** S3 · **Category:** BUG / DOCS
 - **Where:** `o/runtime/worker-runtime.js:20252` (`const auth = publicRegistry ? null : registryAuthHeader(url, config)`); `PRIVATE_REGISTRIES_AND_SSO.md:132-136` ("Tokens … are sent only to URLs under the registry they belong to").
 - **What:**

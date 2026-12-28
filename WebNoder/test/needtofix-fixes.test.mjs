@@ -1316,3 +1316,14 @@ test('NTF-213: preview bridge accepts messages only from its embedding IDE and n
   assert.match(source, /node\\.type === 'password' \\|\\| node\\.type === 'file' \\|\\| node\\.type === 'hidden'/);
   assert.match(source, /if \\(event\\.source !== parent\\) return;[\\s\\S]*?webnoder-preview-restore/);
 });
+
+test('NTF-218: .npmrc credentials are eligible for npmjs.org private package requests', () => {
+  const source = fs.readFileSync(new URL('../o/runtime/worker-runtime.js', import.meta.url), 'utf8');
+  const start = source.indexOf('async function registryFetch(url, init = {})');
+  const end = source.indexOf('function registryHttpError', start);
+  assert.ok(start >= 0 && end > start, 'registryFetch implementation is present');
+  const implementation = source.slice(start, end);
+  assert.match(implementation, /const auth = registryAuthHeader\\(url, config\\);/);
+  assert.doesNotMatch(implementation, /const auth = publicRegistry \\? null/);
+  assert.match(implementation, /redirect: publicRegistry \\|\\| auth \\?/);
+});

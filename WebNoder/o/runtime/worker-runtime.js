@@ -22108,7 +22108,10 @@ async function registryFetch(url, init = {}) {
    * so they use the raw browser fetch, which the generic domain guard would
    * otherwise refuse for host-configured registries. */
   const direct = publicRegistry || typeof nativeFetch !== 'function' || !nativeFetch ? fetch : nativeFetch;
-  const auth = publicRegistry ? null : registryAuthHeader(url, config);
+  /* Public npm packages need no token, but private packages hosted by npmjs.org do.
+   * registryAuthHeader applies npm's longest matching nerf-dart scope, so credentials
+   * are attached only to the exact configured registry path/origin. */
+  const auth = registryAuthHeader(url, config);
   if (auth) headers.authorization = auth;
   try {
     /* A credentialed request never follows redirects: the token could be
