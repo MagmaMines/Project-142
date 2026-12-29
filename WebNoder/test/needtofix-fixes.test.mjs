@@ -1142,10 +1142,13 @@ test('NTF-147: a sandboxed preview can only reach its own port', async () => {
   assert.match(bridgeSrc, /throw new TypeError\('Requests to other ports are disabled/);
   assert.match(bridgeSrc, /throw new TypeError\('WebSockets to other ports are disabled/);
 
-  // The SDK-side preview path must force the mounted port and pass the document
-  // cookies as-is (credentials: 'omit'), never the host's jar with HttpOnly.
+  // The SDK-side preview path passes the document cookies as-is (credentials:
+  // 'omit'), never the host's jar with HttpOnly, and validates every WebSocket
+  // open against the ports the embedder permitted (the mounted port plus any
+  // explicit allowPorts) before forwarding it to the kernel.
   const templateSrc = fs.readFileSync(new URL('../o/embed/webnoder-kernel-api.template.js', import.meta.url), 'utf8');
-  assert.match(templateSrc, /if \(msg\.op === 'open'\) \{\s*activeSockets\.set\(msg\.id, targetPort\);/, 'ws open is forced onto the mounted port');
+  assert.match(templateSrc, /if \(msg\.op === 'open'\)[\s\S]*?!wsPorts\.has\(port\)[\s\S]*?activeSockets\.set\(msg\.id, port\);/, 'ws open is validated against the permitted set (mounted port plus allowPorts)');
+  assert.match(templateSrc, /mountPreview\(iframe, \{ port = 3000, path = '\/', inspector, allowPorts \} = \{\}\)/, 'mountPreview accepts an allowPorts option');
   const requestCall = templateSrc.slice(templateSrc.indexOf("const res = await this.http('http://localhost:' + requestPort"), templateSrc.indexOf("const res = await this.http('http://localhost:' + requestPort") + 500);
   assert.ok(requestCall.includes('requestPort') && requestCall.includes('credentials: \'omit\''), 'a preview request sends credentials: \'omit\' (no port jar, no HttpOnly)');
 
@@ -1204,6 +1207,35 @@ test('NTF-147: a sandboxed preview can only reach its own port', async () => {
   const message = posts.find(post => post.type === 'request');
   assert.equal(message.port, 5173);
   assert.equal(message.headers.cookie, 'ui=frontend', 'only the document cookie is attached');
+
+  // An embedder may permit extra sibling ports for WebSockets (allowPorts) — the
+  // app's own dev-server HMR port — while fetch/XHR stay mounted-port-only.
+  const posts2 = [];
+  const listeners2 = [];
+  const channel2 = { start() {}, postMessage(message) { posts2.push(message); } };
+  const window2 = {
+    __WEBNODER_PREVIEW_CONFIG__: { port: 5173, path: '/', token: 't', storage: {}, cookies: [], allowedWsPorts: [24678] },
+    addEventListener(type, listener) { if (type === 'message') listeners2.push(listener); },
+    removeEventListener() {},
+  };
+  const context2 = { window: window2, parent, document, location: { pathname: '/' }, URL, Request, Response,
+    Headers, DOMException, Uint8Array, Map, Promise, setTimeout: (...args) => setTimeout(...args).unref(), clearTimeout,
+    crypto: globalThis.crypto,
+    console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
+    EventTarget,
+    WebSocket: class {}, XMLHttpRequest: class {},
+  };
+  context2.window = window2;
+  vm.runInNewContext(bridgeSrc.slice(0, cutAt) + '\n})();', context2);
+  listeners2[0]({ source: parent, data: { type: 'webnoder-preview', token: 't' }, ports: [channel2] });
+
+  const ws = new window2.WebSocket('ws://localhost:24678/echo');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const wsOpen = posts2.find(post => post.type === 'ws' && post.op === 'open');
+  assert.ok(wsOpen, 'the permitted port is forwarded to the runtime');
+  assert.equal(wsOpen.port, 24678, 'the real target port is forwarded, not the mounted port');
+  assert.throws(() => new window2.WebSocket('ws://localhost:5000/echo'), /WebSockets to other ports are disabled/);
+  await assert.rejects(window2.fetch('http://localhost:24678/api'), /other ports are disabled/, 'fetch stays mounted-port-only even when the sibling port is permitted for sockets');
 });
 
 test('NTF-175: project code cannot widen the fetch allowlist or enable the host relay through process.env', async () => {
@@ -1312,9 +1344,9 @@ test('NTF-154: the host-fetch relay caps the response body', async () => {
 
 test('NTF-213: preview bridge accepts messages only from its embedding IDE and never restores hidden tokens', () => {
   const source = fs.readFileSync(new URL('../o/runtime/preview-bridge.js', import.meta.url), 'utf8');
-  assert.match(source, /window\\.addEventListener\\('message', event => \\{\\s*\\/\\*[\\s\\S]*?if \\(event\\.source !== parent\\) return;/);
-  assert.match(source, /node\\.type === 'password' \\|\\| node\\.type === 'file' \\|\\| node\\.type === 'hidden'/);
-  assert.match(source, /if \\(event\\.source !== parent\\) return;[\\s\\S]*?webnoder-preview-restore/);
+  assert.match(source, /window\.addEventListener\('message', event => \{\s*\/\*[\s\S]*?if \(event\.source !== parent\) return;/);
+  assert.match(source, /node\.type === 'password' \|\| node\.type === 'file' \|\| node\.type === 'hidden'/);
+  assert.match(source, /if \(event\.source !== parent\) return;[\s\S]*?webnoder-preview-restore/);
 });
 
 test('NTF-218: .npmrc credentials are eligible for npmjs.org private package requests', () => {
@@ -1323,7 +1355,7 @@ test('NTF-218: .npmrc credentials are eligible for npmjs.org private package req
   const end = source.indexOf('function registryHttpError', start);
   assert.ok(start >= 0 && end > start, 'registryFetch implementation is present');
   const implementation = source.slice(start, end);
-  assert.match(implementation, /const auth = registryAuthHeader\\(url, config\\);/);
-  assert.doesNotMatch(implementation, /const auth = publicRegistry \\? null/);
-  assert.match(implementation, /redirect: publicRegistry \\|\\| auth \\?/);
+  assert.match(implementation, /const auth = registryAuthHeader\(url, config\);/);
+  assert.doesNotMatch(implementation, /const auth = publicRegistry \? null/);
+  assert.match(implementation, /redirect: publicRegistry \|\| auth \?/);
 });

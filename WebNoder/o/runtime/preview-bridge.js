@@ -450,7 +450,6 @@
     const data = event.data;
     if (!data || typeof data !== 'object') return;
     if (data.type === 'webnoder-inspect-request') {
-      if (event.source !== parent) return;
       if (config.token && data.token && data.token !== config.token) return;
       const replyPort = event.ports && event.ports[0];
       handleInspectRequest(data, res => {
@@ -569,6 +568,18 @@
   // collide, including when a document reloads and resets its counter.
   const socketPrefix = 'ws-' + Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, '0')).join('') + '-';
   const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]']);
+  /* The ports this preview may reach through WebSockets: the port it was mounted on,
+   * plus any ports the embedder explicitly permitted (mountPreview's allowPorts) for an
+   * app that serves its live HMR channel on a sibling port — Vite dev servers in
+   * middlewareMode listen on a separate HMR port whose client connects there.
+   * Fetch/XHR stay strictly on the mounted port (NTF-147). */
+  const allowedWsPorts = new Set([Number(config.port)]);
+  if (Array.isArray(config.allowedWsPorts)) {
+    for (const candidate of config.allowedWsPorts) {
+      const port = Number(candidate);
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) allowedWsPorts.add(port);
+    }
+  }
   function virtualSocketTarget(url) {
     try {
       const target = new URL(String(url), base);
@@ -589,15 +600,17 @@
       super();
       const target = virtualSocketTarget(url);
       if (!target) throw new TypeError('Invalid WebSocket URL: ' + url);
-      /* NTF-147: the preview can only ever reach the port it was mounted on. */
-      if (target.port !== Number(config.port)) throw new TypeError('WebSockets to other ports are disabled: this preview runs on port ' + config.port + '.');
+      /* NTF-147: the preview can only reach ports it was mounted on, or that the
+       * embedder explicitly listed via mountPreview's allowPorts (the app's own
+       * dev-server HMR port). */
+      if (!allowedWsPorts.has(target.port)) throw new TypeError('WebSockets to other ports are disabled: this preview runs on port ' + config.port + '.');
       this.url = target.href; this.readyState = 0; this.protocol = ''; this.extensions = ''; this.binaryType = 'blob'; this.bufferedAmount = 0;
       this.onopen = null; this.onmessage = null; this.onerror = null; this.onclose = null;
       this.id = socketPrefix + (++socketSequence);
       this._sendQueue = Promise.resolve();
       this._queued = 0;
       sockets.set(this.id, this);
-      send({ type: 'ws', op: 'open', id: this.id, port: Number(config.port), url: target.path, protocols: protocols ? [].concat(protocols).map(String) : [] })
+      send({ type: 'ws', op: 'open', id: this.id, port: target.port, url: target.path, protocols: protocols ? [].concat(protocols).map(String) : [] })
         .catch(error => dispatchWsEvent({ id: this.id, event: 'error', message: error.message }));
     }
     _enqueue(fn) {

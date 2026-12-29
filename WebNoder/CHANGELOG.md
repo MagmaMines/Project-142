@@ -61,7 +61,12 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
   clear error instead of re-routing to another origin's server; the embed SDK's preview
   path forces the mounted port and passes `credentials: 'omit'`, so the host's cookie jar
   (HttpOnly included) is never attached to a preview request (document cookies only). The
-  same rule is enforced in the IDE's in-page preview and popup bridges.
+  same rule is enforced in the IDE's in-page preview and popup bridges. A mount may
+  explicitly permit extra sibling ports for **WebSockets only** — `mountPreview(iframe,
+  { port: 3000, allowPorts: [24678] })` — for an app whose dev server serves its live HMR
+  channel on a separate port (Vite dev in middlewareMode); fetch/XHR stay on the mounted
+  port in either mode, and the SDK still validates the WebSocket target before
+  forwarding it to the kernel.
 - Project code can no longer widen the host's fetch allowlist or enable the host relay
   through `process.env` (NTF-175): `WEBNODER_ALLOWED_FETCH_DOMAINS` and
   `WEBNODER_CORS_PROXY` are ignored by the worker; the allowlist is the embedder's control.

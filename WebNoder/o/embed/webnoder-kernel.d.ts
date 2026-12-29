@@ -372,7 +372,7 @@ export class WebNoderKernel {
   /** Forgets cached registry credentials (call on sign-out). */
   clearRegistryCredentials(): void;
   createInspector(): PreviewInspector;
-  mountPreview(iframe: HTMLIFrameElement, options?: { port?: number; path?: string; inspector?: PreviewInspector | false }): Promise<MountedPreviewHandle>;
+  mountPreview(iframe: HTMLIFrameElement, options?: { port?: number; path?: string; inspector?: PreviewInspector | false; allowPorts?: number[] }): Promise<MountedPreviewHandle>;
   startProfile(options?: { maxSpans?: number }): Promise<{ enabled: boolean; startedAt: number }>;
   getProfile(): Promise<ProfilerReport>;
   stopProfile(): Promise<ProfilerReport>;

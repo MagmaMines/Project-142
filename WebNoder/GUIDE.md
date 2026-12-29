@@ -132,13 +132,15 @@ framework dev server:
 Whichever path is chosen, a mounted preview can reach only the port it was
 mounted on: the sandboxed bridge refuses cross-port `fetch()`, `XMLHttpRequest`
 and `WebSocket` (cross-origin calls to another virtual port never happen —
-they refuse with an error naming the mounted port), and the embed SDK forces
-the mounted port on every request and socket while sending `credentials: 'omit'`,
-so the host page's cookie jar is never attached to a preview request (the
-document's own cookies and nothing else). The same rule is enforced in the IDE's
-in-page preview and popup bridges. The same-origin service-worker path only
-processes URLs on the preview origin it was configured for; the page itself is
-the authority.
+they refuse with an error naming the mounted port), and the embed SDK sends
+`credentials: 'omit'`, so the host page's cookie jar is never attached to a
+preview request (the document's own cookies and nothing else). The same rule
+is enforced in the IDE's in-page preview and popup bridges. An embedder may
+permit extra sibling ports for WebSockets via `mountPreview`'s `allowPorts`
+(e.g. the HMR port a Vite dev server in middlewareMode serves on); fetch and
+XHR stay on the mounted port regardless. The same-origin service-worker path
+only processes URLs on the preview origin it was configured for; the page
+itself is the authority.
 
 If the experimental native profile becomes available, its dev servers keep
 their own framework HMR and the IDE will not interfere with it.

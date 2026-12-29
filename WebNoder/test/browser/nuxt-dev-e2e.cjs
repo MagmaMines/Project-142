@@ -87,7 +87,10 @@ function save() { localStorage.setItem('nuxt-note', 'NUXT_LOCAL_SAVED'); stored.
       const html = await kernel.http('http://localhost:3000/');
       if (html.status !== 200 || !html.body.includes('NUXT_REAL_DEV')) throw new Error('Nuxt SSR failed: ' + html.status + ' ' + html.body.slice(0, 500));
       await devLog('Real Nuxt SSR returned HTTP 200; mounting and checking hydration');
-      window.mount = await kernel.mountPreview(document.querySelector('#preview'), { port: 3000 });
+      /* The Nuxt dev server listens on a separate HMR port in addition to the
+       * app port (middlewareMode); the preview's HMR client connects there, so
+       * permit it as an extra WebSocket port. Fetch/XHR stay on 3000. */
+      window.mount = await kernel.mountPreview(document.querySelector('#preview'), { port: 3000, allowPorts: kernel.ports.filter(p => p !== 3000) });
     }, { timeout, lockfile });
     const frame = page.frameLocator('#preview');
     await frame.locator('html[data-runtime-hydrated="true"]').waitFor({ timeout: 60000 });

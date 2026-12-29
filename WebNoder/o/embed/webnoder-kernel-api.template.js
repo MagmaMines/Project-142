@@ -1209,7 +1209,8 @@
       return new PreviewInspector();
     }
 
-    async _buildPreviewSrcdoc(port, reqPath, token) {
+    async _buildPreviewSrcdoc(port, reqPath, token, wsPorts) {
+      const allowedWs = wsPorts instanceof Set ? wsPorts : new Set([port]);
       const response = await this.http('http://localhost:' + port + reqPath);
       if (response.status >= 400) throw codedError('ERR_HTTP_STATUS', 'Preview server returned HTTP ' + response.status + ' for ' + reqPath, { status: response.status });
       const rawHtml = response.body;
@@ -1219,6 +1220,7 @@
         token,
         cookies: this._cookieJar.exportForBridge(port),
         storage: previewStorageState(this._options.storageNamespace || this._previewSessionId, port),
+        allowedWsPorts: Array.from(allowedWs),
       }).replace(/</g, '\\u003c');
       const csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\">";
       const bridgeScript = '<script>window.__WEBNODER_PREVIEW_CONFIG__=' + configJson + ';\n' + String(BUILD.previewBridge || '').replace(/<\/script/gi, '<\\/script') + '<\/script>';
@@ -1281,9 +1283,20 @@
       return '<!doctype html><html><head>' + headInject + '</head><body>' + rawHtml + '</body></html>';
     }
 
-    async mountPreview(iframe, { port = 3000, path = '/', inspector } = {}) {
+    async mountPreview(iframe, { port = 3000, path = '/', inspector, allowPorts } = {}) {
       if (!iframe || typeof iframe.setAttribute !== 'function') throw codedTypeError('ERR_INVALID_ARG_TYPE', 'mountPreview requires a target iframe element.');
       const targetPort = checkedPort(port);
+      /* The port the preview starts on plus any sibling ports the app owns and
+       * serves over WebSockets (a Vite dev server in middlewareMode listens on a
+       * separate HMR port). Fetch/XHR stay strictly on the mounted port. */
+      const wsPorts = new Set([targetPort]);
+      if (allowPorts !== undefined) {
+        if (!Array.isArray(allowPorts)) throw codedTypeError('ERR_INVALID_ARG_TYPE', 'mountPreview allowPorts must be an array of port numbers.');
+        for (const p of allowPorts) {
+          const n = checkedPort(p);
+          wsPorts.add(n);
+        }
+      }
       let currentPath = checkedPreviewPath(path);
       const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''); // authenticates bridge messages (NTF-169)
       const activeInspector = inspector === false ? null : (inspector || new PreviewInspector());
@@ -1318,11 +1331,14 @@
           const msg = ev.data;
           if (!msg || typeof msg !== 'object') return;
           if (msg.type === 'ws') {
-            /* The preview can only ever reach the port it was mounted on: a
-             * caller-supplied port would let one preview read another port's
-             * HttpOnly cookies and responses (NTF-147). */
+            /* The preview may only reach the ports it was mounted on and the
+             * sibling ports the embedder explicitly permitted for WebSockets
+             * (NTF-147): a caller-supplied port would let one preview read
+             * another app's socket. fetch/XHR stay mounted-port-only. */
             if (msg.op === 'open') {
-              activeSockets.set(msg.id, targetPort);
+              const port = Number(msg.port);
+              if (!Number.isInteger(port) || port < 1 || port > 65535 || !wsPorts.has(port)) return;
+              activeSockets.set(msg.id, port);
             }
             const socketPort = activeSockets.get(msg.id);
             if (socketPort) this._channel?.postMessage({ ...msg, port: socketPort });
@@ -1387,7 +1403,7 @@
         previewLoading = this._options.loading === false ? null : global.WebNoderBootScreen.mount(iframe, { frame: true, phase: 'preview', message: 'Connecting virtual app…' });
         try {
           await this._whenPreviewable();
-          const srcdoc = await this._buildPreviewSrcdoc(targetPort, currentPath, token);
+          const srcdoc = await this._buildPreviewSrcdoc(targetPort, currentPath, token, wsPorts);
           await previewLoading?.ready;
           if (disposed || sequence !== loadSequence) throw codedError('ERR_PREVIEW_CANCELLED', 'Preview load was cancelled.');
           previewLoading?.update(75, 'Loading app document…');
