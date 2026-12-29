@@ -33,7 +33,7 @@ test('stars require every suite in a group, and blocked browsers receive none', 
   assert.equal((block.match(/★/g) || []).length, groupCount);
   assert.match(block, new RegExp('\\d+/\\d+ acceptance suites passed'));
   assert.ok(block.includes(suites.length + '/' + suites.length + ' acceptance suites passed'));
-  assert.match(block, /Supported on your Browsers/);
+  assert.match(block, /Browser support/);
   assert.doesNotMatch(block, /Firefox/);
   assert.doesNotMatch(block, /WebKit/);
   const none = report(); none.browsers[0].status = 'blocked';

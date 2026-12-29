@@ -26,7 +26,7 @@ export function renderBrowserSupport(report) {
     rows.push('| ' + icon + ' | **' + labels[name] + '** ' + entry.version.replace(/[|\r\n<>]/g, '') + ' | ' + '★'.repeat(groupCount) + ' | ' + suites.length + '/' + suites.length + ' acceptance suites passed |');
   }
   if (rows.length === 0) throw new Error('No browser has complete passing evidence; refusing to render an empty support claim');
-  return START + '\n## Supported on your Browsers\n\n' +
+  return START + '\n## Browser support\n\n' +
     'Support below means the **recorded headless Linux acceptance run**, not every\nversion/device or complete Node compatibility. Stars represent ' + groupCount + ' tested\ngroups, not a subjective quality rating.\n\n' +
     '| Engine | Tested version | Verified groups | Result |\n| --- | --- | --- | --- |\n' + rows.join('\n') + '\n\n' +
     'The stars cover SDK/files/commands; HTTP/preview/input; checkpoint/SQL\npersistence; React/Vite/Express/Nuxt integration; preview loading/lifecycle;\nhost portability; IDE accessibility; and the SDK API contract (every public\nmethod and documented error code on a plain third-party page). Chromium\nresults do not independently certify branded Chrome/Edge.\n\n' +
