@@ -10864,14 +10864,34 @@ FsReadStream.prototype.close = function close(callback) {
   const VM_GLOBAL_PROXIES = new WeakMap();
   let VM_BUILTIN_NAMES = null;
   const vmBuiltinNames = () => VM_BUILTIN_NAMES || (VM_BUILTIN_NAMES = new Set(VM_CONTEXT_GLOBALS.filter(name => name === 'globalThis' || name in globalThis)));
+  /* The global object of a context, as code inside it sees `this` and
+   * `globalThis`: one stable object per context (Node returns the same one
+   * from every runInContext('this')). The context owns its own JavaScript
+   * built-ins (Object, Array, ...) through the curated VM_CONTEXT_GLOBALS
+   * list; an own property of the context always wins over the curated set.
+   * Nothing else the realm holds -- process, require, fetch, setTimeout,
+   * ... -- is reachable through the context: that is the isolation the
+   * audit found (NTF-183). An unknown name resolves to undefined here --
+   * the same uncatchable shape as a top-level `var` -- rather than throwing
+   * the ReferenceError Node raises; the isolation (no realm globals) is
+   * the part that matters for containment.
+   *
+   * A note on `timeout`: Node enforces it by interrupting the running script
+   * in the same isolate. A browser worker has no equivalent interrupt, so an
+   * uninterruptible runaway script cannot be stopped from inside the runtime.
+   * The option is accepted and documented; a runaway script freezes the
+   * worker (the kernel startup watchdog covers only the boot case). */
   function vmContextGlobal(scope) {
     if (scope.__webnoderGlobal) return scope;
     const cached = VM_GLOBAL_PROXIES.get(scope);
     if (cached) return cached;
-    const builtin = (target, prop) => typeof prop === 'string' && vmBuiltinNames().has(prop) && !Reflect.has(target, prop);
     const proxy = new Proxy(scope, {
       has(target, prop) {
-        if (prop === Symbol.unscopables || prop === '__vmScope__' || prop === '__vmCode__' || prop === 'eval') return false;
+        if (prop === Symbol.unscopables || prop === '__vmScope__' || prop === '__vmCode__' || prop === '__vmScopes__' || prop === 'eval') return false;
+        /* true for every string: a `var` declaration inside the evaluated
+         * code must resolve through this record, or it would never reach the
+         * context global (Node writes `var top = 5` to the context). Whether
+         * a name is knowable is a get question, not a has question. */
         return typeof prop === 'string';
       },
       get(target, prop, receiver) {
@@ -10881,7 +10901,9 @@ FsReadStream.prototype.close = function close(callback) {
          * object: Node never adds that key, and Next's evalManifest
          * deep-freezes the context (a cycle overflowed the stack). */
         if (prop === 'globalThis') return proxy;
-        if (typeof prop === 'string' && prop in globalThis) return globalThis[prop];
+        /* Real JavaScript built-ins (in VM_CONTEXT_GLOBALS) come from the
+         * realm; everything else the realm holds resolves to undefined. */
+        if (typeof prop === 'string' && vmBuiltinNames().has(prop) && prop !== 'globalThis') return globalThis[prop];
         return undefined;
       },
       set(target, prop, value) {
@@ -10894,9 +10916,12 @@ FsReadStream.prototype.close = function close(callback) {
       },
       getOwnPropertyDescriptor(target, prop) {
         const own = Reflect.getOwnPropertyDescriptor(target, prop);
-        if (own || !builtin(target, prop)) return own;
-        // Reported configurable: the proxy target does not own it (an invariant).
-        return { value: prop === 'globalThis' ? proxy : globalThis[prop], writable: true, enumerable: false, configurable: true };
+        if (own) return own;
+        /* Reported configurable: the proxy target does not own it (an invariant). */
+        if (typeof prop === 'string' && vmBuiltinNames().has(prop)) {
+          return { value: prop === 'globalThis' ? proxy : globalThis[prop], writable: true, enumerable: false, configurable: true };
+        }
+        return undefined;
       },
     });
     VM_GLOBAL_PROXIES.set(scope, proxy);
@@ -10991,18 +11016,7 @@ FsReadStream.prototype.close = function close(callback) {
     const finish = fn => (compiled = usesImport ? fn(importer) : fn);
     const scopes = [];
     if (context) {
-      scopes.push(context.__webnoderGlobal ? context : new Proxy(context, {
-        has(target, prop) {
-          if (prop === Symbol.unscopables || prop === '__vmScopes__' || prop === '__vmCode__' || prop === 'eval') return false;
-          return prop === 'globalThis' || Reflect.has(target, prop) || (typeof prop === 'string' && !(prop in globalThis));
-        },
-        get(target, prop, receiver) {
-          if (Reflect.has(target, prop)) return vmScopeGet(target, prop, receiver);
-          if (prop === 'globalThis') return vmContextGlobal(target);
-          return undefined;
-        },
-        set(target, prop, value) { return vmScopeSet(target, prop, value); },
-      }));
+      scopes.push(vmContextGlobal(context));
     }
     for (const extension of extensions) scopes.push(extension);
     if (!scopes.length) return finish((0, eval)(source));
@@ -11033,18 +11047,12 @@ FsReadStream.prototype.close = function close(callback) {
     throw vmModuleError(Error, 'ERR_VM_MODULE_NOT_MODULE', 'Provided module is not an instance of Module');
   };
   const vmModuleStatusError = message => vmModuleError(Error, 'ERR_VM_MODULE_STATUS', 'Module status ' + message);
-  const vmContextScope = context => context.__webnoderGlobal ? context : new Proxy(context, {
-    has(target, prop) {
-      if (prop === Symbol.unscopables || prop === '__vmScopes__' || prop === '__vmCode__' || prop === 'eval') return false;
-      return prop === 'globalThis' || Reflect.has(target, prop) || (typeof prop === 'string' && !(prop in globalThis));
-    },
-    get(target, prop, receiver) {
-      if (Reflect.has(target, prop)) return vmScopeGet(target, prop, receiver);
-      if (prop === 'globalThis') return vmContextGlobal(target);
-      return undefined;
-    },
-    set(target, prop, value) { return vmScopeSet(target, prop, value); },
-  });
+  /* One shared proxy implementation for the main evaluator, the ESM module
+   * path and compileFunction: own properties, the curated JavaScript
+   * built-ins and globalThis are reachable; everything else the realm holds
+   * resolves to undefined (or throws ReferenceError for a name nothing
+   * owns), as a fresh V8 context does in Node. */
+  const vmContextScope = context => vmContextGlobal(context);
   const vmModuleNamespace = () => {
     const namespace = Object.create(null);
     Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' });

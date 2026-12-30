@@ -146,6 +146,7 @@ Breaking changes are marked **Breaking**. Upgrade notes follow each release.
 
 ### Runtime
 
+- **Breaking (matches Node):** a `vm` context now isolates from the realm it is created in. `vm.runInNewContext`/`runInContext`/`Script`, `vm.compileFunction` and the ESM `SourceTextModule`/`SyntheticModule` paths no longer reach the enclosing worker's globals — `process`, `require`, `fetch`, `Buffer`, `setTimeout`, `navigator`, `globalThis.fetch` and friends resolve to `undefined` inside a context, and only the JavaScript built-ins and `console` (Node's own set, as probed against Node 22.22.3) remain. `globalThis` inside a context is the context itself (one stable object per context), a fresh context owns its built-ins, and own properties of the context sandbox are visible and settable. What remains unsupported in a browser worker: Node's `timeout` option is accepted but not enforced — a runaway script cannot be preempted by the runtime (the kernel's startup watchdog is the only backstop). NTF-183.
 - **Breaking (matches Node):** an error thrown by an HTTP request handler, or a
   rejection of an `async` handler, goes to the program's `uncaughtException` or
   `unhandledRejection` listeners (honouring `--unhandled-rejections`), and

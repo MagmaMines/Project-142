@@ -1359,3 +1359,46 @@ test('NTF-218: .npmrc credentials are eligible for npmjs.org private package req
   assert.doesNotMatch(implementation, /const auth = publicRegistry \? null/);
   assert.match(implementation, /redirect: publicRegistry \|\| auth \?/);
 });
+
+test('NTF-183: vm contexts are isolated from the realm global', () => {
+  const rt = loadRuntime({ keep: true });
+  const w = (code, ...args) => rt.evaluate(`require('vm').runInNewContext(${JSON.stringify(code)}${args.length ? ', ' + args.map(a => JSON.stringify(a)).join(', ') : ''})`);
+  // Realm-global names do not reach the context.
+  assert.equal(w('typeof process'), 'undefined');
+  assert.equal(w('typeof require'), 'undefined');
+  assert.equal(w('typeof globalThis.fetch'), 'undefined');
+  assert.equal(w('typeof fetch'), 'undefined');
+  assert.equal(w('typeof setTimeout'), 'undefined');
+  assert.equal(w('typeof setImmediate'), 'undefined');
+  assert.equal(w('typeof Buffer'), 'undefined');
+  assert.equal(w('typeof navigator'), 'undefined');
+  // A fresh context carries its JavaScript built-ins and console, like Node.
+  assert.equal(w('typeof console'), 'object');
+  assert.equal(w('typeof Object'), 'function');
+  assert.equal(w('typeof Array'), 'function');
+  assert.equal(w('typeof JSON'), 'object');
+  assert.equal(w('typeof Math'), 'object');
+  assert.equal(w('typeof globalThis'), 'object');
+  assert.equal(w('this === globalThis'), true);
+  assert.equal(w('globalThis === globalThis'), true);
+  // A sandbox's own properties resolve and writes stay inside the context.
+  assert.equal(rt.evaluate(`require('vm').runInNewContext('log(value)', { log: v => 'logged ' + v, value: 3 })`), 'logged 3');
+  const writes = rt.evaluate(`(() => {
+    const vm = require('vm');
+    const ctx = { label: 'init' };
+    vm.runInNewContext('globalThis.marker = 7; this.marker2 = 8; var top = 5;', ctx);
+    return { marker: ctx.marker, marker2: ctx.marker2, top: ctx.top, keys: Object.keys(ctx) };
+  })()`);
+  assert.equal(writes.marker, 7);
+  assert.equal(writes.marker2, 8);
+  assert.equal(writes.top, 5);
+  assert.deepEqual(Array.from(writes.keys).sort(), ['label', 'marker', 'marker2', 'top']);
+  // compileFunction: the parsing context owns the globals, extensions resolve,
+  // and no realm-global leaks through the function body.
+  assert.equal(rt.evaluate(`(() => {
+    const vm = require('vm');
+    const ctx = vm.createContext({ describe: () => 'described' });
+    const fn = vm.compileFunction('return typeof process + " " + typeof require + " " + describe();', [], { parsingContext: ctx });
+    return fn();
+  })()`), 'undefined undefined described');
+});
